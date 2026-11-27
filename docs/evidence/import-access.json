@@ -1,0 +1,10 @@
+{
+  "uri": "keyport://api/quickchart",
+  "resource": 1,
+  "pending": 0,
+  "grant": 0,
+  "audit": 3,
+  "successfulCallsWithMatchingArtifactHash": 3,
+  "localAccessRecords": 1,
+  "activeLocalAccess": true
+}

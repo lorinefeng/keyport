@@ -1,0 +1,10 @@
+{
+  "resource": "keyport://api/quickchart",
+  "result": "quickchart.png",
+  "sha256": "77cbccfdd7f95e60c939ec2e3a058e2d0ba2deed9fd8e6cc7421decdded2e36e",
+  "bytes": 4131,
+  "access": "localAgents",
+  "width": 320,
+  "height": 320,
+  "visionDecodedText": "keyport://api/studio-demo"
+}

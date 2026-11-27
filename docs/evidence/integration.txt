@@ -1,0 +1,2 @@
+PASS codex 真实 CLI、独立配置、幂等安装、保护手改和卸载
+PASS claude 真实 CLI、独立配置、幂等安装、保护手改和卸载

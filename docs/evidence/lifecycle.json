@@ -1,0 +1,16 @@
+{
+  "macOS": "26.5.1",
+  "arch": "arm64",
+  "independentPIDAfterCrash": true,
+  "crashToFirstDescribeMs": 64.07,
+  "idleGatewayRSSKiB": 10592,
+  "bundleBytes": 960049,
+  "installedVia": "SMAppService",
+  "quitUIThenInvokeReceipt": "f74ab4b1-a05d-41be-9d90-832aef1895d3",
+  "beforeCrashScheduledJobs": 0,
+  "afterCrashFixtureReceipt": "9d13eebf-7971-4533-8ae9-6fa7d5cab60d",
+  "gatewayAfterFixtureRSSKiB": 11408,
+  "fixtureChildRSSKiB": [
+    52336
+  ]
+}

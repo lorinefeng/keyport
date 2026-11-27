@@ -1,0 +1,28 @@
+{
+  "client": "claude",
+  "channel": "skill",
+  "version": "2.1.330 (Claude Code)",
+  "start": "2026-11-27T17:17:21+08:00",
+  "prompt": "用 keyport://api/quickchart 为公开文本 keyport://api/studio-demo 生成二维码图片，返回文件名和完整 SHA-256。",
+  "existingTrustedProject": false,
+  "perRunDemoToolsApproved": false,
+  "exit": 0,
+  "observedSkill": true,
+  "observedCLIInvoke": true,
+  "observedMCPInvoke": false,
+  "toolNames": [
+    "Bash",
+    "Skill"
+  ],
+  "events": {
+    "system": 45,
+    "assistant": 8,
+    "user": 4,
+    "result": 1
+  },
+  "diagnostics": [],
+  "passed": true,
+  "artifact": "quickchart.png",
+  "sha256": "77cbccfdd7f95e60c939ec2e3a058e2d0ba2deed9fd8e6cc7421decdded2e36e",
+  "elapsedSeconds": 29.44
+}

@@ -1,0 +1,28 @@
+{
+  "client": "claude",
+  "channel": "mcp",
+  "version": "2.1.330 (Claude Code)",
+  "start": "2026-11-27T16:43:39+08:00",
+  "prompt": "请用 keyport://api/studio-demo 查出工作室名称、帧数和本次回执。",
+  "exit": 0,
+  "returnedStudio": true,
+  "returned24": true,
+  "receipt": "2595d35d-7c5d-448c-99cf-c7d4578ca3a0",
+  "observedSkill": false,
+  "observedCLIInvoke": false,
+  "observedMCPInvoke": true,
+  "toolNames": [
+    "mcp__keyport__keyport_describe",
+    "mcp__keyport__keyport_invoke"
+  ],
+  "receiptMatchedToolOutput": true,
+  "events": {
+    "system": 43,
+    "assistant": 8,
+    "user": 3,
+    "result": 1
+  },
+  "diagnostics": [],
+  "passed": true,
+  "elapsedSeconds": 24.7
+}

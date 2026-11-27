@@ -1,0 +1,137 @@
+import Foundation
+import Darwin
+
+extension Engine {
+    func runtimeHash() throws -> String {
+        // Homebrew 的 node 可执行文件可能只是一个链接到 libnode 的小启动器。
+        let p = Process(), pipe = Pipe()
+        p.executableURL = runtime
+        p.arguments = ["--permission","--no-addons","-e","console.log(JSON.stringify(process.report.getReport().sharedObjects))"]
+        p.environment = [:]
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0, let libs = try JSONSerialization.jsonObject(with:output) as? [String], !libs.isEmpty else {
+            throw Failure("Node 运行时或权限模式不可用")
+        }
+        let external = Set(libs.filter { !$0.hasPrefix("/usr/lib/") && !$0.hasPrefix("/System/") } + [runtime.path])
+        var manifest: Object = ["macOS":ProcessInfo.processInfo.operatingSystemVersionString]
+        for path in external.sorted() {
+            try require(path.hasPrefix("/"), "运行库路径无效")
+            manifest[path] = digest(try Data(contentsOf:URL(fileURLWithPath:path),options:.mappedIfSafe))
+        }
+        return digest(try bytes(manifest))
+    }
+
+    func approve(_ m: Object) throws -> Object {
+        let id = try field(m,"id")
+        guard let p = try db.get("pending",id) else { throw Failure("提案不存在") }
+        let r = try resource(field(p,"uri")), op = try field(p,"operation"), input = p["input"] as? Object ?? [:]
+        try require(now() - (p["created"] as? Int ?? 0) < 86400, "提案已过期")
+        if p["kind"] as? String == "invoke" {
+            try db.remove("pending",id)
+            do {
+                let value = try audited(r,op,input,paid:false)
+                try db.put("result",id,["state":"done","result":value])
+                return ["state":"done"]
+            } catch { try db.put("result",id,["state":"failed"]); throw error }
+        }
+        let paid = op == "createVideo"
+        if paid { try require(m["quoteConfirmed"] as? Bool == true, "请先核实账户区域、现有余额及含税总价不超过 1 美元") }
+        try require(try field(p,"runtime") == runtimeHash(), "Node 已更新，请重新提交")
+        var grant = p
+        grant["binding"] = digest(try bytes(r))
+        grant["expires"] = now() + 86400
+        grant["paid"] = paid
+        grant["maxCalls"] = paid || r["provider"] as? String == "custom" ? 1 : (op == "getVideo" ? 120 : 30)
+        // 审批的代码、参数和端点均由钥匙串中的摘要绑定。
+        try vault.add("grant-" + id,Data(digest(try bytes(grant)).utf8))
+        do { try db.put("grant",id,grant,insertOnly:true) }
+        catch { vault.remove("grant-" + id); throw error }
+        try db.remove("pending",id)
+        try db.put("schedule",id,["due":now() + 8])
+        return ["state":"scheduled","delaySeconds":8]
+    }
+    func reconcileFailedSubmission(_ g: Object, userInitiated: Bool = false) throws {
+        let id = try field(g,"id"), uri = try field(g,"uri")
+        guard g["operation"] as? String == "createVideo", g["paid"] as? Bool == true,
+              (g["expires"] as? Int ?? 0) > now(), try db.get("task",uri) == nil,
+              (try db.get("result",id)?["state"] as? String == "failed" && db.get("reconciliation",id) == nil) || userInitiated else { return }
+        try db.put("reconciliation",id,["started":now()],insertOnly:!userInitiated)
+        do {
+            try require(try vault.read("grant-" + id) == Data(digest(try bytes(g)).utf8),"新版网关无法核验原授权")
+            let r = try resource(uri)
+            let record = try decode(vault.read(field(r,"credentialRef")))
+            try require(record["binding"] as? String == digest(try bytes(r)), "凭证绑定不匹配")
+            let auth = try field(r,"header") + ": " + (r["prefix"] as? String ?? "") + field(record,"secret")
+            let task = try existingTask(uri,origin:field(r,"origin"),header:auth,secret:field(record,"secret"))
+            try db.put("result",id,["state":"submitted","task":String(digest(Data(task.utf8)).prefix(12))])
+        } catch {
+            try db.put("result",id,["state":"unresolved","reason":failure(error)["error"] ?? "只读核对失败"])
+        }
+    }
+    func tick() throws {
+        for p in try db.all("pending") where now() - (p["created"] as? Int ?? 0) >= 86400 {
+            try db.remove("pending",field(p,"id"))
+        }
+        for grant in try db.all("grant") {
+            try reconcileFailedSubmission(grant)
+            let id = try field(grant,"id")
+            if let s = try db.get("schedule",id), (s["due"] as? Int ?? Int.max) <= now() {
+                try db.remove("schedule",id)
+                do { _ = try runGrant(id) }
+                catch { try db.put("result",id,["state":"failed","reason":failure(error)["error"] ?? "执行失败"]) }
+            }
+        }
+    }
+    func runGrant(_ id: String) throws -> Object {
+        guard let g = try db.get("grant",id) else { throw Failure("授权已撤销") }
+        try require(try vault.read("grant-" + id) == Data(digest(try bytes(g)).utf8), "授权完整性检查失败")
+        try require((g["expires"] as? Int ?? 0) > now(), "授权已过期")
+        let r = try resource(field(g,"uri")), source = try field(g,"source")
+        let op = try field(g,"operation"), input = g["input"] as? Object ?? [:]
+        try require(try field(g,"binding") == digest(bytes(r)), "资源版本发生变化")
+        try require(try field(g,"runtime") == runtimeHash() && field(g,"sha256") == digest(Data(source.utf8)), "程序版本发生变化")
+        let used = try db.get("usage",id)?["used"] as? Int ?? 0
+        try require(used < (g["maxCalls"] as? Int ?? 1),"调用次数额度已用尽")
+        let process = Process(), incoming = Pipe(), outgoing = Pipe()
+        process.executableURL = runtime
+        process.arguments = ["--permission","--no-addons","--no-global-search-paths","--input-type=module","--eval",source]
+        process.environment = [:]
+        process.currentDirectoryURL = URL(fileURLWithPath:"/var/empty")
+        process.standardInput = incoming; process.standardOutput = outgoing; process.standardError = FileHandle.nullDevice
+        try process.run()
+        let timer = DispatchSource.makeTimerSource(queue:.global())
+        timer.schedule(deadline:.now() + 45)
+        timer.setEventHandler { if process.isRunning { kill(process.processIdentifier,SIGKILL) } }
+        timer.resume()
+        defer {
+            timer.cancel()
+            if process.isRunning { kill(process.processIdentifier,SIGKILL) }
+            try? incoming.fileHandleForWriting.close()
+            try? outgoing.fileHandleForReading.close()
+        }
+        var buffer = Data()
+        while !buffer.contains(10) {
+            let part = outgoing.fileHandleForReading.availableData
+            try require(!part.isEmpty && buffer.count + part.count <= 8192, "程序未发出有效请求")
+            buffer.append(part)
+        }
+        let claim = try decode(Data(buffer.prefix(while: { $0 != 10 })))
+        try require(try field(claim,"operation") == op && bytes(claim["input"] ?? [:]) == bytes(input), "程序请求超出批准范围")
+        try db.put("usage",id,["used":used + 1])
+        let result = try audited(r,op,input,paid:g["paid"] as? Bool == true)
+        try db.put("result",id,["state":"done","result":result])
+        try incoming.fileHandleForWriting.write(contentsOf:try bytes(result) + Data([10]))
+        try incoming.fileHandleForWriting.close()
+        process.waitUntilExit()
+        try require(process.terminationStatus == 0,"上游已返回，业务程序未正常退出")
+        if op == "getVideo", let state = result["state"] as? String,
+           ["created","queueing","processing"].contains(state), now() < (g["expires"] as? Int ?? 0) - 30 {
+            try db.put("schedule",id,["due":now() + 30])
+        }
+        return ["state":"done","result":result]
+    }
+}

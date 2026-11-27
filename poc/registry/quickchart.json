@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "provider": "quickchart",
+  "origin": "https://quickchart.io",
+  "path": "/qr",
+  "operation": "renderQR",
+  "header": "",
+  "prefix": "",
+  "docs": "https://quickchart.io/documentation/qr-codes/"
+}

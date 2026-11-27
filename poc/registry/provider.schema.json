@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KeyPort 首阶段服务模板",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "provider",
+    "origin",
+    "path",
+    "header",
+    "prefix",
+    "docs",
+    "operation"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "provider": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,47}$"
+    },
+    "origin": {
+      "type": "string",
+      "pattern": "^https://[a-z0-9][a-z0-9.-]*$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^/(?:[A-Za-z0-9_-]+/?)*$"
+    },
+    "header": {
+      "type": "string",
+      "pattern": "^(|Authorization|[Xx]-[A-Za-z0-9-]*(?:[Kk]ey|[Tt]oken))$"
+    },
+    "prefix": {
+      "enum": [
+        "",
+        "Bearer ",
+        "Token "
+      ]
+    },
+    "docs": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "operation": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9]{0,31}$"
+    }
+  }
+}

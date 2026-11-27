@@ -1,0 +1,51 @@
+{
+  "client": "codex",
+  "channel": "mcp",
+  "version": "codex-cli 0.171.0",
+  "start": "2026-11-27T16:54:42+08:00",
+  "prompt": "请用 keyport://api/studio-demo 查出工作室名称、帧数和本次回执。",
+  "existingTrustedProject": true,
+  "perRunDemoToolsApproved": true,
+  "exit": 0,
+  "attempts": [
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_describe",
+      "status": "completed",
+      "exit": null,
+      "errorKind": ""
+    },
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_invoke",
+      "status": "completed",
+      "exit": null,
+      "errorKind": ""
+    }
+  ],
+  "returnedStudio": true,
+  "returned24": true,
+  "receipt": "4dc2d87e-fa45-4872-b873-8ef86aef8001",
+  "observedSkill": false,
+  "observedCLIInvoke": false,
+  "observedMCPInvoke": true,
+  "toolNames": [
+    "keyport_describe",
+    "keyport_invoke"
+  ],
+  "receiptMatchedToolOutput": true,
+  "events": {
+    "thread.started": 1,
+    "item.completed": 7,
+    "turn.started": 1,
+    "error": 4,
+    "item.started": 2,
+    "turn.completed": 1
+  },
+  "diagnostics": [
+    "reconnecting",
+    "failed to connect"
+  ],
+  "passed": true,
+  "elapsedSeconds": 42.73
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "provider": "vidu",
+  "origin": "https://api.vidu.com",
+  "path": "/ent/v2/text2video",
+  "operation": "createVideo",
+  "header": "Authorization",
+  "prefix": "Token ",
+  "docs": "https://platform.vidu.com/docs/api-reference/video-models/vidu-q1/text-to-video"
+}

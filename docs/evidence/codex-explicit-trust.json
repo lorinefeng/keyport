@@ -1,0 +1,86 @@
+{
+  "client": "codex",
+  "channel": "mcp",
+  "version": "codex-cli 0.171.0",
+  "start": "2026-11-27T16:52:38+08:00",
+  "prompt": "请用 keyport://api/studio-demo 查出工作室名称、帧数和本次回执。",
+  "existingTrustedProject": true,
+  "exit": 0,
+  "attempts": [
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_describe",
+      "status": "failed",
+      "exit": null,
+      "errorKind": "{'message': 'MCP tool call requires approval, but approval policy is never'}"
+    },
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_list",
+      "status": "failed",
+      "exit": null,
+      "errorKind": "{'message': 'MCP tool call requires approval, but approval policy is never'}"
+    },
+    {
+      "type": "command_execution",
+      "tool": null,
+      "status": "completed",
+      "exit": 0,
+      "errorKind": null
+    },
+    {
+      "type": "command_execution",
+      "tool": null,
+      "status": "completed",
+      "exit": 0,
+      "errorKind": null
+    },
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_invoke",
+      "status": "failed",
+      "exit": null,
+      "errorKind": "{'message': 'MCP tool call requires approval, but approval policy is never'}"
+    },
+    {
+      "type": "command_execution",
+      "tool": null,
+      "status": "completed",
+      "exit": 0,
+      "errorKind": null
+    },
+    {
+      "type": "command_execution",
+      "tool": null,
+      "status": "failed",
+      "exit": 1,
+      "errorKind": null
+    }
+  ],
+  "returnedStudio": false,
+  "returned24": false,
+  "receipt": null,
+  "observedSkill": false,
+  "observedCLIInvoke": true,
+  "observedMCPInvoke": true,
+  "toolNames": [
+    "keyport_describe",
+    "keyport_invoke"
+  ],
+  "receiptMatchedToolOutput": false,
+  "events": {
+    "thread.started": 1,
+    "item.completed": 13,
+    "turn.started": 1,
+    "error": 4,
+    "item.started": 7,
+    "turn.completed": 1
+  },
+  "diagnostics": [
+    "reconnecting",
+    "failed to connect",
+    "timed out"
+  ],
+  "passed": false,
+  "elapsedSeconds": 93.33
+}

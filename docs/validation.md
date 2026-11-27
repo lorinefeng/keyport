@@ -1,0 +1,55 @@
+# 2026-11-27 本机验收
+
+## 结论
+
+**导入时勾选最大授权并保存一次，后续 Agent 与业务程序可以直接调用该资源。** 真实公网输出取自 QuickChart。PNG 已保存，用系统 Vision 解码得到 `keyport://api/studio-demo`。Vidu 生成验收仍未通过，两项证据独立记录。
+
+| 用例 | 结果与证据 |
+|---|---|
+| 真实公网输出 | 用 `keyport://api/quickchart` 调用固定 HTTPS 操作 renderQR。返回 320×320、4,131 字节 PNG。原始文件 SHA-256 为 `77cbccfdd7f95e60c939ec2e3a058e2d0ba2deed9fd8e6cc7421decdded2e36e`。[图片](evidence/quickchart.png) · [CLI 回执](evidence/direct-image.json) |
+| 两个 Agent 使用同一预授权资源生成图片 | 两个新会话都只收到资源 URI、二维码内容和交付目标。Codex 经 MCP，Claude Code 经 Skill 和 CLI。两者返回的哈希均与工具输出和磁盘文件一致。加上直接 CLI 验证，该资源共有三条成功调用、一条持久授权、零个待批提案和零个固定程序授权。[Codex](evidence/codex-image.json) · [Claude Code](evidence/claude-image.json) · [网关计数](evidence/import-access.json) |
+| 一次授权 | 导入资源时打开本机 Agent 最大授权。实测该资源有有效的持久授权，业务调用未产生待批提案或固定程序授权。带合成密钥的 Custom 测试也经过同样入口，验证另一个 Gateway 实例可以调用，撤销后回到待批。[授权记录计数](evidence/import-access.json) · [边界测试](evidence/boundary.txt) |
+| Claude Code 2.1.330 | 新会话只收到 URI 和业务目标。隔离项目的 Skill 路径观察到 Skill 触发及真实 Bash 调用。另一会话通过 stdio MCP 执行 describe 与 invoke。最终回答中的随机回执均与实际工具输出匹配。[Skill](evidence/claude-skill.json) · [MCP](evidence/claude-mcp.json) |
+| Codex CLI 0.171.0 | 在已有受信任项目、仅对此轮准许两项 KeyPort MCP 工具的条件下，describe 与 invoke 成功，随机回执相符。只读 shell 的纯 Skill 试验发现了 Skill，但内核拒绝了 CLI 对公开 Mach 服务的 lookup。默认非交互 MCP 策略也曾拒绝调用。安装 Skill 成功不能代表默认环境能调用。[成功条件](evidence/codex-approved-mcp.json) · [客户端审批返回](evidence/codex-explicit-trust.json) · [纯 Skill](evidence/codex-skill.json) |
+| 客户端安装与卸载 | 两款实际 CLI 在独立配置目录中能安装、幂等更新、保护手动修改、卸载并重复卸载。上游 Vercel API 成功安装更新，但在此机器上保留共享规范路径。[本机测试](evidence/integration.txt) · [上游对照](evidence/vercel-copy.json) |
+| Gateway 与系统生命周期 | 已在本机通过 SMAppService 注册。退出整个前台进程后另一个 CLI 仍拿到新回执。无待执行任务时向该服务发送 SIGKILL，观察到新 PID 和成功的首次 describe，随后受控上游继续返回新回执。详细计时见 JSON。[实测](evidence/lifecycle.json) |
+| 性能 | 此次 macOS 26.5.1 arm64 样本中，测试构建包含约 0.96 MB 文件，重启后 Gateway RSS 约 10.3 MiB。启用演示 HTTP 服务后需另计测试用 Node 子进程，单次采样约 51 MiB。热 Gateway 下启动新 CLI 并完成合成请求的七次样本约 13–16 ms。Node 外部运行时及依赖不计入应用包。这些数值只代表记录中的构建与机器。[CLI 样本](evidence/protocol.json) |
+| 安全与故障 | 两个不同签名的进程验证钥匙串无交互拒读与 XPC 管理权限；合成测试覆盖错误主机、回显、真实拨号阶段私网拒绝、302 不跟随、媒体下载脱离上游鉴权、篡改、撤销、重启及提交结果未知后不重复 POST。[检查清单](evidence/boundary.txt) |
+
+## Vidu 实际发生了什么
+
+用户在桌面录入凭证并批准 Q1、5 秒、1080p、静音的程序。北京时间 16:55:27 创建了全阶段唯一预算占位。首次请求没有留下可用任务号；后续本地执行遇到已存在的占位。旧版本将这一情形显示为“无法写入本机钥匙串”，也没有保留第一次上游失败的详细状态。现有证据只能确定付费转发最多一次，无法倒推出第一次请求的 HTTP 状态或实际费用。
+
+新版移除了已批准付费程序的重跑按钮，提供“仅查询原任务”。macOS 在 ad-hoc 签名变化后拒绝后台静默读取旧条目。经用户在系统界面确认后，网关按原主机、时间窗口读取 Vidu 任务列表，该接口返回 HTTP 401。原任务维持未核实状态，全程保留预算占位。没有生成可交付的 Vidu 视频文件。现在导入 Vidu 时先在所选签发站点执行一次只读验权，失败会在保存环节直接提示。现有资源可在同一站点更新凭证。中国站和国际站分别绑定主机。[本机回执](evidence/vidu.json) · [任务列表](https://platform.vidu.com/docs/api-reference/task-management/task-list) · [官方计价](https://platform.vidu.com/docs/overview/pricing)
+
+## 如何复验
+
+```sh
+poc/scripts/build.sh
+poc/scripts/test.sh
+python3 poc/tests/redirect.py
+python3 poc/tests/integration.py
+python3 poc/tests/protocol.py "$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli"
+```
+
+Agent 试验驱动需要 Python 3.11+。运行前安装并登录相应客户端，确认测试资源可用。驱动只保存事件类型、相关工具名、状态、业务回执和产物摘要；不保存整段会话或第三方配置。Codex 的按工具批准只对该命令生效。生产环境的客户端权限仍由用户掌握。
+
+复验公网图片时，用桌面导入 QuickChart、勾选最大授权并保存一次，再给以下命令增加 `--image`。Codex 试验在受信任项目中仅准许本轮使用 describe 和 invoke。Claude Code 试验通过客户端参数准许 Skill 和匹配 KeyPort CLI 的 Bash 命令。客户端工具需要可用，资源本身的授权在导入时完成。最终安装的构建 2 包内文件合计 1,025,746 字节。
+
+```sh
+python3 poc/scripts/agent_trial.py claude skill --evidence .build/claude.json
+python3 poc/scripts/agent_trial.py codex mcp --trusted-repo "$PWD" --approve-demo-tools --evidence .build/codex.json
+```
+
+复现数据转换时获取 CC Switch 固定 commit 的 `src/config/claudeProviderPresets.ts`，执行下列命令。两次输出均与仓库内 JSON 逐字节相同，输出 SHA-256 为 `726e4d26caba8d9ed295eebb8e517ddc9c98a2b40e3da49d5761ecfa3b19d501`。
+
+```sh
+python3 poc/scripts/convert_registry.py .build/upstream/claudeProviderPresets.ts | cmp - poc/registry/deepseek.json
+npm install --ignore-scripts --no-audit --no-fund --prefix .build/skills-ref skills@1.9.1
+node poc/tests/skills-api.mjs
+node poc/tests/skills-api.mjs copy
+```
+
+## 尚未取得的证据
+
+真实 Vidu 视频、对应文件的 ffprobe 和内容哈希仍缺失。未在第二台 Mac、干净用户、系统设置持久禁用、退出登录后重新登录或已公证安装环境上验收。当前机器有效代码签名身份数量为 0。签名严格验证通过的开发包与 Developer ID 签名分发是两个不同的验收环节。

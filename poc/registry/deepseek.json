@@ -1,0 +1,10 @@
+{
+  "docs": "https://api-docs.deepseek.com/api/list-models",
+  "header": "Authorization",
+  "operation": "models",
+  "origin": "https://api.deepseek.com",
+  "path": "/models",
+  "prefix": "Bearer ",
+  "provider": "deepseek",
+  "version": 1
+}

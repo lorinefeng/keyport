@@ -1,0 +1,12 @@
+{
+  "resource": "keyport://api/vidu",
+  "origin": "https://api.vidu.com",
+  "reservationTime": "2026-11-27T16:55:27+08:00",
+  "budgetUSD": 1,
+  "taskIdStored": false,
+  "originalTicketStatus": {
+    "reason": "上游 HTTP 401",
+    "state": "unresolved"
+  },
+  "realVideoVerified": false
+}

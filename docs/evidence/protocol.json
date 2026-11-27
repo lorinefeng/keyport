@@ -1,0 +1,19 @@
+{
+  "stdioMCP": "通过",
+  "tools": [
+    "keyport_describe",
+    "keyport_invoke",
+    "keyport_list",
+    "keyport_result"
+  ],
+  "fixtureReceipt": "adffb941-5701-437b-8aff-f1c1129b57f6",
+  "warmGatewayColdCLIMilliseconds": [
+    15.23,
+    14.3,
+    13.13,
+    15.04,
+    15.83,
+    14.3,
+    15.82
+  ]
+}

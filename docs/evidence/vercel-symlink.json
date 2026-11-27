@@ -1,0 +1,14 @@
+{
+  "mode": "symlink",
+  "installedAndUpdated": true,
+  "removeAPI": {
+    "removed": [
+      "keyport"
+    ],
+    "notFound": [],
+    "failed": []
+  },
+  "retained": [
+    ".agents/skills/keyport/SKILL.md"
+  ]
+}

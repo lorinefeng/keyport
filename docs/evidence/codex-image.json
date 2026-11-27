@@ -1,0 +1,56 @@
+{
+  "client": "codex",
+  "channel": "mcp",
+  "version": "codex-cli 0.171.0",
+  "start": "2026-11-27T17:15:58+08:00",
+  "prompt": "用 keyport://api/quickchart 为公开文本 keyport://api/studio-demo 生成二维码图片，返回文件名和完整 SHA-256。",
+  "existingTrustedProject": true,
+  "perRunDemoToolsApproved": true,
+  "exit": 0,
+  "attempts": [
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_describe",
+      "status": "completed",
+      "exit": null,
+      "errorKind": ""
+    },
+    {
+      "type": "mcp_tool_call",
+      "tool": "keyport_invoke",
+      "status": "completed",
+      "exit": null,
+      "errorKind": ""
+    },
+    {
+      "type": "command_execution",
+      "tool": null,
+      "status": "completed",
+      "exit": 0,
+      "errorKind": null
+    }
+  ],
+  "observedSkill": false,
+  "observedCLIInvoke": false,
+  "observedMCPInvoke": true,
+  "toolNames": [
+    "keyport_describe",
+    "keyport_invoke"
+  ],
+  "events": {
+    "thread.started": 1,
+    "item.completed": 8,
+    "turn.started": 1,
+    "error": 4,
+    "item.started": 3,
+    "turn.completed": 1
+  },
+  "diagnostics": [
+    "reconnecting",
+    "timed out"
+  ],
+  "passed": true,
+  "artifact": "quickchart.png",
+  "sha256": "77cbccfdd7f95e60c939ec2e3a058e2d0ba2deed9fd8e6cc7421decdded2e36e",
+  "elapsedSeconds": 145.46
+}
