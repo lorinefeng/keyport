@@ -11,7 +11,7 @@ python3 - "$app" <<'PY'
 import pathlib,plistlib,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundlePackageType="APPL",CFBundleVersion="3",CFBundleShortVersionString="0.1",LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
+info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleIconFile="AppIcon.icns",CFBundlePackageType="APPL",CFBundleVersion="4",CFBundleShortVersionString="0.1",LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
 (app/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
 agent=dict(Label=label,BundleProgram="Contents/MacOS/keyportd",MachServices={label+".public":True,label+".admin":True},RunAtLoad=True,KeepAlive=True,ProcessType="Background")
 (app/("Contents/Library/LaunchAgents/"+label+".plist")).write_bytes(plistlib.dumps(agent))
@@ -25,6 +25,8 @@ swiftc "${common[@]}" Wire.swift Resources.swift Desktop.swift -o "$bin/KeyPort"
 cd ../..
 cp poc/registry/*.json poc/registry/LICENSE-CC-Switch poc/scripts/integrate.py poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
+swift poc/scripts/prepare_logo.swift poc/assets/logo.png "$resources" "$PWD/.build/KeyPort.iconset"
+iconutil -c icns "$PWD/.build/KeyPort.iconset" -o "$resources/AppIcon.icns"
 codesign --force --sign - --options runtime "$bin/keyportd" "$bin/keyport-cli"
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"

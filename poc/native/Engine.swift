@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 final class Engine {
-    typealias Transport = (String, String?, Object?, String?, Int) throws -> Data
+    typealias Transport = (String, String?, Object?, String?, Int, CustomEndpoint?) throws -> Data
     let transport: Transport
     let db: Store, vault: Vault, root: URL
     let runtime: URL
@@ -22,8 +22,9 @@ final class Engine {
         runtime = URL(fileURLWithPath:path).resolvingSymlinksInPath()
         fixtureSocket = root.appendingPathComponent("fixture.sock").path
     }
-    func fetch(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil, limit: Int = 1_048_576) throws -> Data {
-        try transport(url,header,body,socket,limit)
+    func fetch(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
+               limit: Int = 1_048_576, privateEndpoint: CustomEndpoint? = nil) throws -> Data {
+        try transport(url,header,body,socket,limit,privateEndpoint)
     }
     func startFixture() throws {
         if fixture?.isRunning == true { return }
@@ -69,14 +70,27 @@ final class Engine {
         try require(try field(policy,"resourceHash") == digest(bytes(r)) && (policy["operations"] as? [Object] ?? []).contains { $0["name"] as? String == op }, "此操作超出资源授权")
         return true
     }
+    func availableSlug(for endpoint: CustomEndpoint) throws -> String {
+        let host = endpoint.host.replacingOccurrences(of:".",with:"-")
+        let rootSlug = String((host.first?.isLetter == true ? host : "api-" + host).prefix(40))
+        var slug = rootSlug
+        var index = 2
+        while try "keyport://api/" + slug == demoURI || db.get("resource","keyport://api/" + slug) != nil {
+            slug = rootSlug + "-" + String(index)
+            index += 1
+        }
+        return slug
+    }
     func add(_ m: Object) throws -> Object {
-        let slug = try field(m,"slug"), provider = try field(m,"provider")
+        let provider = try field(m,"provider"), replace = m["action"] as? String == "replace"
+        let custom = try usesCustomURL(provider) && !replace ? validateCustom(m) : nil
+        var slug = trimmed(m["slug"] as? String ?? "")
+        if slug.isEmpty, let custom { slug = try availableSlug(for:CustomEndpoint(field(custom,"origin"))) }
         try require(matches(slug,#"[a-z][a-z0-9-]{0,47}"#), "资源标识只接受小写英文、数字和连字符")
         let uri = "keyport://api/" + slug
         let prior = try db.get("resource",uri)
-        let replace = m["action"] as? String == "replace"
         try require(uri != demoURI && (replace ? prior != nil && prior?["retired"] as? Bool != true : prior == nil), "此标识已使用或资源已停用")
-        var r = try prior ?? (provider == "custom" ? validateCustom(m) : loadTemplate(provider))
+        var r = try prior ?? custom ?? loadTemplate(provider)
         if provider == "vidu", m["region"] as? String == "cn" {
             r["origin"] = "https://api.vidu.cn"
             r["docs"] = "https://platform.vidu.cn/docs/api-reference/video-models/vidu-q1/text-to-video"
@@ -88,8 +102,7 @@ final class Engine {
         let id = UUID().uuidString
         r["uri"] = uri
         if provider != "quickchart" {
-            let secret = try field(m,"secret")
-            try require((8...4096).contains(secret.utf8.count) && secret.utf8.allSatisfy { $0 >= 33 && $0 < 127 }, "凭证长度或格式无效")
+            let secret = try normalizedSecret(m,resource:r)
             if provider == "vidu" {
                 // 使用同一个选定主机做非计费验证，失败时不创建资源、不动预算。
                 do { _ = try fetch(field(r,"origin") + "/ent/v2/tasks?pager.pagesz=1",header:"Authorization: Token " + secret) }
@@ -109,6 +122,42 @@ final class Engine {
         if let old = prior?["credentialRef"] as? String { vault.remove(old) }
         return try info(r)
     }
+    func normalizedSecret(_ input: Object, resource: Object) throws -> String {
+        var secret = try field(input,"secret")
+        let custom = usesCustomURL(try field(resource,"provider"))
+        if custom {
+            secret = trimmed(secret)
+            if resource["prefix"] as? String == "Bearer ", secret.lowercased().hasPrefix("bearer ") {
+                secret = trimmed(String(secret.dropFirst("Bearer ".count)))
+            }
+        }
+        let minimumLength = custom ? 1 : 8
+        try require((minimumLength...4096).contains(secret.utf8.count) && secret.utf8.allSatisfy { $0 >= 33 && $0 < 127 }, "凭证长度或格式无效")
+        return secret
+    }
+    func testConnection(_ input: Object) throws -> Object {
+        let provider = try field(input,"provider")
+        try require(usesCustomURL(provider),"此预设没有独立测试入口")
+        let resource = try validateCustom(input)
+        let secret = try normalizedSecret(input,resource:resource)
+        let path = try provider == modelProvider ? modelPath(resource,"models") : field(resource,"path")
+        let response = try upstreamJSON(resource,path:path,secret:secret)
+        if provider == modelProvider {
+            let ids = try modelIDs(response)
+            return ["message":"连接成功，查询到 \(ids.count) 个模型"]
+        }
+        return ["message":"连接成功"]
+    }
+    func upstreamJSON(_ resource: Object, path: String, secret: String, body: Object? = nil) throws -> Object {
+        let url = try field(resource,"origin") + path
+        let header = try field(resource,"header") + ": " + (resource["prefix"] as? String ?? "") + secret
+        let endpoint = try usesCustomURL(field(resource,"provider")) ? CustomEndpoint(url) : nil
+        return try verifiedJSON(fetch(url,header:header,body:body,privateEndpoint:endpoint),secret:secret)
+    }
+    func modelIDs(_ response: Object) throws -> [String] {
+        guard let rows = response["data"] as? [Object] else { throw Failure("上游未返回 OpenAI 兼容的模型列表") }
+        return rows.compactMap { $0["id"] as? String }
+    }
     func validate(_ r: Object, _ op: String, _ input: Object) throws {
         let ops = descriptor(r)["operations"] as? [Object] ?? []
         try require(ops.contains { $0["name"] as? String == op }, "资源不支持该操作")
@@ -118,6 +167,9 @@ final class Engine {
         } else if op == "renderQR" {
             let text = try field(input,"text")
             try require(input.count == 1 && text.utf8.count <= 256,"只接受 1 至 256 字节公开文本")
+        } else if op == "chat" {
+            let model = try field(input,"model"), prompt = try field(input,"prompt")
+            try require(input.count == 2 && model.utf8.count <= 256 && prompt.utf8.count <= 8000, "请提供模型 ID 和不超过 8000 字节的消息")
         } else { try require(input.isEmpty, "此操作无需参数") }
     }
     func execute(_ r: Object, _ op: String, _ input: Object, paid: Bool) throws -> Object {
@@ -172,8 +224,18 @@ final class Engine {
             }
             return output
         }
-        let data = try fetch(origin + field(r,"path"),header:header)
-        let obj = try verifiedJSON(data,secret:secret)
+        if r["provider"] as? String == modelProvider {
+            if op == "models" {
+                return ["models":try modelIDs(upstreamJSON(r,path:modelPath(r,"models"),secret:secret))]
+            }
+            let body: Object = ["model":try field(input,"model"),"messages":[["role":"user","content":try field(input,"prompt")]],
+                                "max_tokens":modelOutputLimit,"stream":false]
+            let response = try upstreamJSON(r,path:modelPath(r,"chat/completions"),secret:secret,body:body)
+            guard let choice = (response["choices"] as? [Object])?.first?["message"] as? Object,
+                  let text = choice["content"] as? String else { throw Failure("上游未返回文本回复") }
+            return ["text":text]
+        }
+        let obj = try upstreamJSON(r,path:field(r,"path"),secret:secret)
         if op == "models" { return ["models":(obj["data"] as? [Object] ?? []).compactMap { $0["id"] as? String }] }
         return projectResponse(obj) as? Object ?? [:]
     }
@@ -269,6 +331,7 @@ final class Engine {
         }
         switch action {
         case "add","replace": return try add(m)
+        case "testConnection": return try testConnection(m)
         case "access":
             let r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")

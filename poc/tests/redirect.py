@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix="kp-redirect-") as tmp:
         out=ctypes.c_void_p()
         length=ctypes.c_size_t()
         status=ctypes.c_long()
-        assert fn(b"http://fixture.invalid/first",None,None,sock.encode(),1024,ctypes.byref(out),ctypes.byref(length),ctypes.byref(status))==0
+        assert fn(b"http://fixture.invalid/first",None,None,sock.encode(),1024,None,0,ctypes.byref(out),ctypes.byref(length),ctypes.byref(status))==0
         assert status.value==302 and seen==["/first"]
         server.shutdown()
         thread.join()

@@ -17,11 +17,19 @@ int kp_public_ipv4(unsigned int a) {
     if ((a >> 8) == 0xcb0071) return 0;
     return 1;
 }
-static curl_socket_t dial(void *unused, curlsocktype kind, struct curl_sockaddr *addr) {
-    (void)unused; (void)kind;
+int kp_private_ipv4(unsigned int a) {
+    return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 ||
+           (a >> 16) == 0xc0a8 || ((a >> 22) == 0x191 && a != 0x64646464);
+}
+struct private_target { struct in_addr address; unsigned short port; };
+static curl_socket_t dial(void *target, curlsocktype kind, struct curl_sockaddr *addr) {
+    (void)kind;
     if (addr->family != AF_INET) return CURL_SOCKET_BAD;
-    struct sockaddr_in *peer = (struct sockaddr_in *)&addr->addr;
-    if (ntohs(peer->sin_port) != 443 || !kp_public_ipv4(ntohl(peer->sin_addr.s_addr))) return CURL_SOCKET_BAD;
+    const struct sockaddr_in *peer = (const struct sockaddr_in *)&addr->addr;
+    if (target) {
+        const struct private_target *bound = target;
+        if (ntohs(peer->sin_port) != bound->port || peer->sin_addr.s_addr != bound->address.s_addr) return CURL_SOCKET_BAD;
+    } else if (ntohs(peer->sin_port) != 443 || !kp_public_ipv4(ntohl(peer->sin_addr.s_addr))) return CURL_SOCKET_BAD;
     return socket(addr->family, addr->socktype, addr->protocol);
 }
 static size_t append(void *src, size_t size, size_t count, void *ctx) {
@@ -35,7 +43,12 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
     b->size += n;
     return n;
 }
-int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit, unsigned char **out, size_t *length, long *status) {
+int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
+               const char *private_host, unsigned short private_port, unsigned char **out, size_t *length, long *status) {
+    struct private_target target = {.port = private_port};
+    if (private_host && (fixture_socket || !private_port ||
+        inet_pton(AF_INET, private_host, &target.address) != 1 ||
+        !kp_private_ipv4(ntohl(target.address.s_addr)))) return -1;
     CURL *c = curl_easy_init();
     if (!c) return -1;
     struct buffer buf = {NULL, 0, limit};
@@ -43,7 +56,7 @@ int kp_request(const char *url, const char *header, const char *body, const char
     if (header) headers = curl_slist_append(headers, header);
     if (body) headers = curl_slist_append(headers, "Content-Type: application/json");
     curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS, fixture_socket ? CURLPROTO_HTTP : CURLPROTO_HTTPS);
+    curl_easy_setopt(c, CURLOPT_PROTOCOLS, fixture_socket || private_host ? (CURLPROTO_HTTP | CURLPROTO_HTTPS) : CURLPROTO_HTTPS);
     curl_easy_setopt(c, CURLOPT_PROXY, "");
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(c, CURLOPT_NETRC, CURL_NETRC_IGNORED);
@@ -54,6 +67,7 @@ int kp_request(const char *url, const char *header, const char *body, const char
     else {
         curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
         curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, dial);
+        curl_easy_setopt(c, CURLOPT_OPENSOCKETDATA, private_host ? &target : NULL);
     }
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
     if (body) curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);

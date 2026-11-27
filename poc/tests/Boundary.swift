@@ -16,6 +16,10 @@ func denied(_ body: () throws -> Void) throws {
             try liveStation()
             return
         }
+        if args.count == 3 && args[1] == "--private-api" {
+            try privateAPI(args[2])
+            return
+        }
         if args.count == 4 && args[1] == "probe" {
             let canRead = (try? Vault(service:args[2]).read(args[3])) != nil
             print(canRead ? "其他签名可读" : "其他签名被拒绝")
@@ -34,7 +38,7 @@ func denied(_ body: () throws -> Void) throws {
         defer { for id in cleanup { vault.remove(id) }; try? FileManager.default.removeItem(at:root) }
         let secret = UUID().uuidString + UUID().uuidString
         var submissions = 0
-        let engine = try Engine(root:root, service:service) { url, header, body, socket, limit in
+        let engine = try Engine(root:root, service:service) { url, header, body, socket, limit, _ in
             if socket != nil { return try request(url,header:header,body:body,socket:socket,limit:limit) }
             try require(header == "Authorization: Token " + secret,"注入失败")
             if url.contains("/ent/v2/tasks?pager.pagesz=1") { return try bytes(["tasks":[]]) }
@@ -82,7 +86,7 @@ func denied(_ body: () throws -> Void) throws {
         try denied { _ = try engine.execute(resource,"createVideo",videoInput,paid:false) }
         try denied { _ = try engine.execute(resource,"createVideo",videoInput,paid:true) }
         try require(submissions == 1,"超时案例未进入传输层")
-        let restarted = try Engine(root:root,service:service) { _,_,_,_,_ in submissions += 1; return Data() }
+        let restarted = try Engine(root:root,service:service) { _,_,_,_,_,_ in submissions += 1; return Data() }
         try denied { _ = try restarted.execute(resource,"createVideo",videoInput,paid:true) }
         try require(submissions == 1,"预算占位未能阻止重试")
         var changed = resource; changed["origin"] = "https://example.com"
@@ -93,7 +97,7 @@ func denied(_ body: () throws -> Void) throws {
         var matchesCount = 0, downloads = 0, detailQueries = 0
         var taskDetails: Object = ["id":"test-only","state":"success","credits":80]
         var responseVideo = Data([0,0,0,20]) + Data("ftypisom00000000".utf8)
-        let reconciler = try Engine(root:root,service:service) { url,header,body,_,_ in
+        let reconciler = try Engine(root:root,service:service) { url,header,body,_,_,_ in
             try require(body == nil,"只读恢复出现 POST")
             if url.hasPrefix("https://api.vidu.com/ent/v2/tasks?") {
                 try require(url.contains("created_at.from") && header == "Authorization: Token " + secret,"核对窗口或鉴权错误")
@@ -153,7 +157,7 @@ func denied(_ body: () throws -> Void) throws {
                     detailQueries == beforeDue + 1 && submissions == 1,"重启恢复未结束或出现额外请求")
         print("PASS 桌面原任务 GET、重启继续轮询、返回可播放产物、终态停止")
         try acceptedVideo(in:root.appendingPathComponent("accepted"),media:media)
-        let free = try Engine(root:root,service:service) { url,header,body,_,_ in
+        let free = try Engine(root:root,service:service) { url,header,body,_,_,_ in
             try require(url == "https://example.com/read" && body==nil && header=="X-Api-Key: " + secret,"自定义端点或鉴权发生变化")
             return try bytes(["data":"ready","access_token":"hidden","asset":"https://example.com/a?signature=private"])
         }
@@ -170,13 +174,68 @@ func denied(_ body: () throws -> Void) throws {
         _ = try next.handle(["action":"access","enabled":false,"uri":freeURI],admin:true)
         try require(try next.handle(invoke,admin:false)["state"] as? String=="awaiting_approval","撤销后仍然直通")
         print("PASS 导入时一次授权、普通调用直接返回、重启可用、响应投影与桌面撤销")
-        let invalid = try Engine(root:root,service:service) { _,_,_,_,_ in throw Failure("上游 HTTP 401") }
+        let invalid = try Engine(root:root,service:service) { _,_,_,_,_,_ in throw Failure("上游 HTTP 401") }
         try denied { _ = try invalid.handle(["action":"add","provider":"vidu","slug":"invalid","secret":secret,"localAccess":true],admin:true) }
         try require(try invalid.db.get("resource","keyport://api/invalid") == nil,"无效凭证仍被保存")
         print("PASS Vidu 导入验权失败时不保存、不生成")
         let dump = try Data(contentsOf:root.appendingPathComponent("catalog.sqlite"))
         try require(dump.range(of:Data(secret.utf8)) == nil && dump.range(of:Data(engine.fixtureSecret.utf8)) == nil,"数据库出现凭证")
         print("PASS SQLite 与审计未出现两枚合成凭证")
+    }
+
+    static func privateAPI(_ url: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.private." + UUID().uuidString
+        let engine = try Engine(root:root,service:service)
+        var resources: [String] = []
+        defer {
+            for uri in resources { _ = try? engine.handle(["action":"retire","uri":uri],admin:true) }
+            try? FileManager.default.removeItem(at:root)
+        }
+        let entry: Object = ["action":"add","provider":"custom","origin":url,"secret":" Bearer synthetic-private-test \n","localAccess":true]
+        for expected in ["keyport://api/api-127-0-0-1","keyport://api/api-127-0-0-1-2"] {
+            let resource = try engine.handle(entry,admin:true)
+            let uri = try field(resource,"uri")
+            resources.append(uri)
+            try require(uri == expected && resource["docs"] as? String == "","自动资源标识或可选文档错误")
+        }
+        let reply = try engine.handle(["action":"invoke","uri":resources[0],"operation":"read"],admin:false)
+        try require(reply["verified"] as? Bool == true && engine.db.all("pending").isEmpty,"一次授权后未正常调用私网 GET")
+        var modelEntry = entry
+        modelEntry["provider"] = modelProvider
+        modelEntry["slug"] = "self-hosted"
+        var test = modelEntry
+        test["action"] = "testConnection"
+        try denied { _ = try engine.handle(test,admin:false) }
+        let checked = try engine.handle(test,admin:true)
+        try require(checked["message"] as? String == "连接成功，查询到 1 个模型" &&
+                    engine.db.get("resource","keyport://api/self-hosted") == nil,"测试未获取列表或错误写入资源")
+        let modelResource = try engine.handle(modelEntry,admin:true)
+        let modelURI = try field(modelResource,"uri")
+        resources.append(modelURI)
+        let models = try engine.handle(["action":"invoke","uri":modelURI,"operation":"models"],admin:false)
+        try require(models["models"] as? [String] == ["local-test"],"未返回自部署模型")
+        let chat = try engine.handle(["action":"invoke","uri":modelURI,"operation":"chat","input":["model":"local-test","prompt":"你好"]],admin:false)
+        try require(chat["text"] as? String == "测试回复","未返回模型回复")
+        try denied { _ = try engine.handle(["action":"invoke","uri":modelURI,"operation":"chat",
+                                           "input":["model":"local-test","prompt":"你好","url":"http://example.com"]],admin:false) }
+        let redirect = try CustomEndpoint(url + "/redirect")
+        do {
+            _ = try request(redirect.origin + redirect.path,privateEndpoint:redirect)
+            throw Failure("私网重定向未拒绝")
+        } catch let error as Failure where error.message == "上游 HTTP 302" { }
+        let endpoint = try CustomEndpoint("http://100.102.212.1:18080/v1")
+        try require(endpoint.privatePort == 18080 && endpoint.path == "/v1","私网端口或 URL 路径未保留")
+        let publicEndpoint = try CustomEndpoint("https://example.com/info",pathSuffix:"/status")
+        try require(publicEndpoint.privatePort == nil && publicEndpoint.path == "/info/status","公网端点或附加路径错误")
+        try denied { _ = try request(url) }
+        try denied { _ = try request(url + "/other",privateEndpoint:CustomEndpoint(url)) }
+        for address in ["http://example.com/v1","http://169.254.169.254/","http://100.100.100.100/",
+                        "http://127.0.0.1:99999/","http://127.0.0.1/v1?token=abc","http://127.0.0.1/a/../b"] {
+            try denied { _ = try CustomEndpoint(address) }
+        }
+        print("PASS URL 与 Token 导入、标识去重、Bearer 规范化、私网固定 GET 与重定向拒绝")
+        print("PASS 自部署模型连接测试仅查询且不保存，导入后可读取模型并执行限定 POST")
     }
 
     // 手动联网验收。单独的目录、钥匙串服务和公开测试凭证与正常用户资源隔离。
@@ -219,7 +278,7 @@ func denied(_ body: () throws -> Void) throws {
         let service = "org.keyport.test." + UUID().uuidString
         let secret = UUID().uuidString
         var creates = 0, details = 0, downloads = 0
-        let e = try Engine(root:root,service:service) { url,header,body,_,_ in
+        let e = try Engine(root:root,service:service) { url,header,body,_,_,_ in
             if url == "https://example.com/output" {
                 try require(header == nil && body == nil,"下载携带鉴权或请求体")
                 downloads += 1
