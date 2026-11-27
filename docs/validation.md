@@ -2,10 +2,11 @@
 
 ## 结论
 
-**导入时勾选最大授权并保存一次，后续 Agent 与业务程序可以直接调用该资源。** 真实公网输出取自 QuickChart。PNG 已保存，用系统 Vision 解码得到 `keyport://api/studio-demo`。Vidu 生成验收仍未通过，两项证据独立记录。
+**按负责人最新决定，改用其他真实 API 验证。** NLR 的带鉴权站点查询成功。QuickChart 的双 Agent 公网调用成功，PNG 经系统 Vision 解码得到 `keyport://api/studio-demo`。原定付费视频未交付，Vidu 查询返回 401，当前暂停。
 
 | 用例 | 结果与证据 |
 |---|---|
+| 替代服务，真实鉴权 | NLR 公共交通数据接口。同一 URL 缺少密钥或使用无效占位均返回 403。通过原生 Gateway 创建 Custom 资源，使用官方公开演示密钥，勾选导入授权的同一管理接口，再从新 Engine 实例经公共 invoke 调用。返回 Montgomery 的 Spire 站，编号 17，燃料 CNG，待批请求为零。这项实测使用隔离目录、真实 Keychain 和公网 HTTPS。当前已安装桌面的两款真实 Agent 证据来自 QuickChart。NLR 回执只保存站点字段和状态。[脱敏回执](evidence/live-station.json) · [服务商接口](https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/) |
 | 真实公网输出 | 用 `keyport://api/quickchart` 调用固定 HTTPS 操作 renderQR。返回 320×320、4,131 字节 PNG。原始文件 SHA-256 为 `77cbccfdd7f95e60c939ec2e3a058e2d0ba2deed9fd8e6cc7421decdded2e36e`。[图片](evidence/quickchart.png) · [CLI 回执](evidence/direct-image.json) |
 | 两个 Agent 使用同一预授权资源生成图片 | 两个新会话都只收到资源 URI、二维码内容和交付目标。Codex 经 MCP，Claude Code 经 Skill 和 CLI。两者返回的哈希均与工具输出和磁盘文件一致。加上直接 CLI 验证，该资源共有三条成功调用、一条持久授权、零个待批提案和零个固定程序授权。[Codex](evidence/codex-image.json) · [Claude Code](evidence/claude-image.json) · [网关计数](evidence/import-access.json) |
 | 一次授权 | 导入资源时打开本机 Agent 最大授权。实测该资源有有效的持久授权，业务调用未产生待批提案或固定程序授权。带合成密钥的 Custom 测试也经过同样入口，验证另一个 Gateway 实例可以调用，撤销后回到待批。[授权记录计数](evidence/import-access.json) · [边界测试](evidence/boundary.txt) |
@@ -24,6 +25,14 @@
 
 ## 如何复验
 
+仓库开发构建 3 修复了「仅查询原任务」在找回任务号后停止的问题。取得唯一匹配或已有任务号后，网关查询任务详情，排队或处理中每 30 秒继续 GET，重启后接续。终态停止轮询。上游返回的任务号须与原任务一致，成功响应须含媒体地址。下载后用系统 AVFoundation 完整解码视频，验证后才原子发布文件。最终结果含 SHA-256、时长、宽高与解码帧数，桌面可从原授权卡打开文件。旧的公网实测安装保留构建 2，避免开发包换签在原任务恢复期间影响钥匙串。
+
+测试服务提供的 H.264 样片为本地生成，1920×1080、5 秒、60 帧。已用 ffprobe 独立读取，Swift 回归验证了相同的尺寸、时长和解码帧数，并检查未知任务、空产物、伪 MP4、后台重启和终态停止。复验命令如下。[受控样片](../poc/tests/fixtures/controlled.mp4) · [回归记录](evidence/video-recovery.txt)
+
+```sh
+ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=codec_name,width,height,duration,nb_read_frames -of json poc/tests/fixtures/controlled.mp4
+```
+
 ```sh
 poc/scripts/build.sh
 poc/scripts/test.sh
@@ -31,6 +40,8 @@ python3 poc/tests/redirect.py
 python3 poc/tests/integration.py
 python3 poc/tests/protocol.py "$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli"
 ```
+
+NLR 的实网复验可在运行上述构建与边界测试后单独执行 `.build/checks/MacOS/boundary --live-station`。测试使用服务商公开演示凭证，结束时清理测试资源和临时数据。
 
 Agent 试验驱动需要 Python 3.11+。运行前安装并登录相应客户端，确认测试资源可用。驱动只保存事件类型、相关工具名、状态、业务回执和产物摘要；不保存整段会话或第三方配置。Codex 的按工具批准只对该命令生效。生产环境的客户端权限仍由用户掌握。
 

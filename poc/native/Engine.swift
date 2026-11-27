@@ -157,16 +157,18 @@ final class Engine {
             let id = try existingTask(uri, origin:origin, header:header, secret:secret)
             try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#),"任务号无效")
             let result = try verifiedJSON(fetch(origin + "/ent/v2/tasks/" + id + "/creations",header:header),secret:secret)
+            try require(try field(result,"id") == id, "上游返回了不同的任务号")
             let state = try field(result,"state")
             try require(states.contains(state), "未识别的任务状态")
             var output: Object = ["state":state,"task":String(digest(Data(id.utf8)).prefix(12))]
             if let credits = result["credits"] as? Int { output["credits"] = credits }
-            if state == "success", let raw = (result["creations"] as? [Object])?.first?["url"] as? String {
+            if state == "success" {
+                guard let raw = (result["creations"] as? [Object])?.first?["url"] as? String, !raw.isEmpty else {
+                    throw Failure("原任务显示成功，但上游还未提供视频地址")
+                }
                 let video = try fetch(mediaURL(raw),limit:64*1024*1024)
                 try require(video.count > 16 && String(decoding:video[4..<8],as:UTF8.self) == "ftyp" && video.range(of:Data(secret.utf8)) == nil, "产物未通过文件检查")
-                let path = root.appendingPathComponent("video-" + digest(video).prefix(16) + ".mp4")
-                try video.write(to:path,options:.atomic)
-                output["file"] = path.path; output["sha256"] = digest(video)
+                for (key,value) in try saveVideo(video,in:root) { output[key] = value }
             }
             return output
         }
@@ -209,7 +211,7 @@ final class Engine {
                   let raw = t["created_at"] as? String, let date = frac.date(from:raw) ?? iso.date(from:raw) else { return false }
             return (Double(timestamp-60)...Double(timestamp+120)).contains(date.timeIntervalSince1970)
         }
-        try require(candidates.count==1,"上游未返回唯一匹配任务，保留占位；请核对账单")
+        try require(candidates.count==1,"原提交时段未找到唯一匹配任务，已保留原提交记录")
         let id = try field(candidates[0],"id")
         try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#),"上游任务号无效")
         try db.put("task",uri,["id":id],insertOnly:true)
@@ -272,7 +274,16 @@ final class Engine {
             try require(uri != demoURI,"演示资源固定")
             try setLocalAccess(r,enabled:m["enabled"] as? Bool == true)
             return try info(r)
-        case "overview": return ["catalog":try handle(["action":"list"],admin:false),"pending":try db.all("pending"),"grants":try db.all("grant"),"audit":Array(try db.all("audit").prefix(40))]
+        case "overview":
+            let grants = try db.all("grant").map { grant -> Object in
+                var display = grant
+                if grant["operation"] as? String == "createVideo",
+                   let id = grant["id"] as? String, let result = try db.get("result",id) {
+                    display["outcome"] = result
+                }
+                return display
+            }
+            return ["catalog":try handle(["action":"list"],admin:false),"pending":try db.all("pending"),"grants":grants,"audit":Array(try db.all("audit").prefix(40))]
         case "recover":
             let id = try field(m,"id")
             guard let grant = try db.get("grant",id) else { throw Failure("原授权不存在") }

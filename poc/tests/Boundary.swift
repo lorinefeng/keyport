@@ -12,6 +12,10 @@ func denied(_ body: () throws -> Void) throws {
     }
     static func run() throws {
         let args = CommandLine.arguments
+        if args.dropFirst() == ["--live-station"] {
+            try liveStation()
+            return
+        }
         if args.count == 4 && args[1] == "probe" {
             let canRead = (try? Vault(service:args[2]).read(args[3])) != nil
             print(canRead ? "其他签名可读" : "其他签名被拒绝")
@@ -85,7 +89,10 @@ func denied(_ body: () throws -> Void) throws {
         try denied { _ = try engine.execute(changed,"getVideo",[:],paid:false) }
         print("PASS 结果未知、跨实例预算占位、目标主机绑定")
         let receiptTime = try decode(vault.read("phase-one-paid-reservation"))["time"] as! Int
-        var matchesCount = 0, downloads = 0
+        let media = try Data(contentsOf:URL(fileURLWithPath:args[1]))
+        var matchesCount = 0, downloads = 0, detailQueries = 0
+        var taskDetails: Object = ["id":"test-only","state":"success","credits":80]
+        var responseVideo = Data([0,0,0,20]) + Data("ftypisom00000000".utf8)
         let reconciler = try Engine(root:root,service:service) { url,header,body,_,_ in
             try require(body == nil,"只读恢复出现 POST")
             if url.hasPrefix("https://api.vidu.com/ent/v2/tasks?") {
@@ -94,19 +101,58 @@ func denied(_ body: () throws -> Void) throws {
                 return try bytes(["tasks":Array(repeating:task,count:matchesCount)])
             }
             if url == "https://api.vidu.com/ent/v2/tasks/test-only/creations" {
-                return try bytes(["state":"success","credits":80,"creations":[["url":"https://example.com/video.mp4?signature=test"]]])
+                detailQueries += 1
+                return try bytes(taskDetails)
             }
             try require(url.hasPrefix("https://example.com/video.mp4") && header == nil,"媒体请求错误地携带凭证")
             downloads += 1
-            return Data([0,0,0,20]) + Data("ftypisom00000000".utf8)
+            return responseVideo
         }
         try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
         matchesCount = 2
         try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
         matchesCount = 1
+        try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
+        taskDetails["creations"] = [["url":"https://example.com/video.mp4?signature=test"]]
+        taskDetails["id"] = "another-task"
+        try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
+        try require(downloads == 0,"任务不匹配或无媒体仍访问下载地址")
+        taskDetails["id"] = "test-only"
+        try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
+        try require(try !FileManager.default.contentsOfDirectory(atPath:root.path).contains { $0.hasSuffix(".mp4") },"无效视频落盘")
+        responseVideo = media
         let recovered = try reconciler.execute(resource,"getVideo",[:],paid:false)
-        try require(downloads == 1 && recovered["sha256"] != nil && submissions == 1, "恢复过程中出现重复提交或文件未保存")
+        try require(downloads == 2 && recovered["sha256"] as? String == digest(media) && submissions == 1, "恢复过程中出现重复提交或文件未保存")
+        try require(recovered["decodedFrames"] as? Int == 60 && recovered["width"] as? Int == 1920 &&
+                    recovered["height"] as? Int == 1080 && recovered["seconds"] as? Double == 5,"视频未完整解码")
         print("PASS 仅 GET 核对原任务、零匹配与多匹配拒绝、媒体下载不带凭证")
+        print("PASS 任务号不符、空产物、伪 MP4 拒绝；受控 H.264 视频 1920×1080、5 秒、60 帧完整解码")
+        // 重现付费程序已经执行、此后用户只查询原任务的状态。
+        let proposed = try reconciler.handle(["action":"propose","uri":uri,"operation":"createVideo","input":videoInput,"source":"// 测试中不启动创建程序"],admin:false)
+        let paidID = try field(proposed,"ticket")
+        cleanup.append("grant-" + paidID)
+        _ = try reconciler.approve(["id":paidID,"quoteConfirmed":true])
+        try reconciler.db.remove("schedule",paidID)
+        try reconciler.db.put("result",paidID,["state":"failed"])
+        taskDetails["state"] = "processing"
+        let pendingVideo = try reconciler.handle(["action":"recover","id":paidID],admin:true)
+        try require((pendingVideo["result"] as? Object)?["state"] as? String == "processing","已知任务未查询进度")
+        var poll = try reconciler.db.get("reconciliation",paidID)!
+        try require(poll["nextQuery"] as? Int != nil,"查询没有安排只读轮询")
+        let beforeDue = detailQueries
+        try reconciler.tick()
+        try require(detailQueries == beforeDue,"未到轮询时间即重复访问上游")
+        poll["nextQuery"] = now() - 1
+        try reconciler.db.put("reconciliation",paidID,poll)
+        taskDetails["state"] = "success"
+        let resumed = try Engine(root:root,service:service,transport:reconciler.transport)
+        try resumed.tick()
+        try resumed.tick()
+        let final = try resumed.handle(["action":"result","ticket":paidID],admin:false)
+        try require((final["result"] as? Object)?["sha256"] as? String == digest(media) &&
+                    detailQueries == beforeDue + 1 && submissions == 1,"重启恢复未结束或出现额外请求")
+        print("PASS 桌面原任务 GET、重启继续轮询、返回可播放产物、终态停止")
+        try acceptedVideo(in:root.appendingPathComponent("accepted"),media:media)
         let free = try Engine(root:root,service:service) { url,header,body,_,_ in
             try require(url == "https://example.com/read" && body==nil && header=="X-Api-Key: " + secret,"自定义端点或鉴权发生变化")
             return try bytes(["data":"ready","access_token":"hidden","asset":"https://example.com/a?signature=private"])
@@ -131,5 +177,84 @@ func denied(_ body: () throws -> Void) throws {
         let dump = try Data(contentsOf:root.appendingPathComponent("catalog.sqlite"))
         try require(dump.range(of:Data(secret.utf8)) == nil && dump.range(of:Data(engine.fixtureSecret.utf8)) == nil,"数据库出现凭证")
         print("PASS SQLite 与审计未出现两枚合成凭证")
+    }
+
+    // 手动联网验收。单独的目录、钥匙串服务和公开测试凭证与正常用户资源隔离。
+    static func liveStation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.station." + UUID().uuidString
+        let e = try Engine(root:root,service:service)
+        let uri = "keyport://api/fuel-station", origin = "https://developer.nlr.gov"
+        let path = "/api/alt-fuel-stations/v1/17"
+        defer {
+            _ = try? e.handle(["action":"retire","uri":uri],admin:true)
+            try? FileManager.default.removeItem(at:root)
+        }
+        for header in [nil,"X-Api-Key: KEYPORT_INVALID_TEST_KEY"] as [String?] {
+            do {
+                _ = try e.fetch(origin + path,header:header)
+                throw Failure("上游接受了缺失或无效的凭证")
+            } catch let error as Failure where error.message == "上游 HTTP 403" { }
+        }
+        _ = try e.handle(["action":"add","provider":"custom","slug":"fuel-station","origin":origin,
+                          "path":path,"header":"X-Api-Key","docs":"https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/",
+                          "secret":"DEMO_KEY","localAccess":true],admin:true)
+        let query: Object = ["action":"invoke","uri":uri,"operation":"read","input":Object()]
+        let caller = try Engine(root:root,service:service)
+        let response = try caller.handle(query,admin:false)
+        guard let station = response["alt_fuel_station"] as? Object, station["id"] as? Int == 17 else { throw Failure("上游站点未匹配") }
+        let safeFields = ["id","station_name","city","state","fuel_type_code"]
+        try require(safeFields.allSatisfy { station[$0] != nil },"上游未返回所需业务字段")
+        let entries = try e.db.all("audit")
+        try require(try e.db.all("pending").isEmpty && entries.count == 1 && entries[0]["status"] as? String == "成功","业务调用未能复用导入授权")
+        try require(try bytes(response).range(of:Data("DEMO_KEY".utf8)) == nil,"演示凭证出现在调用结果中")
+        let report: Object = ["resource":uri,"origin":origin,"credentialType":"服务商公开演示密钥",
+                              "missingKeyHTTP":403,"incorrectKeyHTTP":403,"publicInvokeSucceeded":true,
+                              "mode":"独立目录中运行原生 Gateway，真实 HTTPS 上游","pendingAfterInvoke":0,
+                              "station":station.filter { safeFields.contains($0.key) }]
+        print(String(decoding:try bytes(report),as:UTF8.self))
+    }
+
+    static func acceptedVideo(in root: URL, media: Data) throws {
+        let service = "org.keyport.test." + UUID().uuidString
+        let secret = UUID().uuidString
+        var creates = 0, details = 0, downloads = 0
+        let e = try Engine(root:root,service:service) { url,header,body,_,_ in
+            if url == "https://example.com/output" {
+                try require(header == nil && body == nil,"下载携带鉴权或请求体")
+                downloads += 1
+                return media
+            }
+            try require(header == "Authorization: Token " + secret,"缺少受控凭证")
+            if url == "https://api.vidu.com/ent/v2/tasks?pager.pagesz=1" && body == nil { return try bytes(["tasks":[]]) }
+            if url == "https://api.vidu.com/ent/v2/text2video", body?["model"] as? String == "viduq1" {
+                creates += 1
+                return try bytes(["task_id":"accepted-test"])
+            }
+            try require(url == "https://api.vidu.com/ent/v2/tasks/accepted-test/creations" && body == nil,"只读请求不符")
+            details += 1
+            return try bytes(["id":"accepted-test","state":"success","creations":[["url":"https://example.com/output"]]])
+        }
+        var items = ["phase-one-paid-reservation"]
+        defer { for item in items { e.vault.remove(item) } }
+        let added = try e.handle(["action":"add","provider":"vidu","slug":"accepted","secret":secret],admin:true)
+        let uri = try field(added,"uri")
+        items.append(try field(e.resource(uri),"credentialRef"))
+        let source = try String(contentsOf:assets.appendingPathComponent("examples/create-video.mjs"),encoding:.utf8)
+        let p = try e.handle(["action":"propose","uri":uri,"operation":"createVideo","input":["prompt":"清晨，一只白色纸船缓慢漂过平静的水面，固定镜头。"],"source":source],admin:false)
+        let id = try field(p,"ticket")
+        items.append("grant-" + id)
+        _ = try e.approve(["id":id,"quoteConfirmed":true])
+        try e.db.put("schedule",id,["due":now()])
+        try e.tick()
+        var followup = try e.db.get("reconciliation",id) ?? [:]
+        try require(followup["nextQuery"] as? Int != nil,"提交成功后没有自动查询")
+        followup["nextQuery"] = now()
+        try e.db.put("reconciliation",id,followup)
+        try e.tick()
+        try e.tick()
+        let result = try e.handle(["action":"result","ticket":id],admin:false)["result"] as? Object
+        try require(creates == 1 && details == 1 && downloads == 1 && result?["sha256"] as? String == digest(media),"受控完整链路未通过")
+        print("PASS 受控上游正常路径：一次程序授权、一次创建、自动查询、下载和解码，无第二次批准")
     }
 }

@@ -33,7 +33,7 @@ final class Model: ObservableObject {
         DispatchQueue.global().async {
             do {
                 _ = try rpc(message,admin:true)
-                DispatchQueue.main.async { self.note = "已保存"; done(true); self.refresh() }
+                DispatchQueue.main.async { self.note = message["action"] as? String == "recover" ? "已查询原任务" : "已保存"; done(true); self.refresh() }
             } catch {
                 DispatchQueue.main.async { self.note = failure(error)["error"] as? String ?? "操作失败"; done(false) }
             }
@@ -95,7 +95,7 @@ struct Content: View {
                 Text("KeyPort").font(.system(size:26,weight:.semibold,design:.rounded))
                 Divider()
                 ForEach(["资源","添加资源","授权","调用记录","Agent 接入"],id:\.self) { name in
-                    Button { tab = name; model.note = ""; if name == "添加资源" { editing = false; secret = ""; localAccess = false } } label: {
+                    Button { navigate(name) } label: {
                         HStack { Text(name); Spacer() }.padding(8).background(tab == name ? accent.opacity(0.14) : .clear).cornerRadius(6)
                     }.buttonStyle(.plain)
                 }
@@ -106,7 +106,13 @@ struct Content: View {
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    Text(tab).font(.system(size:30,weight:.medium))
+                    HStack {
+                        Text(tab).font(.system(size:30,weight:.medium))
+                        Spacer()
+                        if tab == "资源" {
+                            Button { navigate("添加资源") } label: { Label("新建 API 资源",systemImage:"plus") }
+                        }
+                    }
                     if !model.note.isEmpty { Text(model.note).foregroundStyle(accent).textSelection(.enabled) }
                     switch tab {
                     case "资源":
@@ -183,6 +189,7 @@ struct Content: View {
                             let g = model.grants[i], id = g["id"] as? String ?? ""
                             GroupBox("已批准的固定版本") {
                                 VStack(alignment:.leading) { grantInfo(g)
+                                    if let outcome = g["outcome"] as? Object { videoOutcome(outcome) }
                                     HStack { if g["operation"] as? String == "createVideo" { Button("仅查询原任务") { model.send(["action":"recover","id":id]) } } else { Button("执行此版本") { model.send(["action":"run","id":id]) } }; Button("撤销授权") { model.send(["action":"revoke","id":id]) } }
                                 }.frame(maxWidth:.infinity,alignment:.leading)
                             }
@@ -210,6 +217,27 @@ struct Content: View {
         guard localAccess else { return "首次真实调用会在授权页等待批准。" }
         let limits: [String:String] = ["vidu":"允许提交和查询视频。Q1 静音 5 秒，整个验证阶段最多提交一次、上限 1 美元；已占用的预算继续有效。","quickchart":"允许将公开文本发送给 QuickChart 生成二维码 PNG。","deepseek":"允许读取此账号的模型目录。","custom":"允许调用已填写的固定 GET 路径。启用前请确认该操作免费。"]
         return (limits[provider] ?? "") + " 同一登录用户下的程序均可调用，随时可撤销。"
+    }
+    func navigate(_ page: String) {
+        if page == "添加资源" && (tab != page || editing) {
+            editing = false
+            secret = ""
+            localAccess = false
+        }
+        tab = page
+        model.note = ""
+    }
+    @ViewBuilder func videoOutcome(_ outcome: Object) -> some View {
+        if let reason = outcome["reason"] as? String {
+            Text(reason).font(.caption)
+        } else if let video = outcome["result"] as? Object, let state = video["state"] as? String {
+            if state == "success", let file = video["file"] as? String {
+                Button("在 Finder 中查看视频") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:file)]) }
+            } else {
+                let labels = ["submitted":"已提交，将自动查询","created":"已创建，将自动查询","queueing":"排队中，将自动查询","processing":"生成中，将自动查询","failed":"上游生成失败"]
+                Text(labels[state] ?? state).font(.caption)
+            }
+        }
     }
     @ViewBuilder func grantInfo(_ p: Object) -> some View {
         Text((p["uri"] as? String ?? "") + "   " + (p["operation"] as? String ?? "")).font(.headline)

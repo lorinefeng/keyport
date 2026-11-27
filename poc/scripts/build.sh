@@ -11,7 +11,7 @@ python3 - "$app" <<'PY'
 import pathlib,plistlib,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundlePackageType="APPL",CFBundleVersion="2",CFBundleShortVersionString="0.1",LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
+info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundlePackageType="APPL",CFBundleVersion="3",CFBundleShortVersionString="0.1",LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
 (app/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
 agent=dict(Label=label,BundleProgram="Contents/MacOS/keyportd",MachServices={label+".public":True,label+".admin":True},RunAtLoad=True,KeepAlive=True,ProcessType="Background")
 (app/("Contents/Library/LaunchAgents/"+label+".plist")).write_bytes(plistlib.dumps(agent))
@@ -19,7 +19,7 @@ PY
 cd poc/native
 clang -O2 -c Network.c -o ../../.build/network.o
 common=(-swift-version 5 -O -import-objc-header Bridge.h ../../.build/network.o -lsqlite3 -lcurl)
-swiftc "${common[@]}" Wire.swift Resources.swift Store.swift Engine.swift Grants.swift Daemon.swift -o "$bin/keyportd"
+swiftc "${common[@]}" Wire.swift Resources.swift Store.swift Video.swift Engine.swift Grants.swift Daemon.swift -o "$bin/keyportd"
 swiftc -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
 swiftc "${common[@]}" Wire.swift Resources.swift Desktop.swift -o "$bin/KeyPort"
 cd ../..

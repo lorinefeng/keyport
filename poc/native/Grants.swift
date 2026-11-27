@@ -56,20 +56,39 @@ extension Engine {
     }
     func reconcileFailedSubmission(_ g: Object, userInitiated: Bool = false) throws {
         let id = try field(g,"id"), uri = try field(g,"uri")
-        guard g["operation"] as? String == "createVideo", g["paid"] as? Bool == true,
-              (g["expires"] as? Int ?? 0) > now(), try db.get("task",uri) == nil,
-              (try db.get("result",id)?["state"] as? String == "failed" && db.get("reconciliation",id) == nil) || userInitiated else { return }
-        try db.put("reconciliation",id,["started":now()],insertOnly:!userInitiated)
+        guard g["operation"] as? String == "createVideo", g["paid"] as? Bool == true else { return }
+        let previous = try db.get("reconciliation",id)
+        let due = previous?["nextQuery"] as? Int
+        let expires = g["expires"] as? Int ?? 0
+        if !userInitiated {
+            if let due { guard due <= now() else { return } }
+            else {
+                guard previous == nil, expires > now(), try db.get("task",uri) == nil,
+                      try db.get("result",id)?["state"] as? String == "failed" else { return }
+            }
+        }
         do {
+            try require(expires > now(),"原授权已到期")
             try require(try vault.read("grant-" + id) == Data(digest(try bytes(g)).utf8),"新版网关无法核验原授权")
             let r = try resource(uri)
-            let record = try decode(vault.read(field(r,"credentialRef")))
-            try require(record["binding"] as? String == digest(try bytes(r)), "凭证绑定不匹配")
-            let auth = try field(r,"header") + ": " + (r["prefix"] as? String ?? "") + field(record,"secret")
-            let task = try existingTask(uri,origin:field(r,"origin"),header:auth,secret:field(record,"secret"))
-            try db.put("result",id,["state":"submitted","task":String(digest(Data(task.utf8)).prefix(12))])
+            try require(r["provider"] as? String == "vidu","原授权类型不符")
+            let video = try audited(r,"getVideo",[:],paid:false)
+            let state = try field(video,"state")
+            let count = userInitiated ? 1 : (previous?["queries"] as? Int ?? 0) + 1
+            var progress: Object = ["queries":count,"state":state]
+            if ["created","queueing","processing"].contains(state) {
+                try require(count < 120 && now() + 30 < expires,"本轮只读查询已达时限，保留原任务")
+                progress["nextQuery"] = now() + 30
+            }
+            try db.transaction {
+                try db.put("reconciliation",id,progress)
+                try db.put("result",id,["state":"done","result":video])
+            }
         } catch {
-            try db.put("result",id,["state":"unresolved","reason":failure(error)["error"] ?? "只读核对失败"])
+            try db.transaction {
+                try db.put("reconciliation",id,["state":"unresolved"])
+                try db.put("result",id,["state":"unresolved","reason":failure(error)["error"] ?? "只读核对失败"])
+            }
         }
     }
     func tick() throws {
@@ -123,7 +142,12 @@ extension Engine {
         try require(try field(claim,"operation") == op && bytes(claim["input"] ?? [:]) == bytes(input), "程序请求超出批准范围")
         try db.put("usage",id,["used":used + 1])
         let result = try audited(r,op,input,paid:g["paid"] as? Bool == true)
-        try db.put("result",id,["state":"done","result":result])
+        try db.transaction {
+            try db.put("result",id,["state":"done","result":result])
+            if op == "createVideo", result["state"] as? String == "submitted" {
+                try db.put("reconciliation",id,["queries":0,"nextQuery":now()+30])
+            }
+        }
         try incoming.fileHandleForWriting.write(contentsOf:try bytes(result) + Data([10]))
         try incoming.fileHandleForWriting.close()
         process.waitUntilExit()
