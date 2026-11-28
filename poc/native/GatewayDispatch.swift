@@ -50,6 +50,8 @@ final class GatewayDispatch {
                     discard(uri:message["uri"] as? String,reason:"资源已停用",code:"resource_not_found")
                 case "access" where message["enabled"] as? Bool != true:
                     discard(uri:message["uri"] as? String,reason:"资源授权已撤销",code:"authorization_revoked")
+                case "access":
+                    discard(uri:message["uri"] as? String,reason:"资源授权已更新，请重新发起调用",code:"authorization_changed")
                 case "replace":
                     discard(uri:answer["uri"] as? String,reason:"资源凭证已更新，请重新发起调用",code:"resource_changed")
                 default: break

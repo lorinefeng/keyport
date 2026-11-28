@@ -1,0 +1,49 @@
+{
+  "build": 7,
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "candidate": {
+    "file": "KeyPort-0.1.0-macOS-arm64.zip",
+    "bytes": 42328487,
+    "sha256": "677c07131106957218a21208764deaffa1c8018d98238798e6f960ab28cf2e9e"
+  },
+  "localVerification": {
+    "checksPassed": 30,
+    "strictSignatureVerificationPassed": true,
+    "desktopScopeEditorRenderedInLightAndDark": true,
+    "legacyRollback": {
+      "gatewaySourceCommit": "db6eaf8",
+      "legacyPolicyAllowed": true,
+      "newExpiredPolicyDenied": true,
+      "newPolicyUpstreamCalls": 0
+    }
+  },
+  "xpc": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+    "codexTrialToolsApproved": false,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 13.56,
+      "idleGatewayMiB": 15.28,
+      "gatewayRestartMillis": 9064.36,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 2,
+      "mcpStreamEvents": 2,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "revocationWhileUpstreamWasWaiting": true,
+      "queuedRequestRejected": true,
+      "queuedRequestsSentToUpstream": 0,
+      "revocationMillis": 13.65
+    },
+    "reports": [],
+    "businessCalls": 1
+  }
+}

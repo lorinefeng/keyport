@@ -29,6 +29,9 @@ final class Store {
         return rows
     }
     func all(_ kind: String) throws -> [Object] { try query("SELECT json FROM entries WHERE kind=? ORDER BY rowid DESC", [kind]) }
+    func all(_ kind: String, idPrefix: String) throws -> [Object] {
+        try query("SELECT json FROM entries WHERE kind=? AND substr(id,1,length(?))=?", [kind,idPrefix,idPrefix])
+    }
     func get(_ kind: String, _ id: String) throws -> Object? { try query("SELECT json FROM entries WHERE kind=? AND id=?", [kind,id]).first }
     func put(_ kind: String, _ id: String, _ value: Object, insertOnly: Bool = false) throws {
         let op = insertOnly ? "INSERT" : "INSERT OR REPLACE"

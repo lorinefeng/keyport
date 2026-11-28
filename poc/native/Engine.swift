@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Security
 
 final class Engine {
@@ -70,22 +71,58 @@ final class Engine {
     func info(_ r: Object, includeConfiguration: Bool = false) throws -> Object {
         var d = descriptor(r)
         let uri = try field(r,"uri")
-        let enabled = try db.get("access",uri) != nil
+        let policy = try? accessPolicy(r)
+        let authorized = policy.map(accessOperations) ?? []
+        let enabled = !authorized.isEmpty && (policy?["expiresAt"] as? Int ?? Int.max) > now()
         d["access"] = uri == demoURI || enabled ? "localAgents" : "approval"
         d["contractVersion"] = 1
         d["operations"] = (d["operations"] as? [Object] ?? []).map(operationContract)
         if let name = try db.get("presentation",uri)?["displayName"] { d["displayName"] = name }
-        if includeConfiguration { d["endpointConfiguration"] = credentialScope(r) }
+        if includeConfiguration {
+            d["endpointConfiguration"] = credentialScope(r)
+            if let policy, !authorized.isEmpty {
+                var settings: Object = ["operations":authorized.compactMap { $0["name"] as? String }]
+                settings["expiresAt"] = policy["expiresAt"]
+                settings["dailyLimit"] = policy["dailyLimit"]
+                d["localAccessSettings"] = settings
+            }
+        }
         return d
     }
-    func changeResource(_ r: Object, enabled: Bool, paid: Bool = false, update: () throws -> Void = {}) throws {
-        let uri = try field(r,"uri")
-        let seal = enabled ? "access-" + UUID().uuidString : nil
-        if let seal {
-            let operations = (descriptor(r)["operations"] as? [Object] ?? []).filter {
-                paid || $0["name"] as? String != "createVideo"
+    func localAccessPolicy(_ r: Object, options: Object? = nil, paid: Bool = false) throws -> Object {
+        let available = (descriptor(r)["operations"] as? [Object] ?? []).filter {
+            paid || $0["name"] as? String != "createVideo"
+        }
+        var policy: Object = ["version":3,"scope":"localAgents","allowedOperations":available]
+        if let options {
+            guard let names = options["operations"] as? [String], !names.isEmpty,
+                  Set(names).count == names.count else { throw Failure("请至少选择一项操作") }
+            let operations = available.filter { names.contains($0["name"] as? String ?? "") }
+            try require(operations.count == names.count,"请选择可以直接授权的操作")
+            policy["allowedOperations"] = operations
+            if let limit = options["dailyLimit"] {
+                guard let integer = limit as? Int, let number = limit as? NSNumber,
+                      CFGetTypeID(number) != CFBooleanGetTypeID(), (1...120).contains(integer) else {
+                    throw Failure("每日总次数须为 1 到 120")
+                }
+                policy["dailyLimit"] = integer
             }
-            let policy: Object = ["version":2,"resourceHash":digest(try bytes(r)),"operations":operations,"scope":"localAgents"]
+            if let expiry = options["expiresAt"] {
+                let time = now()
+                guard let integer = expiry as? Int, let number = expiry as? NSNumber,
+                      CFGetTypeID(number) != CFBooleanGetTypeID(), integer > time, integer <= time + 30 * 86400 else {
+                    throw Failure("请选择 30 天内的到期时间")
+                }
+                policy["expiresAt"] = integer
+            }
+        }
+        return policy
+    }
+    func changeResource(_ r: Object, policy: Object? = nil, update: () throws -> Void = {}) throws {
+        let uri = try field(r,"uri")
+        let seal = policy == nil ? nil : "access-" + UUID().uuidString
+        if let seal, var policy {
+            policy["resourceHash"] = digest(try bytes(r))
             try vault.add(seal,try bytes(policy))
         }
         var previous: String?
@@ -102,23 +139,35 @@ final class Engine {
         }
         if let previous { vault.remove(previous) }
     }
-    func preauthorized(_ r: Object, _ op: String) throws -> Bool {
-        guard let entry = try db.get("access",field(r,"uri")) else { return false }
+    private func accessPolicy(_ r: Object) throws -> Object? {
+        guard let entry = try db.get("access",field(r,"uri")) else { return nil }
         let policy = try decode(vault.read(field(entry,"seal")))
         try require(try field(policy,"resourceHash") == digest(bytes(r)), "资源绑定发生变化，请重新授权")
-        if op == "createVideo", policy["version"] as? Int != 2 { return false }
+        return policy
+    }
+    private func accessOperations(_ policy: Object) -> [Object] {
+        switch policy["version"] as? Int ?? 1 {
+        case 1,2: return policy["operations"] as? [Object] ?? []
+        case 3:
+            // 旧网关只读取 operations，回滚时不会按旧规则放行新版授权。
+            return policy["allowedOperations"] as? [Object] ?? []
+        default: return []
+        }
+    }
+    func preauthorized(_ r: Object, _ op: String) throws -> Object? {
+        guard let policy = try accessPolicy(r), (policy["expiresAt"] as? Int ?? Int.max) > now() else { return nil }
+        if op == "createVideo", ![2,3].contains(policy["version"] as? Int ?? 1) { return nil }
         let current = (descriptor(r)["operations"] as? [Object] ?? []).first { $0["name"] as? String == op }
-        guard let current else { return false }
-        guard var approved = (policy["operations"] as? [Object] ?? []).first(where:{ $0["name"] as? String == op }) else { return false }
+        guard let current, var approved = accessOperations(policy).first(where:{ $0["name"] as? String == op }) else { return nil }
         if op == "chat", r["provider"] as? String == modelProvider,
            var input = approved["input"] as? Object, input["model"] as? String == "模型 ID" {
             // 构建 6 曾缩短字段说明，类型和授权范围与构建 4 相同。
             input["model"] = "模型列表中的 ID"
             approved["input"] = input
         }
-        return try bytes(approved) == bytes(current)
+        return try bytes(approved) == bytes(current) ? policy : nil
     }
-    func reserveLocalCall(_ r: Object, _ op: String) throws {
+    func reserveLocalCall(_ r: Object, _ op: String, policy: Object) throws {
         // 以 UTC 日为周期。重试、重启、换密钥和重新授权沿用同一个计数。
         let resource = try field(r,"uri")
         let day = now() / 86400
@@ -126,6 +175,11 @@ final class Engine {
         let limit = chat ? 30 : 120
         let id = resource + "/" + (chat ? "chat" : op)
         try db.transaction {
+            if let maximum = policy["dailyLimit"] as? Int {
+                let rows = try db.all("direct-usage",idPrefix:resource + "/")
+                let total = rows.filter { $0["day"] as? Int == day }.reduce(0) { $0 + ($1["used"] as? Int ?? 0) }
+                guard total < maximum else { throw Failure("此资源已达到每日 \(maximum) 次调用总上限",code:"quota_exceeded") }
+            }
             let previous = try db.get("direct-usage",id)
             let used = previous?["day"] as? Int == day ? (previous?["used"] as? Int ?? 0) : 0
             guard used < limit else { throw Failure("此资源的操作已达到每日 \(limit) 次调用上限",code:"quota_exceeded") }
@@ -209,6 +263,21 @@ final class Engine {
         }
         let id = UUID().uuidString
         r["uri"] = uri
+        let hadAccess = try prior != nil && db.get("access",uri) != nil
+        let policy: Object?
+        if let prior {
+            if m["localAccess"] as? Bool != false, var saved = try? accessPolicy(prior) {
+                let operations = accessOperations(saved).filter { $0["name"] as? String != "createVideo" }
+                saved.removeValue(forKey:"operations")
+                saved["version"] = 3
+                saved["allowedOperations"] = operations
+                policy = operations.isEmpty ? nil : saved
+            } else {
+                policy = nil
+            }
+        } else {
+            policy = m["localAccess"] as? Bool == true ? try localAccessPolicy(r,paid:m["quoteConfirmed"] as? Bool == true) : nil
+        }
         var shared: (String,String)?
         if provider != "quickchart" {
             let reference = try importCredential(m,r)
@@ -228,13 +297,17 @@ final class Engine {
             try vault.add(id, try bytes(binding))
         }
         do {
-            try changeResource(r,enabled:m["localAccess"] as? Bool == true,paid:m["quoteConfirmed"] as? Bool == true) {
+            try changeResource(r,policy:policy) {
                 try db.put("resource",uri,r,insertOnly:!replace)
                 if let shared { try db.put("credential-link",id,["shared":shared.0],insertOnly:true) }
             }
         } catch { if provider != "quickchart" { vault.remove(id) }; throw error }
         if let old = prior?["credentialRef"] as? String { try? collectCredential(old) }
-        return try info(r)
+        var result = try info(r)
+        if hadAccess, policy == nil, m["localAccess"] as? Bool != false {
+            result["message"] = "凭证已更新。直接授权需重新设置。"
+        }
+        return result
     }
     func normalizedSecret(_ input: Object, resource: Object) throws -> String {
         var secret = try field(input,"secret")
@@ -478,9 +551,9 @@ final class Engine {
         let r = try resource(uri), op = try field(m,"operation"), input = m["input"] as? Object ?? [:]
         try validate(r,op,input)
         if action == "invoke", uri == demoURI { return .call(try prepareAudited(r,op,input,paid:false)) }
-        if try preauthorized(r,op) {
+        if let policy = try preauthorized(r,op) {
             if action == "propose" { return .answer(["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"]) }
-            if op != "createVideo" { try reserveLocalCall(r,op) }
+            if op != "createVideo" { try reserveLocalCall(r,op,policy:policy) }
             return .call(try prepareAudited(r,op,input,paid:true,progress:progress))
         }
         try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
@@ -517,7 +590,10 @@ final class Engine {
         case "access":
             let r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")
-            try changeResource(r,enabled:m["enabled"] as? Bool == true)
+            let options = m["options"] as? Object
+            try require(m["options"] == nil || options != nil,"授权选项格式无效")
+            let policy = m["enabled"] as? Bool == true ? try localAccessPolicy(r,options:options) : nil
+            try changeResource(r,policy:policy)
             return try info(r)
         case "rename":
             let r = try resource(uri), newName = trimmed(m["displayName"] as? String ?? "")
@@ -565,7 +641,7 @@ final class Engine {
             var r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")
             r["retired"] = true
-            try changeResource(r,enabled:false) { try db.put("resource",uri,r) }
+            try changeResource(r) { try db.put("resource",uri,r) }
             if let ref = r["credentialRef"] as? String { try? collectCredential(ref) }
             return ["state":"retired"]
         default: throw Failure("未知操作")

@@ -107,6 +107,100 @@ final class Model: ObservableObject {
         }
     }
 }
+private struct DirectAccessEditor: View {
+    let model: Model
+    let uri: String
+    let name: String
+    let operations: [String]
+    let currentExpiry: Int?
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<String>
+    @State private var duration: Int
+    @State private var limit: String
+    @State private var saving = false
+    @State private var problem = ""
+
+    init(model: Model, uri: String, resource: Object) {
+        self.model = model
+        self.uri = uri
+        name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
+        let available = (resource["operations"] as? [Object] ?? [])
+            .compactMap { $0["name"] as? String }.filter { $0 != "createVideo" }
+        operations = available
+        let settings = resource["localAccessSettings"] as? Object
+        let expiry = settings?["expiresAt"] as? Int
+        let unexpired = expiry.flatMap { $0 > now() ? $0 : nil }
+        currentExpiry = unexpired
+        _selected = State(initialValue:Set(settings?["operations"] as? [String] ?? available).intersection(available))
+        _duration = State(initialValue:unexpired != nil ? -1 : (expiry != nil ? 86400 : 0))
+        _limit = State(initialValue:(settings?["dailyLimit"] as? Int).map(String.init) ?? "")
+    }
+
+    private var dailyLimit: Int? { Int(trimmed(limit)) }
+    private var canSave: Bool {
+        !saving && !selected.isEmpty && (trimmed(limit).isEmpty || dailyLimit.map { (1...120).contains($0) } == true)
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("直接授权").font(.title2.weight(.semibold))
+            Text(name).font(.subheadline).foregroundStyle(.secondary)
+            Form {
+                Section("允许的操作") {
+                    ForEach(operations,id:\.self) { operation in
+                        Toggle(operationTitle(operation),isOn:Binding(
+                            get:{ selected.contains(operation) },
+                            set:{ if $0 { selected.insert(operation) } else { selected.remove(operation) } }))
+                    }
+                }
+                Section {
+                    Picker("有效期",selection:$duration) {
+                        if let currentExpiry {
+                            let date = Date(timeIntervalSince1970:TimeInterval(currentExpiry))
+                            Text("保留至 " + date.formatted(date:.abbreviated,time:.shortened)).tag(-1)
+                        }
+                        Text("直到撤销").tag(0)
+                        Text("1 小时").tag(3600)
+                        Text("24 小时").tag(86400)
+                        Text("7 天").tag(604800)
+                        Text("30 天").tag(2592000)
+                    }
+                    TextField("每日总次数",text:$limit,prompt:Text("默认额度"))
+                        .help("每日总次数与各操作的默认上限同时生效。")
+                } footer: {
+                    Text("权限适用于同一登录用户的本机程序。次数按 UTC 日累计。")
+                }
+            }.formStyle(.grouped).disabled(saving)
+            if !problem.isEmpty { Label(problem,systemImage:"exclamationmark.circle").foregroundStyle(.red).font(.callout) }
+            HStack {
+                Spacer()
+                Button("取消",role:.cancel) { dismiss() }.disabled(saving)
+                Button(saving ? "正在保存…" : "保存授权") { save() }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canSave)
+            }
+        }.padding(22).frame(width:440,height:min(600,350 + CGFloat(operations.count) * 24))
+    }
+
+    private func operationTitle(_ name: String) -> String {
+        let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
+                      "getVideo":"查询视频任务","renderQR":"生成二维码"]
+        return titles[name] ?? name
+    }
+
+    private func save() {
+        var options: Object = ["operations":operations.filter { selected.contains($0) }]
+        options["dailyLimit"] = dailyLimit
+        if duration == -1 { options["expiresAt"] = currentExpiry }
+        else if duration > 0 { options["expiresAt"] = now() + duration }
+        saving = true
+        problem = ""
+        model.send(["action":"access","uri":uri,"enabled":true,"options":options]) { ok in
+            saving = false
+            if ok { dismiss() }
+            else { problem = model.note; model.note = "" }
+        }
+    }
+}
+
 struct Content: View {
     @ObservedObject var model: Model
     @State var tab = "资源"
@@ -141,6 +235,7 @@ struct Content: View {
     @State private var displayName = ""
     @State private var retiringURI = ""
     @State private var retireVisible = false
+    @State private var accessEditor: CatalogEntry?
     @State private var testFeedback: (text: String, success: Bool)?
     private let libraryPages = [("资源","square.stack"), ("服务目录","square.grid.2x2")]
     private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle")]
@@ -189,6 +284,10 @@ struct Content: View {
             Button("取消",role:.cancel) {}
         } message: {
             Text("退役后这个资源引用会停用。")
+        }
+        .sheet(item:$accessEditor) { item in
+            DirectAccessEditor(model:model,uri:item.uri,resource:item.value)
+                .tint(accent)
         }
         .onOpenURL { url in
             guard url.scheme == "keyport", url.host == "api",
@@ -391,9 +490,12 @@ struct Content: View {
             if uri != demoURI {
                 Menu {
                     Button("编辑显示名称") { displayName = name; renameURI = uri; renameVisible = true }
-                    Button(access ? "撤销本机 Agent 授权" : "授权本机 Agent") {
-                        model.send(["action":"access","uri":uri,"enabled":!access])
+                    if access {
+                        Button("撤销本机 Agent 授权") { model.send(["action":"access","uri":uri,"enabled":false]) }
+                    } else if resource["localAccessSettings"] == nil {
+                        Button("授权本机 Agent") { model.send(["action":"access","uri":uri,"enabled":true]) }
                     }
+                    Button("设置授权范围…") { accessEditor = CatalogEntry(uri:uri,value:resource) }
                     if provider != "quickchart" { Button("更新凭证") { editCredential(resource,uri:uri) } }
                     if provider != "quickchart" && provider != "vidu" {
                         Button("复用凭证添加资源") { shareCredential(resource,uri:uri) }
@@ -490,15 +592,17 @@ struct Content: View {
                     }
                 }
             }
-            panel {
-                VStack(alignment:.leading,spacing:5) {
-                    Toggle("允许本机 Agent 直接调用",isOn:$localAccess)
-                        .font(.system(size:13,weight:.semibold))
-                    Text(importScope).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if !editing {
+                panel {
+                    VStack(alignment:.leading,spacing:5) {
+                        Toggle("允许本机 Agent 直接调用",isOn:$localAccess)
+                            .font(.system(size:13,weight:.semibold))
+                        Text(importScope).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
                 }
             }
             HStack(spacing:9) {
-                Button(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源")) {
+                Button(saving ? "正在保存…" : (editing ? "更新凭证" : (localAccess ? "保存并授权" : "保存资源"))) {
                     saveResource()
                 }.buttonStyle(.borderedProminent).tint(accent).disabled(!canSave)
                 if offersTest && !editing {
@@ -684,10 +788,14 @@ struct Content: View {
         return provider == "quickchart" || selectedEndpoint?.auth.kind == "none" || !trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty
     }
     func formMessage(_ action: String) -> Object? {
-        var message: Object = ["action":action,"localAccess":localAccess,"quoteConfirmed":provider == "vidu" && localAccess && !editing,
+        var message: Object = ["action":action,
          "region":region,"endpoint":endpointID,"provider":provider,"slug":slug,
          "secret":secret,"origin":origin,"path":path,"header":authMode == "bearer" ? "Authorization" : header,
          "docs":docs,"bearer":authMode == "bearer","authLocation":authMode == "query" ? "query" : "header"]
+        if !editing {
+            message["localAccess"] = localAccess
+            message["quoteConfirmed"] = provider == "vidu" && localAccess
+        }
         if !sharesCredentialFrom.isEmpty { message["shareCredentialFrom"] = sharesCredentialFrom }
         if provider == "custom" && !editing && !trimmed(customOperations).isEmpty {
             guard let operations = (try? JSONSerialization.jsonObject(with:Data(customOperations.utf8))) as? [Object] else {
@@ -749,8 +857,7 @@ struct Content: View {
     var importScope: String {
         guard localAccess else { return "调用时在「授权」页批准。" }
         if provider == "vidu" {
-            return editing ? "允许查询原任务，最多每天 120 次。" :
-                "允许查询视频，并提交一次 5 秒静音 Q1 视频。保存前请核对地区价格及余额，含税总价上限 1 美元。"
+            return "允许查询视频，并提交一次 5 秒静音 Q1 视频。保存前请核对地区价格及余额，含税总价上限 1 美元。"
         }
         if provider == modelProvider || selectedEndpoint.map({ ModelWire(rawValue:$0.wireProtocol) != nil }) == true {
             return "允许调用文本对话，每天最多 30 次。可随时撤销。"

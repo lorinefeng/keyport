@@ -15,7 +15,7 @@ import stat
 import subprocess
 import tempfile
 from threading import Event, Thread
-from time import perf_counter, sleep
+from time import perf_counter, sleep, time
 
 from llama_fixture import llama_server
 
@@ -350,6 +350,22 @@ def revocation_probe(cli, admin):
             "queuedRequestsSentToUpstream":0, "revocationMillis":elapsed}
 
 
+def scoped_access_probe(cli, admin):
+    options = {"operations": ["models"], "dailyLimit": 1, "expiresAt": int(time()) + 300}
+    update = {"action": "access", "uri": uri, "enabled": True}
+    admin({**update, "options": options})
+    try:
+        scope = subprocess.run([cli, "invoke", uri, "models"], text=True, capture_output=True, timeout=5)
+        assert scope.returncode != 0 and json.loads(scope.stderr)["code"] == "quota_exceeded"
+        payload = json.dumps({"model": "stock-room", "prompt": "检查授权范围"})
+        chat = json.loads(run([cli, "invoke", uri, "chat", payload]))
+        assert chat.get("state") == "awaiting_approval"
+        admin({"action": "reject", "id": chat["ticket"]})
+        return {"outOfScopeAwaitsApproval": True, "earlierCallCountsTowardNewDailyLimit": True}
+    finally:
+        admin(update)
+
+
 def agent_run(agent, project, cli, helper, model=None):
     project.mkdir()
     run(["git", "init", "-q"], cwd=project)
@@ -445,6 +461,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                    "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True})
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
             probe = gateway_probe(cli, model)
+            probe.update(scoped_access_probe(cli, admin))
             if model is None:
                 probe.update(revocation_probe(cli, admin))
             reports = []

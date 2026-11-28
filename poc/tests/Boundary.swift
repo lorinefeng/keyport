@@ -24,6 +24,10 @@ func denied(_ body: () throws -> Void) throws {
             try legacyAccess()
             return
         }
+        if args.dropFirst() == ["--local-access"] {
+            try localAccess()
+            return
+        }
         if args.dropFirst() == ["--queued-revocation"] {
             try queuedRevocation()
             try fixedProgramRevocation()
@@ -189,8 +193,8 @@ func denied(_ body: () throws -> Void) throws {
         let stillReady = try next.handle(invoke,admin:false)
         try require(stillReady["data"] as? String == "ready","更名破坏凭证绑定")
         let authorizedResource = try next.resource(freeURI)
-        try denied { try next.changeResource(authorizedResource,enabled:true) { throw Failure("中断事务") } }
-        try require(try next.preauthorized(authorizedResource,"read"),"失败的资源事务破坏旧授权")
+        try denied { try next.changeResource(authorizedResource,policy:next.localAccessPolicy(authorizedResource)) { throw Failure("中断事务") } }
+        try require(try next.preauthorized(authorizedResource,"read") != nil,"失败的资源事务破坏旧授权")
         try next.db.put("direct-usage",freeURI+"/read",["day":now()/86400,"used":120])
         let auditedCount = try next.db.all("audit").count
         try denied { _ = try next.handle(invoke,admin:false) }
@@ -390,9 +394,77 @@ func denied(_ body: () throws -> Void) throws {
         try require(try upgraded.handle(replacement,admin:true)["uri"] as? String == uri,"换密钥影响旧 URI")
         try require(try upgraded.handle(chat,admin:false)["text"] as? String == "合成升级回执" &&
                     injected.last == "Authorization: Bearer " + rotated,"轮换后仍走旧凭证")
+        try require(try upgraded.handle(stream,admin:false)["state"] as? String == "awaiting_approval","轮换凭证扩大了旧版授权")
         _ = try upgraded.handle(["action":"retire","uri":uri],admin:true)
         try require(try upgraded.db.get("direct-usage",uri + "/chat")?["used"] as? Int == 3,"兼容授权或轮换重置了当天额度")
         print("PASS 构建 4 与初版构建 6 的授权兼容、旧引用和额度保留、新操作需审批、凭证可轮换")
+    }
+
+    static func localAccess() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.local-access." + UUID().uuidString
+        let uri = "keyport://api/scoped-model", secret = UUID().uuidString, rotated = UUID().uuidString
+        var outbounds = [String]()
+        let transport: Engine.Transport = { url, header, _, _, _, _ in
+            outbounds.append(url)
+            try require(header == "Authorization: Bearer " + secret || header == "Authorization: Bearer " + rotated,"读取了错误的凭证")
+            if url.hasSuffix("/models") { return try bytes(["data":[["id":"fixture"]]]) }
+            return try bytes(["choices":[["message":["content":"范围检查成功"]]]])
+        }
+        let engine = try Engine(root:root,service:service,transport:transport)
+        defer {
+            _ = try? engine.handle(["action":"retire","uri":uri],admin:true)
+            try? FileManager.default.removeItem(at:root)
+        }
+        let expiry = now() + 3600
+        let add: Object = ["action":"add","provider":"openai-compatible","origin":"https://example.com/v1",
+                           "slug":"scoped-model","secret":secret,"localAccess":true]
+        let models: Object = ["action":"invoke","uri":uri,"operation":"models"]
+        let chat: Object = ["action":"invoke","uri":uri,"operation":"chat","input":["model":"fixture","prompt":"测试范围"]]
+        var stream = chat
+        stream["operation"] = "chatStream"
+        _ = try engine.handle(add,admin:true)
+        _ = try engine.handle(models,admin:false)
+        func edit(_ options: Object) -> Object { ["action":"access","uri":uri,"enabled":true,"options":options] }
+        let options: Object = ["operations":["chat"],"dailyLimit":2,"expiresAt":expiry]
+        for invalid: Object in [
+            ["operations":["chat","chat"]], ["operations":["createVideo"]],
+            ["operations":["chat"],"dailyLimit":true], ["operations":["chat"],"dailyLimit":121],
+            ["operations":["chat"],"expiresAt":now() - 1],
+        ] { try denied { _ = try engine.handle(edit(invalid),admin:true) } }
+        try denied { _ = try engine.handle(edit(options),admin:false) }
+        _ = try engine.handle(edit(options),admin:true)
+        let policyBefore = try engine.preauthorized(engine.resource(uri),"chat") ?? [:]
+        try require(policyBefore["operations"] == nil && policyBefore["version"] as? Int == 3,"旧网关可能跳过新版授权约束")
+        try require(try engine.handle(models,admin:false)["state"] as? String == "awaiting_approval","新范围仍放行模型列表")
+        try require(try engine.handle(stream,admin:false)["state"] as? String == "awaiting_approval","新范围仍放行流式操作")
+        try require(try engine.handle(chat,admin:false)["text"] as? String == "范围检查成功","限定对话调用失败")
+        let restarted = try Engine(root:root,service:service,transport:transport)
+        let overview = try restarted.handle(["action":"overview"],admin:true)
+        let entries = (overview["catalog"] as? Object)?["resources"] as? [Object] ?? []
+        let settings = entries.first { $0["uri"] as? String == uri }?["localAccessSettings"] as? Object ?? [:]
+        try require(try bytes(options) == bytes(settings),"重启或桌面回显丢失授权范围")
+        try require(try restarted.handle(["action":"describe","uri":uri],admin:false)["localAccessSettings"] == nil,"公开描述返回了管理配置")
+        let update: Object = ["action":"replace","provider":"openai-compatible","slug":"scoped-model","secret":rotated]
+        _ = try restarted.handle(update,admin:true)
+        let resource = try restarted.resource(uri)
+        let policyAfter = try restarted.preauthorized(resource,"chat") ?? [:]
+        try require(policyAfter["expiresAt"] as? Int == expiry && policyAfter["dailyLimit"] as? Int == 2 &&
+                    policyAfter["resourceHash"] as? String != policyBefore["resourceHash"] as? String,
+                    "轮换未保持原授权约束或绑定")
+        do {
+            _ = try restarted.handle(chat,admin:false)
+            throw Failure("此前的模型列表调用未计入当日总次数")
+        } catch let error as Failure where error.code == "quota_exceeded" {}
+        try require(outbounds.count == 2,"超额或未授权请求到达上游")
+        var expired = policyAfter
+        expired["expiresAt"] = now() - 1
+        try restarted.changeResource(resource,policy:expired)
+        try require(try restarted.handle(chat,admin:false)["state"] as? String == "awaiting_approval",
+                    "过期授权仍可直接调用")
+        try require(try restarted.handle(["action":"describe","uri":uri],admin:false)["access"] as? String == "approval" &&
+                    outbounds.count == 2,"过期授权仍显示生效或到达上游")
+        print("PASS 直接授权范围、有效期、含历史调用的每日总额度、重启和轮换保留约束、回滚拒绝默认放行")
     }
 
     static func privateAPI(_ url: String) throws {
