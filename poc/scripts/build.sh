@@ -30,7 +30,7 @@ PY
 cd poc/native
 clang -O2 -c Network.c -o ../../.build/network.o
 common=(-swift-version 5 -O -import-objc-header Bridge.h ../../.build/network.o "$root/.build/onecli-core/release/libkeyport_onecli.a" -lsqlite3 -lcurl)
-swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift Daemon.swift -o "$bin/keyportd"
+swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
 swiftc -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
 swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Desktop.swift -o "$bin/KeyPort"
 cd ../..

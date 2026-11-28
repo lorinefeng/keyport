@@ -24,6 +24,11 @@ func denied(_ body: () throws -> Void) throws {
             try legacyAccess()
             return
         }
+        if args.dropFirst() == ["--queued-revocation"] {
+            try queuedRevocation()
+            try fixedProgramRevocation()
+            return
+        }
         if args.count == 3 && args[1] == "--private-api" {
             try privateAPI(args[2])
             return
@@ -225,6 +230,110 @@ func denied(_ body: () throws -> Void) throws {
         let dump = try Data(contentsOf:root.appendingPathComponent("catalog.sqlite"))
         try require(dump.range(of:Data(secret.utf8)) == nil && dump.range(of:Data(engine.fixtureSecret.utf8)) == nil,"数据库出现凭证")
         print("PASS SQLite 与审计未出现两枚合成凭证")
+    }
+
+    static func queuedRevocation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.revoke." + UUID().uuidString
+        let secret = UUID().uuidString
+        let resource = "keyport://api/main-model", unrelated = "keyport://api/other-model"
+        let started = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+        var sent = [String]()
+        let engine = try Engine(root:root,service:service) { _,header,body,_,_,_ in
+            try require(header == "Authorization: Bearer " + secret,"排队调用未使用绑定凭证")
+            guard let prompt = (body?["messages"] as? [Object])?.first?["content"] as? String else { throw Failure("无有效输入") }
+            sent.append(prompt)
+            if prompt == "阻塞中的请求" {
+                started.signal()
+                try require(release.wait(timeout:.now() + .seconds(6)) == .success,"测试未释放上游")
+            }
+            return try bytes(["choices":[["message":["content":prompt]]]])
+        }
+        let gateway = GatewayDispatch(engine)
+        defer {
+            release.signal()
+            try? engine.queue.sync {
+                for uri in [resource,unrelated] { _ = try engine.handle(["action":"retire","uri":uri],admin:true) }
+            }
+            try? FileManager.default.removeItem(at:root)
+        }
+        for slug in ["main-model","other-model"] {
+            _ = try engine.handle(["action":"add","provider":"openai-compatible","origin":"https://example.com/v1",
+                                   "slug":slug,"secret":secret,"localAccess":true],admin:true)
+        }
+        func call(_ uri: String,_ prompt: String) -> Object {
+            ["action":"invoke","uri":uri,"operation":"chat","input":["model":"fixture","prompt":prompt]]
+        }
+        let live = DispatchSemaphore(value:0), cancelled = DispatchSemaphore(value:0), outside = DispatchSemaphore(value:0)
+        var runningResult: Result<Object,Error>?, deniedResult: Result<Object,Error>?, otherResult: Result<Object,Error>?
+        gateway.submit(call(resource,"阻塞中的请求"),admin:false) { runningResult = $0; live.signal() }
+        try require(started.wait(timeout:.now() + .seconds(2)) == .success,"请求未到达上游")
+        gateway.submit(call(resource,"应被撤销的排队请求"),admin:false) { deniedResult = $0; cancelled.signal() }
+        gateway.submit(call(unrelated,"另一资源的排队请求"),admin:false) { otherResult = $0; outside.signal() }
+        engine.queue.sync {}
+        let revoked = DispatchSemaphore(value:0)
+        var revokedResult: Result<Object,Error>?
+        gateway.submit(["action":"access","uri":resource,"enabled":false],admin:true) { revokedResult = $0; revoked.signal() }
+        try require(revoked.wait(timeout:.now() + .seconds(2)) == .success,"进行中的上游请求阻塞了撤销")
+        try require(try revokedResult?.get()["access"] as? String == "approval","撤销未更新资源授权")
+        try require(cancelled.wait(timeout:.now() + .seconds(1)) == .success,"撤销未清除待执行请求")
+        guard case .failure(let error) = deniedResult else { throw Failure("撤销后仍向排队请求返回成功") }
+        try require((error as? Failure)?.code == "authorization_revoked","没有返回明确的撤销状态")
+        try require(live.wait(timeout:.now()) == .timedOut && outside.wait(timeout:.now()) == .timedOut,
+                    "撤销完成时原上游请求应该仍在等待")
+        release.signal()
+        try require(live.wait(timeout:.now() + .seconds(2)) == .success && outside.wait(timeout:.now() + .seconds(2)) == .success,
+                    "释放上游后其他请求未完成")
+        try require(try runningResult?.get()["text"] as? String == "阻塞中的请求" &&
+                    otherResult?.get()["text"] as? String == "另一资源的排队请求","撤销错误影响了其他调用")
+        try engine.queue.sync {
+            let postRevoke = try engine.handle(call(resource,"撤销后的新请求"),admin:false)
+            try require(postRevoke["state"] as? String == "awaiting_approval","撤销后新请求仍然直通")
+            try require(try engine.db.get("direct-usage",resource + "/chat")?["used"] as? Int == 1,"排队取消消耗了调用额度")
+        }
+        try require(sent == ["阻塞中的请求","另一资源的排队请求"],"撤销后的请求到达了上游")
+        print("PASS 上游仍在等待时已撤销；排队请求未出站、未占用额度，其他资源正常")
+    }
+
+    static func fixedProgramRevocation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.grant-revoke." + UUID().uuidString
+        let uri = "keyport://api/fixed-revocation"
+        var sent = 0
+        let engine = try Engine(root:root,service:service) { _,_,_,_,_,_ in
+            sent += 1
+            return try bytes(["result":true])
+        }
+        let gateway = GatewayDispatch(engine)
+        defer {
+            try? engine.queue.sync { _ = try engine.handle(["action":"retire","uri":uri],admin:true) }
+            try? FileManager.default.removeItem(at:root)
+        }
+        _ = try engine.handle(["action":"add","provider":"custom","slug":"fixed-revocation",
+                               "origin":"https://example.com/status","secret":UUID().uuidString],admin:true)
+        let output = try engine.handle(["action":"propose","uri":uri,"operation":"read","input":Object(),
+                                        "source":"setTimeout(() => console.log(JSON.stringify({operation:'read',input:{}})), 8000)"],admin:false)
+        let id = try field(output,"ticket")
+        _ = try engine.handle(["action":"approve","id":id],admin:true)
+        let runFinished = DispatchSemaphore(value:0), revokeFinished = DispatchSemaphore(value:0)
+        var runResult: Result<Object,Error>?, revokeResult: Result<Object,Error>?
+        gateway.submit(["action":"run","id":id],admin:true) { runResult = $0; runFinished.signal() }
+        let deadline = DispatchTime.now() + .seconds(3)
+        while !engine.grantCancellation.isPreparing(id) && DispatchTime.now() < deadline {
+            Thread.sleep(forTimeInterval:0.01)
+        }
+        try require(engine.grantCancellation.isPreparing(id),"固定程序尚未实际启动")
+        gateway.submit(["action":"revoke","id":id],admin:true) { revokeResult = $0; revokeFinished.signal() }
+        try require(revokeFinished.wait(timeout:.now() + .seconds(2)) == .success &&
+                    runFinished.wait(timeout:.now() + .seconds(1)) == .success,"固定程序阻塞了撤销")
+        try require(try revokeResult?.get()["state"] as? String == "revoked","固定授权未撤销")
+        guard case .failure(let error) = runResult else { throw Failure("已撤销的固定程序返回成功") }
+        try require((error as? Failure)?.code == "authorization_revoked" && sent == 0,"固定程序撤销后出站")
+        try engine.queue.sync {
+            try require(try engine.db.get("grant",id) == nil && engine.db.get("schedule",id) == nil &&
+                        engine.db.get("usage",id) == nil,"固定授权撤销留下定时任务或占用了额度")
+        }
+        print("PASS 固定程序已经启动但尚未出站时可撤销；未发送上游、未占用额度")
     }
 
     static func legacyAccess() throws {

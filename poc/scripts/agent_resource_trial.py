@@ -15,7 +15,7 @@ import stat
 import subprocess
 import tempfile
 from threading import Event, Thread
-from time import perf_counter
+from time import perf_counter, sleep
 
 base = Path(__file__).resolve().parents[2]
 package = base / ".build/KeyPort.app/Contents"
@@ -24,6 +24,9 @@ domain = f"gui/{os.getuid()}"
 uri = "keyport://api/stock-room-model"
 token = secrets.token_hex(30)
 receipts = set()
+request_entered = Event()
+request_release = Event()
+revocation_requests = []
 parser = argparse.ArgumentParser()
 parser.add_argument("--mcp-codex", action="store_true")
 parser.add_argument("--probe-only", action="store_true", help="验证后台和调用面，无需运行真实 Agent")
@@ -158,6 +161,14 @@ class Upstream(BaseHTTPRequestHandler):
             self.reply(None)
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        prompt = body["messages"][0]["content"]
+        if prompt in ("撤销测试：上游等待", "撤销测试：不应出站"):
+            revocation_requests.append(prompt)
+            if prompt == "撤销测试：上游等待":
+                request_entered.set()
+                if not request_release.wait(timeout=12):
+                    self.reply(None)
+                    return
         if body.get("stream") is True:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -195,7 +206,8 @@ def compile_trial(root):
     command = ["swiftc", "-O", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "Wire.swift"]
     network = ["-import-objc-header", "Bridge.h", str(base / ".build/network.o"),
                str(base / ".build/onecli-core/release/libkeyport_onecli.a"), "-lcurl", "-lsqlite3"]
-    daemon = ["Catalog.swift", "Resources.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift", "Daemon.swift"]
+    daemon = ["Catalog.swift", "Resources.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
+              "GatewayDispatch.swift", "Daemon.swift"]
     for binary, sources in [("keyportd", network + daemon), ("keyport-cli", ["CLI.swift"]), ("KeyPort", ["../tests/TrialAdmin.swift"])]:
         run(command + sources + ["-o", str(mac / binary)], cwd=base / "poc/native")
         run(["codesign", "--force", "--sign", "-", "--options", "runtime", str(mac / binary)])
@@ -253,6 +265,43 @@ def gateway_probe(cli):
             "gatewayRestartMillis": round(restart_ms, 2), "gatewayRestartObserved": before != after,
             "cliStreamEvents": len(lines) - 1, "mcpStreamEvents": len(mcp) - 1,
             "exampleProgramProducedReceipt": True, "outsideFileReadDenied": True}
+
+
+def revocation_probe(cli, admin):
+    def invoke(prompt):
+        arguments = json.dumps({"model":"stock-room","prompt":prompt})
+        return subprocess.Popen([cli,"invoke",uri,"chat",arguments],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+
+    with invoke("撤销测试：上游等待") as active:
+        try:
+            assert request_entered.wait(3), "未收到第一个上游请求"
+            with invoke("撤销测试：不应出站") as queued:
+                try:
+                    end = perf_counter() + 3
+                    while perf_counter() < end:
+                        if json.loads(admin({"action":"testQueueCount"}))["queued"] == 1:
+                            break
+                        sleep(0.02)
+                    else:
+                        raise AssertionError("第二个调用未进入网关等待队列")
+                    start = perf_counter()
+                    updated = json.loads(admin({"action":"access","uri":uri,"enabled":False}))
+                    elapsed = round((perf_counter() - start) * 1000,2)
+                    assert updated["access"] == "approval" and active.poll() is None
+                    _, error = queued.communicate(timeout=3)
+                    assert queued.returncode != 0 and json.loads(error)["code"] == "authorization_revoked"
+                finally:
+                    request_release.set()
+                    if queued.poll() is None:
+                        queued.kill()
+        finally:
+            request_release.set()
+        output, _ = active.communicate(timeout=5)
+        assert active.returncode == 0 and "text" in json.loads(output)
+    assert revocation_requests == ["撤销测试：上游等待"]
+    admin({"action":"access","uri":uri,"enabled":True})
+    return {"revocationWhileUpstreamWasWaiting":True, "queuedRequestRejected":True,
+            "queuedRequestsSentToUpstream":0, "revocationMillis":elapsed}
 
 
 def agent_run(agent, project, cli, helper):
@@ -327,6 +376,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                    "origin": f"http://127.0.0.1:{server.server_port}/v1", "localAccess": True})
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
             probe = gateway_probe(cli)
+            probe.update(revocation_probe(cli,admin))
             reports = []
             if not args.probe_only:
                 clients = tuple(dict.fromkeys(args.client or ("codex", "claude")))

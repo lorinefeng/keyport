@@ -3,8 +3,29 @@ import Security
 
 final class Engine {
     typealias Transport = (String, String?, Object?, String?, Int, CustomEndpoint?) throws -> Data
+    struct Execution {
+        // 只有在准备阶段已取齐凭证、且执行不再访问 SQLite 和钥匙串时，才离开决策队列。
+        let background: Bool
+        let perform: () throws -> Object
+    }
+    struct AuditedCall {
+        let execution: Execution
+        let record: (Result<Object,Error>) throws -> Object
+        func run() throws -> Object { try record(Result { try execution.perform() }) }
+    }
+    enum Invocation {
+        case answer(Object)
+        case call(AuditedCall)
+        func run() throws -> Object {
+            switch self {
+            case .answer(let answer): return answer
+            case .call(let call): return try call.run()
+            }
+        }
+    }
     let transport: Transport
     let db: Store, vault: Vault, root: URL
+    let grantCancellation = GrantCancellation()
     let runtime: URL
     let fixtureSecret = UUID().uuidString + UUID().uuidString
     let fixtureSocket: String
@@ -290,35 +311,65 @@ final class Engine {
         } else { try require(input.isEmpty, "此操作无需参数") }
     }
     func execute(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
+        try prepareExecution(r,op,input,paid:paid,progress:progress).perform()
+    }
+    func prepareExecution(_ r: Object, _ op: String, _ input: Object, paid: Bool,
+                          progress: ((Object) -> Void)?) throws -> Execution {
         try validate(r,op,input)
         let uri = try field(r,"uri")
         if uri == demoURI {
             try startFixture()
-            let data = try fetch("http://fixture.invalid/studio",header:checkedHeader("Authorization","Bearer " + fixtureSecret),socket:fixtureSocket)
-            return try verifiedJSON(data,secret:fixtureSecret)
+            let header = try checkedHeader("Authorization","Bearer " + fixtureSecret)
+            return Execution(background:true) { [self] in
+                let data = try fetch("http://fixture.invalid/studio",header:header,socket:fixtureSocket)
+                return try verifiedJSON(data,secret:fixtureSecret)
+            }
         }
         if op == "renderQR" {
             var u = URLComponents(string:"https://quickchart.io/qr")!
             u.queryItems = [URLQueryItem(name:"size",value:"320"),URLQueryItem(name:"format",value:"png"),URLQueryItem(name:"text",value:try field(input,"text"))]
-            let png = try fetch(u.url!.absoluteString,limit:1_048_576)
-            try require(png.starts(with:[137,80,78,71,13,10,26,10]),"上游未返回 PNG")
-            let hash = digest(png), path = root.appendingPathComponent("qr-" + hash.prefix(16) + ".png")
-            try png.write(to:path,options:.atomic)
-            return ["file":path.path,"sha256":hash,"bytes":png.count]
+            let url = u.url!.absoluteString
+            return Execution(background:true) { [self] in
+                let png = try fetch(url,limit:1_048_576)
+                try require(png.starts(with:[137,80,78,71,13,10,26,10]),"上游未返回 PNG")
+                let hash = digest(png), path = root.appendingPathComponent("qr-" + hash.prefix(16) + ".png")
+                try png.write(to:path,options:.atomic)
+                return ["file":path.path,"sha256":hash,"bytes":png.count]
+            }
         }
         let secret = try credential(r).secret
-        let origin = try field(r,"origin")
-        if let operations = r["customOperations"] as? [Object],
-           let selected = operations.first(where:{ $0["name"] as? String == op }) {
-            let post = try field(selected,"method") == "POST"
-            let types = selected["input"] as? [String:String] ?? [:]
-            let query: [URLQueryItem] = post ? [] : input.keys.sorted().map { key in
-                let value = types[key] == "boolean" ? (input[key] as? Bool == true ? "true" : "false") : input[key].map { String(describing:$0) }
-                return URLQueryItem(name:key,value:value)
+        if op == "createVideo" || op == "getVideo" {
+            return Execution(background:false) { [self] in
+                try executeVideo(r,op,input,secret:secret,paid:paid)
             }
-            let result = try upstreamJSON(r,path:field(selected,"path"),secret:secret,body:post ? input : nil,query:query)
-            return projectResponse(result) as? Object ?? [:]
         }
+        return Execution(background:true) { [self] in
+            if let operations = r["customOperations"] as? [Object],
+               let selected = operations.first(where:{ $0["name"] as? String == op }) {
+                let post = try field(selected,"method") == "POST"
+                let types = selected["input"] as? [String:String] ?? [:]
+                let query: [URLQueryItem] = post ? [] : input.keys.sorted().map { key in
+                    let value = types[key] == "boolean" ? (input[key] as? Bool == true ? "true" : "false") : input[key].map { String(describing:$0) }
+                    return URLQueryItem(name:key,value:value)
+                }
+                let result = try upstreamJSON(r,path:field(selected,"path"),secret:secret,body:post ? input : nil,query:query)
+                return projectResponse(result) as? Object ?? [:]
+            }
+            if let model = ModelWire.forResource(r) {
+                if op == "models" {
+                    return ["models":try model.models(upstreamJSON(r,path:model.pathBase(r) + "/models",secret:secret))]
+                }
+                let request = try model.chatRequest(r,input)
+                if op == "chatStream" { return try modelStream(r,request,secret:secret,emit:progress ?? { _ in }) }
+                return ["text":try model.chatText(upstreamJSON(r,path:request.path,secret:secret,body:request.body))]
+            }
+            let obj = try upstreamJSON(r,path:field(r,"path"),secret:secret)
+            if op == "models" { return ["models":(obj["data"] as? [Object] ?? []).compactMap { $0["id"] as? String }] }
+            return projectResponse(obj) as? Object ?? [:]
+        }
+    }
+    private func executeVideo(_ r: Object, _ op: String, _ input: Object, secret: String, paid: Bool) throws -> Object {
+        let uri = try field(r,"uri"), origin = try field(r,"origin")
         if op == "createVideo" {
             let header = try authHeader(r,secret)
             try require(paid, "付费操作仅限已核价的固定程序")
@@ -331,7 +382,7 @@ final class Engine {
             try db.put("task",uri,["id":id],insertOnly:true)
             return ["task":String(digest(Data(id.utf8)).prefix(12)),"state":"submitted"]
         }
-        if op == "getVideo" {
+        do {
             let header = try authHeader(r,secret)
             let id = try existingTask(uri, origin:origin, header:header, secret:secret)
             try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#),"任务号无效")
@@ -351,17 +402,6 @@ final class Engine {
             }
             return output
         }
-        if let model = ModelWire.forResource(r) {
-            if op == "models" {
-                return ["models":try model.models(upstreamJSON(r,path:model.pathBase(r) + "/models",secret:secret))]
-            }
-            let request = try model.chatRequest(r,input)
-            if op == "chatStream" { return try modelStream(r,request,secret:secret,emit:progress ?? { _ in }) }
-            return ["text":try model.chatText(upstreamJSON(r,path:request.path,secret:secret,body:request.body))]
-        }
-        let obj = try upstreamJSON(r,path:field(r,"path"),secret:secret)
-        if op == "models" { return ["models":(obj["data"] as? [Object] ?? []).compactMap { $0["id"] as? String }] }
-        return projectResponse(obj) as? Object ?? [:]
     }
     // 只能在已批准的 getVideo 中调用。恢复路径始终只发 GET。
     func existingTask(_ uri: String, origin: String, header: String, secret: String) throws -> String {
@@ -403,23 +443,59 @@ final class Engine {
         try db.put("task",uri,["id":id],insertOnly:true)
         return id
     }
-    func audited(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
+    func prepareAudited(_ r: Object, _ op: String, _ input: Object, paid: Bool,
+                        progress: ((Object) -> Void)? = nil) throws -> AuditedCall {
         let id = UUID().uuidString
         var entry: Object = ["at":now(),"uri":r["uri"] ?? "","operation":op,"status":"已开始"]
         try db.put("audit",id,entry)
+        let record: (Result<Object,Error>) throws -> Object = { [self] outcome in
+            do {
+                let result = try outcome.get()
+                entry["status"] = "成功"
+                if let sha = result["sha256"] { entry["sha256"] = sha }
+                if let credits = result["credits"] { entry["credits"] = credits }
+                try db.put("audit",id,entry)
+                return result
+            } catch {
+                entry["status"] = "失败或结果未知"
+                entry["reason"] = failure(error)["error"]
+                try db.put("audit",id,entry)
+                throw error
+            }
+        }
         do {
-            let result = try execute(r,op,input,paid:paid,progress:progress)
-            entry["status"] = "成功"
-            if let sha = result["sha256"] { entry["sha256"] = sha }
-            if let credits = result["credits"] { entry["credits"] = credits }
-            try db.put("audit",id,entry)
-            return result
+            return AuditedCall(execution:try prepareExecution(r,op,input,paid:paid,progress:progress),record:record)
         } catch {
-            entry["status"] = "失败或结果未知"
-            entry["reason"] = failure(error)["error"]
-            try db.put("audit",id,entry)
+            _ = try record(.failure(error))
             throw error
         }
+    }
+    func audited(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
+        try prepareAudited(r,op,input,paid:paid,progress:progress).run()
+    }
+    func invocation(_ m: Object, progress: ((Object) -> Void)? = nil) throws -> Invocation {
+        let action = try field(m,"action"), uri = try field(m,"uri")
+        let r = try resource(uri), op = try field(m,"operation"), input = m["input"] as? Object ?? [:]
+        try validate(r,op,input)
+        if action == "invoke", uri == demoURI { return .call(try prepareAudited(r,op,input,paid:false)) }
+        if try preauthorized(r,op) {
+            if action == "propose" { return .answer(["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"]) }
+            if op != "createVideo" { try reserveLocalCall(r,op) }
+            return .call(try prepareAudited(r,op,input,paid:true,progress:progress))
+        }
+        try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
+        try require(try db.all("pending").count < 32, "待批准请求已满")
+        let id = UUID().uuidString
+        var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action,
+                                "resourceHash":digest(try bytes(r))]
+        if action == "propose" {
+            let source = try field(m,"source")
+            try require(source.utf8.count <= 16_384, "程序超出 16 KiB")
+            proposal["source"] = source; proposal["sha256"] = digest(Data(source.utf8))
+            proposal["runtime"] = try runtimeHash()
+        }
+        try db.put("pending",id,proposal)
+        return .answer(["state":"awaiting_approval","ticket":id])
     }
     func handle(_ m: Object, admin: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let action = try field(m,"action"), uri = m["uri"] as? String ?? ""
@@ -429,27 +505,7 @@ final class Engine {
             return ["resources":try ([fixtureResource] + list).map { try info($0) }]
         case "describe": return try info(resource(uri))
         case "invoke","propose":
-            let r = try resource(uri), op = try field(m,"operation"), input = m["input"] as? Object ?? [:]
-            try validate(r,op,input)
-            if action == "invoke", uri == demoURI { return try audited(r,op,input,paid:false) }
-            if try preauthorized(r,op) {
-                if action == "propose" { return ["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"] }
-                if op != "createVideo" { try reserveLocalCall(r,op) }
-                return try audited(r,op,input,paid:true,progress:progress)
-            }
-            try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
-            try require(try db.all("pending").count < 32, "待批准请求已满")
-            let id = UUID().uuidString
-            var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action,
-                                    "resourceHash":digest(try bytes(r))]
-            if action == "propose" {
-                let source = try field(m,"source")
-                try require(source.utf8.count <= 16_384, "程序超出 16 KiB")
-                proposal["source"] = source; proposal["sha256"] = digest(Data(source.utf8))
-                proposal["runtime"] = try runtimeHash()
-            }
-            try db.put("pending",id,proposal)
-            return ["state":"awaiting_approval","ticket":id]
+            return try invocation(m,progress:progress).run()
         case "result":
             let id = try field(m,"ticket")
             return try db.get("result",id) ?? ["state":"pending_or_unknown"]
@@ -499,7 +555,12 @@ final class Engine {
         case "revoke":
             let id = try field(m,"id")
             vault.remove("grant-" + id)
-            try db.remove("grant",id); return ["state":"revoked"]
+            try db.transaction {
+                try db.remove("grant",id)
+                try db.remove("schedule",id)
+                try db.remove("reconciliation",id)
+            }
+            return ["state":"revoked"]
         case "retire":
             var r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")

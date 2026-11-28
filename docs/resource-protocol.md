@@ -14,7 +14,7 @@
 
 `describe` 返回 `contractVersion`、URI、可用操作及每项的 `inputSchema` 和 `outputSchema`。旧版客户端仍可读取 `input` 和 `cost`。普通调用成功返回上游投影后的 JSON。需批准时返回 `{"state":"awaiting_approval","ticket":"…"}`，同一 ticket 可查询结果。失败返回中文 `error` 及机器可读 `code`，如 `gateway_unavailable`、`quota_exceeded` 或 `upstream_http`。
 
-预授权的文本对话每个资源每天 30 次，`chat` 与 `chatStream` 共用。其余直接操作默认每天每项 120 次。单次付费视频保留独立阶段上限。上游由服务商计费，普通请求次数与 Token 限制提供本机使用边界。撤销会阻止后续调用，正在传输的请求可能已到达上游。
+预授权的文本对话每个资源每天 30 次，`chat` 与 `chatStream` 共用。其余直接操作默认每天每项 120 次。单次付费视频保留独立阶段上限。上游由服务商计费，普通请求次数与 Token 限制提供本机使用边界。撤销时，同一资源的排队请求返回 `authorization_revoked`，且不会占用额度。重新发起的调用按当前权限进入审批。已开始出站的请求可能已到达上游。
 
 [Node 调用示例](../poc/examples/query-model.mjs)通过资源 URI 查询模型文本。程序可用 `KEYPORT_CLI` 指定应用内 CLI 路径。业务程序从普通终端运行时，经当地网关访问已授权资源。
 

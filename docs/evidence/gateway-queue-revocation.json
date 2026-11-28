@@ -1,0 +1,24 @@
+{
+  "resource": "keyport://api/stock-room-model",
+  "gateway": "独立 XPC 命名空间和原生网关",
+  "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+  "codexTrialToolsApproved": false,
+  "revoked": true,
+  "probe": {
+    "describes": 30,
+    "describeP95Millis": 12.16,
+    "idleGatewayMiB": 11.73,
+    "gatewayRestartMillis": 8054.61,
+    "gatewayRestartObserved": true,
+    "cliStreamEvents": 2,
+    "mcpStreamEvents": 2,
+    "exampleProgramProducedReceipt": true,
+    "outsideFileReadDenied": true,
+    "revocationWhileUpstreamWasWaiting": true,
+    "queuedRequestRejected": true,
+    "queuedRequestsSentToUpstream": 0,
+    "revocationMillis": 15.31
+  },
+  "reports": [],
+  "businessCalls": 1
+}

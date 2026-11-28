@@ -8,6 +8,7 @@
 | 真实非语言服务 | 新版用目录中的 NLR 预设查询站点，缺失和无效凭证都返回 403，公开演示凭证取得真实站点数据。旧版本也有公网 QuickChart PNG 文件。[新版 NLR](evidence/catalog-authenticated-data.json) · [QuickChart PNG](evidence/quickchart.png) |
 | 同一受控鉴权模型 | 两款真实客户端各在新项目和新会话使用同一资源。Claude Code 用 Skill 与 CLI 通过。Codex 读取了 Skill，沙箱内 CLI 返回网关不可用。用明确许可的试验 MCP 工具后取得回执并生成文件。上游使用回环地址和合成凭证。[仅 Skill](evidence/build-6-agent-skill.json) · [含 Codex MCP](evidence/build-6-agent-mcp.json) |
 | 后台与资源协议 | 隔离 XPC 环境下，重启后同一 URI 可用，撤销阻止后续直接调用。CLI 和 MCP 都收到 SSE 文本分块，受控测试覆盖跨事件凭证回显、同端点凭证共享、事务、额度和固定方法。[网关探测](evidence/build-6-gateway-probe.json) |
+| 调用期间的撤销 | 隔离 XPC 实测中，上游仍在等待时撤销约 15 ms 返回，同一资源的已排队请求没有出站。独立回归还验证了取消排队不消耗额度、不影响其他资源，以及停止尚未出站的固定程序。[实测回执](evidence/gateway-queue-revocation.json) |
 | 本地安装候选 | 从独立的干净 checkout 重建了 Apple Silicon 应用并核验了解压包、嵌套签名、架构、系统动态库依赖、校验和及 SBOM。两档 macOS 的 CI 配置待托管运行。[构建回执](evidence/clean-checkout-candidate.json) |
 | 升级与同步回归 | 构建 4 和早期构建 6 的历史授权记录都通过兼容检查，同一 URI 与当天额度保留，新增流式操作仍待授权。Codex、Claude Code 均通过同步中断恢复、恢复受管 MCP 条目、保留用户条目和并发互斥测试。 |
 | 生成程序的独立回放 | Codex 和 Claude Code 的程序在各自隔离复验中取得新的上游回执。试验助手只转发合成资源的描述、模型列表和普通对话，再由真实签名 CLI 向网关发起调用。产品的 Codex 沙箱仍需 MCP。[Codex 回放](evidence/codex-program-replay.json) · [Claude Code 回放](evidence/agent-program-replay.json) |

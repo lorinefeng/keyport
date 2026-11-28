@@ -1,6 +1,58 @@
 import Foundation
 import Darwin
 
+final class GrantCancellation {
+    private let lock = NSLock()
+    private var revocations = [String:Int]()
+    private var preparing = [String:Process]()
+
+    func request(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        revocations[id,default:0] += 1
+        if let process = preparing[id], process.isRunning { kill(process.processIdentifier,SIGKILL) }
+    }
+    func acknowledge(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let count = revocations[id] else { return }
+        revocations[id] = count > 1 ? count - 1 : nil
+    }
+    func start(_ process: Process, for id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try check(id)
+        try process.run()
+        preparing[id] = process
+    }
+    func beginOutbound(_ id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try check(id)
+        preparing.removeValue(forKey:id)
+    }
+    func verify(_ id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try check(id)
+    }
+    #if KEYPORT_BOUNDARY_TEST
+    func isPreparing(_ id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return preparing[id] != nil
+    }
+    #endif
+    func end(_ id: String) {
+        lock.lock()
+        preparing.removeValue(forKey:id)
+        lock.unlock()
+    }
+    private func check(_ id: String) throws {
+        if revocations[id] != nil { throw Failure("授权已撤销",code:"authorization_revoked") }
+    }
+}
+
 extension Engine {
     func runtimeHash() throws -> String {
         // Homebrew 的 node 可执行文件可能只是一个链接到 libnode 的小启动器。
@@ -125,12 +177,13 @@ extension Engine {
         process.environment = [:]
         process.currentDirectoryURL = URL(fileURLWithPath:"/var/empty")
         process.standardInput = incoming; process.standardOutput = outgoing; process.standardError = FileHandle.nullDevice
-        try process.run()
+        try grantCancellation.start(process,for:id)
         let timer = DispatchSource.makeTimerSource(queue:.global())
         timer.schedule(deadline:.now() + 45)
         timer.setEventHandler { if process.isRunning { kill(process.processIdentifier,SIGKILL) } }
         timer.resume()
         defer {
+            grantCancellation.end(id)
             timer.cancel()
             if process.isRunning { kill(process.processIdentifier,SIGKILL) }
             try? incoming.fileHandleForWriting.close()
@@ -139,11 +192,13 @@ extension Engine {
         var buffer = Data()
         while !buffer.contains(10) {
             let part = outgoing.fileHandleForReading.availableData
+            if part.isEmpty { try grantCancellation.verify(id) }
             try require(!part.isEmpty && buffer.count + part.count <= 8192, "程序未发出有效请求")
             buffer.append(part)
         }
         let claim = try decode(Data(buffer.prefix(while: { $0 != 10 })))
         try require(try field(claim,"operation") == op && bytes(claim["input"] ?? [:]) == bytes(input), "程序请求超出批准范围")
+        try grantCancellation.beginOutbound(id)
         try db.put("usage",id,["used":used + 1])
         let result = try audited(r,op,input,paid:g["paid"] as? Bool == true)
         try db.transaction {

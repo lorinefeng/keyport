@@ -2,37 +2,56 @@ import Foundation
 import Darwin
 
 final class Handler: NSObject, KPChannel {
-    let engine: Engine, admin: Bool
+    let dispatcher: GatewayDispatch, admin: Bool
     weak var connection: NSXPCConnection?
-    init(_ engine: Engine, _ admin: Bool, _ connection: NSXPCConnection) {
-        self.engine = engine; self.admin = admin; self.connection = connection
+    private let lifecycle = NSLock()
+    private var disconnected = false
+    init(_ dispatcher: GatewayDispatch, _ admin: Bool, _ connection: NSXPCConnection) {
+        self.dispatcher = dispatcher; self.admin = admin; self.connection = connection
+    }
+    func disconnect() {
+        lifecycle.lock()
+        disconnected = true
+        lifecycle.unlock()
+    }
+    private func isConnected() -> Bool {
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
+        return !disconnected
     }
     func exchange(_ data: Data, reply: @escaping (Data) -> Void) {
-        engine.queue.async { [self] in
-            do {
-                try require(data.count <= 32768, "消息过大")
-                let message = try decode(data)
-                var wantsProgress = message["progress"] as? Bool == true
-                let value = try engine.handle(message,admin:admin) { chunk in
-                    guard wantsProgress, let data = try? bytes(chunk),
-                          let sink = self.connection?.remoteObjectProxy as? KPProgress else { return }
-                    let acknowledged = DispatchSemaphore(value:0)
-                    sink.emit(data) { acknowledged.signal() }
-                    wantsProgress = acknowledged.wait(timeout:.now() + .milliseconds(200)) == .success
+        do {
+            try require(data.count <= 32768, "消息过大")
+            let message = try decode(data)
+            var wantsProgress = message["progress"] as? Bool == true
+            dispatcher.submit(message,admin:admin,callerConnected:isConnected,progress:{ [self] chunk in
+                guard wantsProgress, let data = try? bytes(chunk),
+                      let sink = connection?.remoteObjectProxy as? KPProgress else { return }
+                let acknowledged = DispatchSemaphore(value:0)
+                sink.emit(data) { acknowledged.signal() }
+                wantsProgress = acknowledged.wait(timeout:.now() + .milliseconds(200)) == .success
+            }) { result in
+                let value: Object
+                switch result {
+                case .success(let response): value = response
+                case .failure(let error): value = failure(error)
                 }
-                reply(try bytes(value))
-            } catch { reply((try? bytes(failure(error))) ?? Data()) }
-        }
+                reply((try? bytes(value)) ?? Data())
+            }
+        } catch { reply((try? bytes(failure(error))) ?? Data()) }
     }
 }
 final class Service: NSObject, NSXPCListenerDelegate {
-    let engine: Engine, admin: Bool
-    init(_ engine: Engine, _ admin: Bool) { self.engine = engine; self.admin = admin }
+    let dispatcher: GatewayDispatch, admin: Bool
+    init(_ dispatcher: GatewayDispatch, _ admin: Bool) { self.dispatcher = dispatcher; self.admin = admin }
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection c: NSXPCConnection) -> Bool {
         guard c.effectiveUserIdentifier == getuid() else { return false }
         c.exportedInterface = NSXPCInterface(with:KPChannel.self)
         c.remoteObjectInterface = NSXPCInterface(with:KPProgress.self)
-        c.exportedObject = Handler(engine,admin,c)
+        let handler = Handler(dispatcher,admin,c)
+        c.exportedObject = handler
+        c.invalidationHandler = { [weak handler] in handler?.disconnect() }
+        c.interruptionHandler = { [weak handler] in handler?.disconnect() }
         c.resume()
         return true
     }
@@ -49,11 +68,12 @@ final class Service: NSObject, NSXPCListenerDelegate {
         #endif
         let user = NSXPCListener(machServiceName:label + ".public"), admin = NSXPCListener(machServiceName:label + ".admin")
         admin.setConnectionCodeSigningRequirement(try signingRequirement(macDir.appendingPathComponent("KeyPort")))
-        let publicService = Service(engine,false), adminService = Service(engine,true)
+        let dispatcher = GatewayDispatch(engine)
+        let publicService = Service(dispatcher,false), adminService = Service(dispatcher,true)
         user.delegate = publicService; admin.delegate = adminService
         let timer = DispatchSource.makeTimerSource(queue:engine.queue)
         timer.schedule(deadline:.now()+1,repeating:2)
-        timer.setEventHandler { try? engine.tick() }; timer.resume()
+        timer.setEventHandler { dispatcher.tick() }; timer.resume()
         user.resume(); admin.resume()
         withExtendedLifetime((publicService,adminService,timer,user,admin)) { dispatchMain() }
     }
