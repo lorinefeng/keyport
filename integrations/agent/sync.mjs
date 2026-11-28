@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import {
-  lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, writeFile,
+  lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile,
 } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -42,6 +42,34 @@ async function ownedSkill(path) {
   const declared = (await readFile(ownership, 'utf8')).trim();
   if (declared !== hash(bytes)) fail('已有 Skill 已经手动修改，保留用户版本');
   return bytes;
+}
+
+async function withSyncLock(parent, work) {
+  const lockDir = join(tmpdir(), 'keyport-agent-locks', hash(parent));
+  await mkdir(lockDir, { recursive: true, mode: 0o700 });
+  const guard = spawn(configAdapter, ['--hold-lock', join(lockDir, '.keyport-agent.lock')], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  guard.stdin.on('error', () => {});
+  const closed = new Promise((done) => guard.once('close', done));
+  try {
+    const ready = await Promise.race([
+      new Promise((done) => guard.stdout.once('data', (data) => done(data.toString() === 'ready\n'))),
+      new Promise((done) => guard.once('error', () => done(false))),
+      closed.then(() => false),
+    ]);
+    if (!ready) fail('无法取得 KeyPort 同步锁。请检查权限或等待正在运行的同步');
+    return await work();
+  } finally {
+    guard.stdin.end();
+    await closed;
+  }
+}
+
+async function discardTransaction(lock) {
+  const discarded = lock + '.finished-' + randomUUID();
+  await rename(lock, discarded);
+  await rm(discarded, { recursive: true });
 }
 
 function runClient(name, args, cwd) {
@@ -131,6 +159,86 @@ async function stageSkill(scratch, config, action, bytes) {
   return expected;
 }
 
+async function recoverSync(lock, target, name, cwd) {
+  if (!(await stat(lock))) return;
+  const journal = join(lock, 'transaction.json');
+  if (!(await stat(lock))?.isDirectory() || !(await stat(journal))?.isFile()) {
+    fail('发现旧版或无法确认归属的同步目录，保留现有文件');
+  }
+  const { previous, next, action, mcp } = JSON.parse(await readFile(journal, 'utf8'));
+  const validDigest = (value) => value === null || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
+  if (!validDigest(previous) || !validDigest(next) || !['install', 'remove'].includes(action) || typeof mcp !== 'boolean') {
+    fail('同步恢复记录无效，保留现有文件');
+  }
+  if (await stat(join(lock, 'committed'))) {
+    await discardTransaction(lock);
+    return;
+  }
+  const backup = join(lock, 'backup');
+  const original = await ownedSkill(backup);
+  const live = await ownedSkill(target);
+  const liveHash = live === null ? null : hash(live);
+  if ((original && hash(original) !== previous) || (!original && liveHash !== previous && previous !== null)
+      || (liveHash !== null && liveHash !== previous && liveHash !== next)) {
+    fail('中断之后的 Skill 已发生修改，保留当前文件与备份');
+  }
+  if (live && liveHash !== previous) {
+    const retired = await mkdtemp(join(lock, 'retired.'));
+    await rename(target, join(retired, 'keyport'));
+  }
+  if (original && liveHash !== previous) await rename(backup, target);
+  if (mcp) {
+    const reverse = action === 'install' ? 'remove' : 'install';
+    await applyMCP(name, reverse, cwd, await mcpPlan(name, reverse, cwd));
+  }
+  await discardTransaction(lock);
+}
+
+async function changeSkill(config, parent, name, action, cwd, withMCP) {
+  const target = join(parent, 'keyport');
+  const lock = join(parent, '.keyport-syncing');
+  await recoverSync(lock, target, name, cwd);
+  const previous = await ownedSkill(target);
+  const mcp = withMCP ? await mcpPlan(name, action, cwd) : null;
+  const template = action === 'install'
+    ? Buffer.from((await readFile(join(resources, 'SKILL.md'), 'utf8')).replaceAll('__KEYPORT_CLI__', cli))
+    : previous;
+  const preparation = await mkdtemp(join(parent, '.keyport-preparing.'));
+  const journal = join(lock, 'transaction.json');
+  try {
+    await writeFile(join(preparation, 'transaction.json'), JSON.stringify({ previous: previous && hash(previous),
+      next: action === 'install' ? hash(template) : null, action, mcp: Boolean(mcp) }),
+    { mode: 0o600, flag: 'wx', flush: true });
+    await rename(preparation, lock);
+    let replacement;
+    if (template) {
+      const scratch = await mkdtemp(join(lock, 'stage.'));
+      const staged = await stageSkill(scratch, config, action, template);
+      if (action === 'install') {
+        replacement = join(lock, 'replacement');
+        await rename(staged, replacement);
+      }
+    }
+    const current = await ownedSkill(target);
+    if ((previous === null && current !== null) || (previous && !previous.equals(current ?? Buffer.alloc(0)))) {
+      fail('Skill 在同步过程中发生了变更');
+    }
+    if (current) await rename(target, join(lock, 'backup'));
+    if (replacement) await rename(replacement, target);
+    const readback = await ownedSkill(target);
+    if (action === 'install' ? !readback?.equals(template) : readback !== null) fail('Skill 写入后核验失败');
+    if (withMCP) await applyMCP(name, action, cwd, mcp);
+    await writeFile(join(lock, 'committed'), '', { mode: 0o600, flag: 'wx', flush: true });
+    await discardTransaction(lock);
+    return { agent: name, action, installed: action === 'install', target, sdk: version };
+  } catch (error) {
+    if (await stat(journal)) await recoverSync(lock, target, name, cwd);
+    throw error;
+  } finally {
+    await rm(preparation, { recursive: true, force: true });
+  }
+}
+
 async function sync(action, name, project, withMCP) {
   const id = clients[name];
   const config = getSupportedAgents().find((agent) => agent.id === id);
@@ -157,70 +265,7 @@ async function sync(action, name, project, withMCP) {
     return { agent: name, action, sdk: version };
   }
   const parent = await realpath(base);
-  const target = join(parent, 'keyport');
-  const lock = join(parent, '.keyport-syncing');
-  try {
-    await mkdir(lock, { mode: 0o700 });
-  } catch (error) {
-    if (error.code === 'EEXIST') fail('此目录有未结束的 KeyPort 同步');
-    throw error;
-  }
-  let scratch;
-  let backup;
-  let replacement;
-  let installed = false;
-  try {
-    const previous = await ownedSkill(target);
-    const mcp = withMCP ? await mcpPlan(name, action, cwd) : null;
-    if (action === 'install' || previous) {
-      scratch = await mkdtemp(join(tmpdir(), 'keyport-skill-stage-'));
-      const template = action === 'install'
-        ? Buffer.from((await readFile(join(resources, 'SKILL.md'), 'utf8')).replaceAll('__KEYPORT_CLI__', cli))
-        : previous;
-      const staged = await stageSkill(scratch, config, action, template);
-      if (action === 'install') {
-        replacement = join(lock, 'replacement');
-        await mkdir(replacement);
-        for (const file of [marker, 'SKILL.md']) {
-          await writeFile(join(replacement, file), await readFile(join(staged, file)), { mode: 0o600, flag: 'wx' });
-        }
-      }
-      const current = await ownedSkill(target);
-      if ((previous === null && current !== null) || (previous && !previous.equals(current ?? Buffer.alloc(0)))) {
-        fail('Skill 在同步过程中发生了变更');
-      }
-      if (current) {
-        backup = join(lock, 'backup');
-        await rename(target, backup);
-      }
-      if (replacement) {
-        await rename(replacement, target);
-        installed = true;
-        if (!(await ownedSkill(target))?.equals(template)) fail('写入后的 Skill 与安装产物不同');
-      }
-      if (action === 'remove' && await stat(target)) fail('卸载后仍存在受管 Skill');
-    }
-    if (withMCP) await applyMCP(name, action, cwd, mcp);
-    if (backup) {
-      await rm(backup, { recursive: true });
-      backup = undefined;
-    }
-    return { agent: name, action, installed, target, sdk: version };
-  } catch (error) {
-    if (installed && await ownedSkill(target)) await rename(target, replacement);
-    if (backup) {
-      await rename(backup, target);
-      backup = undefined;
-    }
-    throw error;
-  } finally {
-    // 回滚失败时保留备份，下一次同步会报告冲突。
-    if (scratch) await rm(scratch, { recursive: true, force: true });
-    if (!backup) {
-      if (replacement) await rm(replacement, { recursive: true, force: true });
-      await rmdir(lock);
-    }
-  }
+  return withSyncLock(parent, () => changeSkill(config, parent, name, action, cwd, withMCP));
 }
 
 try {

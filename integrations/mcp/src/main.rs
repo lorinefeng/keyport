@@ -2,7 +2,10 @@ mod claude;
 mod codex;
 
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 const NAME: &str = "keyport";
 
@@ -48,8 +51,30 @@ fn run() -> Result<(), &'static str> {
     out.write_all(b"\n").map_err(|_| "无法返回配置结果")
 }
 
+fn hold_lock(path: &Path) -> Result<(), &'static str> {
+    if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some(".keyport-agent.lock") {
+        return Err("同步锁路径无效");
+    }
+    if let Ok(metadata) = path.symlink_metadata() {
+        if !metadata.is_file() { return Err("同步锁由用户管理"); }
+    }
+    let lock = OpenOptions::new().read(true).write(true).create(true).mode(0o600)
+        .open(path).map_err(|_| "无法打开同步锁")?;
+    lock.try_lock().map_err(|_| "已有 KeyPort 同步正在运行")?;
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(b"ready\n").and_then(|_| stdout.flush()).map_err(|_| "无法确认同步锁")?;
+    let _ = std::io::stdin().read(&mut [0]);
+    Ok(())
+}
+
 fn main() {
-    if let Err(reason) = run() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let result = match args.as_slice() {
+        [] => run(),
+        [flag, path] if flag == "--hold-lock" => hold_lock(Path::new(path)),
+        _ => Err("无效的 KeyPort 配置命令"),
+    };
+    if let Err(reason) = result {
         eprintln!("{reason}");
         std::process::exit(1);
     }

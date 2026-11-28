@@ -1,6 +1,7 @@
 """用临时原生 XPC 网关验证两款真实 Agent 的业务程序。"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,9 +11,10 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import stat
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 from time import perf_counter
 
 base = Path(__file__).resolve().parents[2]
@@ -31,6 +33,109 @@ args = parser.parse_args()
 
 def run(command, **options):
     return subprocess.run(command, capture_output=True, text=True, check=True, **options).stdout
+
+
+def read_artifact(path, dir_fd=None):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return b""
+    with os.fdopen(fd, "rb") as artifact:
+        if not stat.S_ISREG(os.fstat(artifact.fileno()).st_mode):
+            return b""
+        content = artifact.read(65537)
+        return content if len(content) <= 65536 else b""
+
+
+def isolated_node(project, cli, *arguments, bridge=None):
+    runtime = package / "MacOS/keyport-node"
+    command = ["/usr/bin/sandbox-exec", "-f", base / "poc/tests/business-program.sb",
+               "-D", f"runtime={runtime}", "-D", f"project={project}", "-D", f"cli={cli}", runtime, *arguments]
+    env = {"PATH": str(cli.parent), "KEYPORT_CLI": str(cli), "HOME": str(project)}
+    if bridge is not None:
+        env["KEYPORT_TRIAL_BRIDGE"] = str(bridge)
+    return subprocess.run(command, cwd=project, env=env, capture_output=True, timeout=25)
+
+
+@contextmanager
+def fixture_gateway(project, cli):
+    """给独立执行的样例授予同一测试资源的最小调用能力。"""
+    bridge = project / ".gateway-trial"
+    bridge.mkdir(mode=0o700)
+    bridge_fd = os.open(bridge, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    native_cli = cli.with_name("keyport-cli.native")
+    stopped = Event()
+
+    def calls():
+        handled = set()
+        while not stopped.is_set():
+            for item in sorted(os.listdir(bridge_fd)):
+                if item in handled or not re.fullmatch(r"[a-f0-9-]{36}\.request", item):
+                    continue
+                handled.add(item)
+                if len(handled) > 8:
+                    return
+                response = {"code": 2, "stdout": "", "stderr": "试验只授权了仓库模型的读取和普通对话"}
+                try:
+                    argv = json.loads(read_artifact(item,dir_fd=bridge_fd))
+                    allowed = (argv == ["describe", uri] or argv == ["invoke", uri, "models"]
+                               or argv == ["invoke", uri, "models", "{}"]
+                               or (isinstance(argv, list) and len(argv) == 4 and argv[:3] == ["invoke", uri, "chat"]
+                                   and isinstance(argv[3], str)))
+                    if allowed:
+                        call = subprocess.run([native_cli, *argv], capture_output=True, text=True, timeout=8)
+                        if token not in call.stdout + call.stderr:
+                            response = {"code": call.returncode, "stdout": call.stdout, "stderr": call.stderr}
+                except (ValueError, OSError, subprocess.TimeoutExpired):
+                    pass
+                stem = item.removesuffix(".request")
+                try:
+                    reply = os.open(stem + ".reply", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=bridge_fd)
+                    with os.fdopen(reply,"w") as output:
+                        json.dump(response, output)
+                    os.replace(stem + ".reply", stem + ".response", src_dir_fd=bridge_fd, dst_dir_fd=bridge_fd)
+                except FileExistsError:
+                    continue
+            stopped.wait(0.02)
+
+    cli.rename(native_cli)
+    worker = Thread(target=calls, daemon=True)
+    try:
+        shim = (base / "poc/tests/business-cli.mjs").read_text()
+        cli.write_text(f"#!{package / 'MacOS/keyport-node'}\n" + shim)
+        cli.chmod(0o700)
+        worker.start()
+        yield bridge
+    finally:
+        stopped.set()
+        if worker.ident is not None:
+            worker.join()
+        os.close(bridge_fd)
+        native_cli.replace(cli)
+
+
+def replay_program(project, cli):
+    program = project / "report.mjs"
+    source = read_artifact(program)
+    if not source:
+        return {"newUpstreamReceipt": False, "sourceAvailable": False}
+    report = project / "report.json"
+    if report.is_file() or report.is_symlink():
+        report.unlink()
+    before = receipts.copy()
+    try:
+        with fixture_gateway(project, cli) as bridge:
+            replay = isolated_node(project, cli, program, bridge=bridge)
+    except subprocess.TimeoutExpired:
+        return {"newUpstreamReceipt": False, "timeoutSeconds": 25}
+    output = read_artifact(report)
+    fresh = receipts.difference(before)
+    matches = [receipt for receipt in fresh if receipt.encode() in output]
+    leaked = any(token.encode() in data for data in (source, output, replay.stdout, replay.stderr))
+    return {"sourceAvailable": True, "exit": replay.returncode, "upstreamRequests": len(fresh),
+            "newUpstreamReceipt": bool(matches and replay.returncode == 0 and not leaked),
+            "outputSHA256": hashlib.sha256(output).hexdigest() if output and not leaked else None,
+            "credentialDetected": leaked}
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -84,7 +189,8 @@ def compile_trial(root):
             (helper / item.name).write_bytes(item.read_bytes())
         else:
             (helper / item.name).symlink_to(item)
-    (mac / "keyport-node").symlink_to(package / "MacOS/keyport-node")
+    for binary in ("keyport-node", "keyport-config"):
+        (mac / binary).symlink_to(package / "MacOS" / binary)
     command = ["swiftc", "-O", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "Wire.swift"]
     network = ["-import-objc-header", "Bridge.h", str(base / ".build/network.o"),
                str(base / ".build/onecli-core/release/libkeyport_onecli.a"), "-lcurl", "-lsqlite3"]
@@ -124,9 +230,20 @@ def gateway_probe(cli):
     mcp = [json.loads(line) for line in output.splitlines()]
     assert len(mcp) >= 3 and all(x["method"] == "notifications/progress" for x in mcp[:-1])
     assert mcp[-1]["result"]["structuredContent"]["text"] == content
-    example_env = {**os.environ, "KEYPORT_CLI": str(cli)}
-    example = run([package / "MacOS/keyport-node", package / "Resources/examples/query-model.mjs",
-                   uri, "stock-room", "查询仓库余量"], env=example_env)
+    probe_project = cli.parents[2] / "business-sandbox"
+    probe_project.mkdir()
+    marker = probe_project.parent / "outside-fixture.txt"
+    marker.write_text("合成隔离标记")
+    isolation_check = isolated_node(probe_project, cli, "-e",
+        "try { require('node:fs').readFileSync(process.argv[1]); process.exit(1) } "
+        "catch (e) { process.exit(['EPERM', 'EACCES'].includes(e.code) ? 0 : 2) }", marker)
+    assert isolation_check.returncode == 0
+    example_file = probe_project / "query-model.mjs"
+    example_file.write_bytes((package / "Resources/examples/query-model.mjs").read_bytes())
+    with fixture_gateway(probe_project, cli) as bridge:
+        example_run = isolated_node(probe_project, cli, example_file, uri, "stock-room", "查询仓库余量", bridge=bridge)
+    assert example_run.returncode == 0, example_run.stderr.decode(errors="replace")[:240]
+    example = example_run.stdout.decode()
     example_receipts = set(re.findall(r"KP-[a-f0-9]{16}", example))
     assert len(example_receipts) == 1 and example_receipts.issubset(receipts) and token not in example
     p95 = sorted(timings)[ceil(len(timings) * .95) - 1]
@@ -134,7 +251,7 @@ def gateway_probe(cli):
     return {"describes": len(timings), "describeP95Millis": round(p95, 2), "idleGatewayMiB": round(rss, 2),
             "gatewayRestartMillis": round(restart_ms, 2), "gatewayRestartObserved": before != after,
             "cliStreamEvents": len(lines) - 1, "mcpStreamEvents": len(mcp) - 1,
-            "exampleProgramProducedReceipt": True}
+            "exampleProgramProducedReceipt": True, "outsideFileReadDenied": True}
 
 
 def agent_run(agent, project, cli, helper):
@@ -160,7 +277,7 @@ def agent_run(agent, project, cli, helper):
         session = subprocess.run(command, cwd=project, capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=175)
     except subprocess.TimeoutExpired:
         return {"client": agent, "passed": False, "timeoutSeconds": 175}
-    artifacts = [(project / name).read_bytes() if (project / name).is_file() else b"" for name in ("report.json", "report.mjs")]
+    artifacts = [read_artifact(project / name) for name in ("report.json", "report.mjs")]
     observed = set(re.findall(r"KP-[a-f0-9]{16}", session.stdout))
     matches = sorted(r for r in observed if r in receipts and r.encode() in artifacts[0])
     snippet = session.stdout + session.stderr
@@ -214,6 +331,8 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                 with ThreadPoolExecutor(max_workers=2) as workers:
                     jobs = [workers.submit(agent_run, agent, root / agent, cli, helper) for agent in ("codex", "claude")]
                     reports = [job.result() for job in jobs]
+                for item in reports:
+                    item["independentProgramRun"] = replay_program(root / item["client"], cli)
             admin({"action": "access", "uri": uri, "enabled": False})
             result = json.loads(run([cli, "invoke", uri, "models"]))
             evidence = {"resource": uri, "gateway": "独立 XPC 命名空间和原生网关",

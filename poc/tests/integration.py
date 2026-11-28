@@ -1,5 +1,5 @@
 """隔离项目和客户端配置下的实际安装、幂等更新、冲突保护与卸载。"""
-import json, os, pathlib, shutil, subprocess, tempfile, tomllib
+import hashlib, json, os, pathlib, shutil, subprocess, tempfile, tomllib
 base=pathlib.Path(__file__).resolve().parents[2]
 app=base/".build/KeyPort.app/Contents"
 script=app/"Resources/AgentSupport/sync.mjs"
@@ -52,4 +52,42 @@ with tempfile.TemporaryDirectory(prefix="keyport-integration-") as tmp:
         original = config.read_bytes()
         run("install",ok=False)
         assert original == config.read_bytes() and not md.exists()
+
+        # Interrupted uninstall: restore an owned Skill before any new operation.
+        config.write_text(initial)
+        run("install")
+        work = md.parent.parent / ".keyport-syncing"
+        work.mkdir()
+        md.parent.rename(work / "backup")
+        journal = work / "transaction.json"
+        journal.write_text(json.dumps({"previous": hashlib.sha256(first).hexdigest(),
+                                       "next": None, "action": "remove", "mcp": False}))
+        config.write_bytes(original)
+        run("install",ok=False)
+        assert md.read_bytes() == first and not work.exists() and config.read_bytes() == original
+
+        # Interrupted install after MCP changed: roll back the owned MCP entry too.
+        config.write_text(initial)
+        run("remove",mcp=False)
+        run("install")
+        work.mkdir()
+        journal.write_text(json.dumps({"previous": None, "next": hashlib.sha256(first).hexdigest(),
+                                       "action": "install", "mcp": True}))
+        run("install",mcp=False)
+        check_mcp(False)
+        assert md.read_bytes() == first and not work.exists()
+
+        # A second sync must wait for the process that actually holds the lock.
+        lock = pathlib.Path(tempfile.gettempdir()) / "keyport-agent-locks" / hashlib.sha256(
+            str(md.parent.parent.resolve()).encode()).hexdigest() / ".keyport-agent.lock"
+        adapter = app / "MacOS/keyport-config"
+        with subprocess.Popen([adapter,"--hold-lock",lock],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as guard:
+            assert guard.stdout.readline() == b"ready\n"
+            run("remove",ok=False)
+            assert md.read_bytes() == first
+            guard.stdin.close()
+            assert guard.wait(timeout=5) == 0
+        run("remove")
+        assert not md.exists()
+        print("PASS",agent,"中断回滚、配置恢复、并发互斥及退出后释放")
         print("PASS",agent,"真实 CLI、独立配置、幂等安装、保护手改和卸载")

@@ -14,4 +14,5 @@ codesign -f -s - -i org.keyport.test.boundary "$out/boundary"
 codesign -f -s - -i org.keyport.test.other "$out/other-identity"
 "$out/boundary" "$PWD/../tests/fixtures/controlled.mp4"
 "$out/boundary" --catalog
+"$out/boundary" --legacy-access
 python3 ../tests/private_api.py

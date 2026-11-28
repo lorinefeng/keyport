@@ -32,7 +32,8 @@ func descriptor(_ resource: Object) -> Object {
         if provider == modelProvider || resource["hasModels"] as? Bool == true {
             op("models","GET",base + "/models",[:],"读取模型列表")
         }
-        op("chat","POST",base + model.chatPath,["model":"模型 ID","prompt":"用户消息，最长 8000 字节"],
+        let modelLabel = provider == modelProvider ? "模型列表中的 ID" : "模型 ID"
+        op("chat","POST",base + model.chatPath,["model":modelLabel,"prompt":"用户消息，最长 8000 字节"],
            "由已配置服务处理，输出上限 \(modelOutputLimit) Token")
         if provider == modelProvider {
             op("chatStream","POST",base + model.chatPath,["model":"模型 ID","prompt":"用户消息，最长 8000 字节"],

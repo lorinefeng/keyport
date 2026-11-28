@@ -1,0 +1,24 @@
+(version 1)
+(deny default)
+(import "dyld-support.sb")
+
+; Only the test Node runtime, CLI and project's own files are accessible.
+(allow process-exec (literal (param "runtime")) (literal (param "cli")))
+(allow process-fork)
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read*
+    (literal (param "runtime"))
+    (literal (param "cli"))
+    (literal "/dev/null")
+    (literal "/dev/random")
+    (literal "/dev/urandom")
+    (subpath "/System/Library")
+    (subpath "/usr/lib")
+    (subpath "/usr/share")
+    (subpath (param "project")))
+(allow file-write* (subpath (param "project")))
+
+; The test CLI forwards only fixture calls through the project directory.
+; No network or direct XPC access is given to the generated program.

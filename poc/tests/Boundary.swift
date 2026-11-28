@@ -20,6 +20,10 @@ func denied(_ body: () throws -> Void) throws {
             try catalogContract()
             return
         }
+        if args.dropFirst() == ["--legacy-access"] {
+            try legacyAccess()
+            return
+        }
         if args.count == 3 && args[1] == "--private-api" {
             try privateAPI(args[2])
             return
@@ -221,6 +225,65 @@ func denied(_ body: () throws -> Void) throws {
         let dump = try Data(contentsOf:root.appendingPathComponent("catalog.sqlite"))
         try require(dump.range(of:Data(secret.utf8)) == nil && dump.range(of:Data(engine.fixtureSecret.utf8)) == nil,"数据库出现凭证")
         print("PASS SQLite 与审计未出现两枚合成凭证")
+    }
+
+    static func legacyAccess() throws {
+        // 来自构建 4（db6eaf8）的 Resource 与 Keychain 授权格式。
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.legacy." + UUID().uuidString
+        let uri = "keyport://api/legacy-model", credentialID = UUID().uuidString, seal = "access-" + UUID().uuidString
+        let shortLabelSeal = "access-" + UUID().uuidString
+        let secret = UUID().uuidString, rotated = UUID().uuidString
+        let r: Object = ["version":1,"uri":uri,"provider":"openai-compatible","origin":"http://127.0.0.1:18081",
+                         "path":"/v1","operation":"read","header":"Authorization","prefix":"Bearer ","docs":"",
+                         "credentialRef":credentialID]
+        let ops: [Object] = [
+            ["name":"models","method":"GET","path":"/v1/models","input":Object(),"cost":"读取模型列表"],
+            ["name":"chat","method":"POST","path":"/v1/chat/completions",
+             "input":["model":"模型列表中的 ID","prompt":"用户消息，最长 8000 字节"],
+             "cost":"由已配置服务处理，输出上限 512 Token"],
+        ]
+        let oldHash = digest(try bytes(r))
+        let vault = Vault(service:service)
+        defer {
+            vault.remove(credentialID); vault.remove(seal); vault.remove(shortLabelSeal)
+            try? FileManager.default.removeItem(at:root)
+        }
+        try vault.add(credentialID,bytes(["secret":secret,"binding":oldHash]))
+        try vault.add(seal,bytes(["resourceHash":oldHash,"operations":ops,"scope":"localAgents"]))
+        let legacy = try Store(root)
+        try legacy.put("resource",uri,r)
+        try legacy.put("access",uri,["seal":seal])
+        var injected = [String]()
+        let upgraded = try Engine(root:root,service:service) { url,header,body,_,_,_ in
+            guard let header else { throw Failure("缺少鉴权") }
+            injected.append(header)
+            if url.hasSuffix("/models") && body == nil { return try bytes(["data":[["id":"legacy-model"]]]) }
+            try require(url.hasSuffix("/chat/completions") && body?["stream"] as? Bool == false,"迁移改变了已授权的上游操作")
+            return try bytes(["choices":[["message":["content":"合成升级回执"]]]])
+        }
+        let chat: Object = ["action":"invoke","uri":uri,"operation":"chat","input":["model":"legacy-model","prompt":"合成升级检查"]]
+        let info = try upgraded.handle(["action":"describe","uri":uri],admin:false)
+        try require(info["uri"] as? String == uri && info["access"] as? String == "localAgents","旧引用或资源授权丢失")
+        try require(try upgraded.handle(chat,admin:false)["text"] as? String == "合成升级回执","旧版普通对话未延续")
+        try require(try upgraded.handle(["action":"invoke","uri":uri,"operation":"models"],admin:false)["models"] as? [String] == ["legacy-model"],
+                    "旧版模型列表授权未延续")
+        var stream = chat
+        stream["operation"] = "chatStream"
+        try require(try upgraded.handle(stream,admin:false)["state"] as? String == "awaiting_approval","旧授权静默扩大到流式请求")
+        try require(injected == ["Authorization: Bearer " + secret,"Authorization: Bearer " + secret],"旧凭证绑定有误")
+        var shippedOps = ops
+        shippedOps[1]["input"] = ["model":"模型 ID","prompt":"用户消息，最长 8000 字节"]
+        try vault.add(shortLabelSeal,bytes(["version":2,"resourceHash":oldHash,"operations":shippedOps,"scope":"localAgents"]))
+        try upgraded.db.put("access",uri,["seal":shortLabelSeal])
+        try require(try upgraded.handle(chat,admin:false)["text"] as? String == "合成升级回执","构建 6 的兼容授权丢失")
+        let replacement: Object = ["action":"replace","slug":"legacy-model","provider":"openai-compatible","secret":rotated,"localAccess":true]
+        try require(try upgraded.handle(replacement,admin:true)["uri"] as? String == uri,"换密钥影响旧 URI")
+        try require(try upgraded.handle(chat,admin:false)["text"] as? String == "合成升级回执" &&
+                    injected.last == "Authorization: Bearer " + rotated,"轮换后仍走旧凭证")
+        _ = try upgraded.handle(["action":"retire","uri":uri],admin:true)
+        try require(try upgraded.db.get("direct-usage",uri + "/chat")?["used"] as? Int == 3,"兼容授权或轮换重置了当天额度")
+        print("PASS 构建 4 与初版构建 6 的授权兼容、旧引用和额度保留、新操作需审批、凭证可轮换")
     }
 
     static func privateAPI(_ url: String) throws {

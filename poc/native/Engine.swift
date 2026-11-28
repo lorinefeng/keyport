@@ -88,8 +88,14 @@ final class Engine {
         if op == "createVideo", policy["version"] as? Int != 2 { return false }
         let current = (descriptor(r)["operations"] as? [Object] ?? []).first { $0["name"] as? String == op }
         guard let current else { return false }
-        let approved = (policy["operations"] as? [Object] ?? []).first { $0["name"] as? String == op }
-        return try approved.map { try bytes($0) == bytes(current) } ?? false
+        guard var approved = (policy["operations"] as? [Object] ?? []).first(where:{ $0["name"] as? String == op }) else { return false }
+        if op == "chat", r["provider"] as? String == modelProvider,
+           var input = approved["input"] as? Object, input["model"] as? String == "模型 ID" {
+            // 构建 6 曾缩短字段说明，类型和授权范围与构建 4 相同。
+            input["model"] = "模型列表中的 ID"
+            approved["input"] = input
+        }
+        return try bytes(approved) == bytes(current)
     }
     func reserveLocalCall(_ r: Object, _ op: String) throws {
         // 以 UTC 日为周期。重试、重启、换密钥和重新授权沿用同一个计数。
@@ -101,7 +107,7 @@ final class Engine {
         try db.transaction {
             let previous = try db.get("direct-usage",id)
             let used = previous?["day"] as? Int == day ? (previous?["used"] as? Int ?? 0) : 0
-            guard used < limit else { throw Failure("此资源的操作已达到每日 (limit) 次调用上限",code:"quota_exceeded") }
+            guard used < limit else { throw Failure("此资源的操作已达到每日 \(limit) 次调用上限",code:"quota_exceeded") }
             try db.put("direct-usage",id,["day":day,"used":used + 1])
         }
     }
