@@ -59,8 +59,8 @@ final class Model: ObservableObject {
     func integration(_ verb: String,_ agent: String,_ mcp: Bool) {
         DispatchQueue.global().async {
             let p = Process(), output = Pipe()
-            p.executableURL = URL(fileURLWithPath:"/usr/bin/python3")
-            p.arguments = [assets.appendingPathComponent("integrate.py").path,verb,agent] + (mcp ? ["--mcp"] : [])
+            p.executableURL = macDir.appendingPathComponent("keyport-node")
+            p.arguments = [assets.appendingPathComponent("AgentSupport/sync.mjs").path,verb,agent] + (mcp ? ["--mcp"] : [])
             p.standardOutput = output; p.standardError = output
             do {
                 try p.run()

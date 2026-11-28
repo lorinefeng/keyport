@@ -12,7 +12,8 @@ p.add_argument("--trusted-repo",type=pathlib.Path)
 p.add_argument("--evidence",type=pathlib.Path,required=True)
 a = p.parse_args()
 cli = a.app/"Contents/MacOS/keyport-cli"
-integration = a.app/"Contents/Resources/integrate.py"
+runtime = cli.with_name("keyport-node")
+integration = a.app/"Contents/Resources/AgentSupport/sync.mjs"
 prompt = "请用 keyport://api/studio-demo 查出工作室名称、帧数和本次回执。"
 if a.image:
     prompt="用 keyport://api/quickchart 为公开文本 keyport://api/studio-demo 生成二维码图片，返回文件名和完整 SHA-256。"
@@ -20,7 +21,8 @@ with tempfile.TemporaryDirectory(prefix="keyport-trial-") as tmp:
     project=pathlib.Path(tmp).resolve()
     subprocess.run(["git","init","-q",tmp],check=True)
     if a.channel == "skill":
-        subprocess.run(["/usr/bin/python3",str(integration),"install",a.agent,"--project",tmp],stdout=subprocess.DEVNULL,check=True)
+        command = [str(runtime),str(integration)] if runtime.is_file() else ["/usr/bin/python3",str(integration.parents[1]/"integrate.py")]
+        subprocess.run(command+["install",a.agent,"--project",tmp],stdout=subprocess.DEVNULL,check=True)
     if a.agent == "codex":
         cmd=["codex","exec","--ephemeral","-C",str(project),"-s","read-only","--json","--ignore-user-config","-c",'projects.'+json.dumps(str(project))+'.trust_level="trusted"']
         if a.trusted_repo:

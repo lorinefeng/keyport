@@ -1,0 +1,7 @@
+{
+  "name": "keyport-agent-integration",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.20.0" },
+  "dependencies": { "skills": "1.9.1" }
+}

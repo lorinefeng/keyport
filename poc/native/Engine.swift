@@ -17,7 +17,7 @@ final class Engine {
         self.root = root
         db = try Store(root)
         vault = Vault(service: service)
-        let paths = ["/opt/homebrew/bin/node","/usr/local/bin/node"]
+        let paths = [macDir.appendingPathComponent("keyport-node").path,"/opt/homebrew/bin/node","/usr/local/bin/node"]
         guard let path = paths.first(where: { FileManager.default.isExecutableFile(atPath:$0) }) else { throw Failure("PoC 需要本机 Node 22.20 或更高版本") }
         runtime = URL(fileURLWithPath:path).resolvingSymlinksInPath()
         fixtureSocket = root.appendingPathComponent("fixture.sock").path

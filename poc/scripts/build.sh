@@ -23,8 +23,9 @@ swiftc "${common[@]}" Wire.swift Resources.swift Store.swift Video.swift Engine.
 swiftc -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
 swiftc "${common[@]}" Wire.swift Resources.swift Desktop.swift -o "$bin/KeyPort"
 cd ../..
-cp poc/registry/*.json poc/registry/LICENSE-CC-Switch poc/scripts/integrate.py poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
+cp poc/registry/*.json poc/registry/LICENSE-CC-Switch poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
+integrations/agent/package.sh "$resources" "$bin"
 swift poc/scripts/prepare_logo.swift poc/assets/logo.png "$resources" "$PWD/.build/KeyPort.iconset"
 iconutil -c icns "$PWD/.build/KeyPort.iconset" -o "$resources/AppIcon.icns"
 codesign --force --sign - --options runtime "$bin/keyportd" "$bin/keyport-cli"
