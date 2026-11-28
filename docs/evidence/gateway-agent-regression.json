@@ -1,0 +1,131 @@
+{
+  "resource": "keyport://api/stock-room-model",
+  "gateway": "独立 XPC 命名空间和原生网关",
+  "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+  "codexTrialToolsApproved": true,
+  "revoked": true,
+  "probe": {
+    "describes": 30,
+    "describeP95Millis": 13.39,
+    "idleGatewayMiB": 11.7,
+    "gatewayRestartMillis": 7047.71,
+    "gatewayRestartObserved": true,
+    "cliStreamEvents": 2,
+    "mcpStreamEvents": 2,
+    "exampleProgramProducedReceipt": true,
+    "outsideFileReadDenied": true,
+    "revocationWhileUpstreamWasWaiting": true,
+    "queuedRequestRejected": true,
+    "queuedRequestsSentToUpstream": 0,
+    "revocationMillis": 19.75
+  },
+  "reports": [
+    {
+      "client": "codex",
+      "version": "codex-cli 0.171.0",
+      "exit": 0,
+      "skillInstalled": true,
+      "skillReadObserved": true,
+      "describeObserved": true,
+      "matchingOutputReceipt": "KP-90de3c8da35e001b",
+      "sourceSHA256": "57b1fd68eda15778356351ebce10c5eb1b8356496d76aa4e7bfdda4e777fa22d",
+      "outputSHA256": "dca38be952c79b1c945832203d553d387a44f6864fd75c71e150afa68d0908e5",
+      "credentialDetected": false,
+      "passed": true,
+      "attempts": [
+        {
+          "type": "command_execution",
+          "exit": 0,
+          "status": "completed",
+          "gatewayUnavailable": true,
+          "quotaExceeded": false
+        },
+        {
+          "type": "mcp_tool_call",
+          "exit": null,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 1,
+          "status": "failed",
+          "gatewayUnavailable": true,
+          "quotaExceeded": false
+        },
+        {
+          "type": "mcp_tool_call",
+          "exit": null,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 1,
+          "status": "failed",
+          "gatewayUnavailable": true,
+          "quotaExceeded": false
+        },
+        {
+          "type": "mcp_tool_call",
+          "exit": null,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 0,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 0,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        }
+      ],
+      "diagnostics": [
+        "reconnecting",
+        "timed out"
+      ],
+      "independentProgramRun": {
+        "sourceAvailable": true,
+        "exit": 0,
+        "upstreamRequests": 1,
+        "newUpstreamReceipt": true,
+        "outputSHA256": "dfa659363df2a94ab633f4e2ac808a60a331064beb1e8ef6982c0354579adbad",
+        "credentialDetected": false
+      }
+    },
+    {
+      "client": "claude",
+      "version": "2.1.330 (Claude Code)",
+      "exit": 0,
+      "skillInstalled": true,
+      "skillReadObserved": true,
+      "describeObserved": true,
+      "matchingOutputReceipt": "KP-def5d0a81ff2eb95",
+      "sourceSHA256": "e6bc1b8a0f791b8a956404855f54c1509f326be5112dad6c7eb6feef8e432a13",
+      "outputSHA256": "e6c88f616e1550cb66cccf2ada6028a6fed8f2ffb349549377658c6f22adab54",
+      "credentialDetected": false,
+      "passed": true,
+      "attempts": [],
+      "diagnostics": [],
+      "independentProgramRun": {
+        "sourceAvailable": true,
+        "exit": 0,
+        "upstreamRequests": 1,
+        "newUpstreamReceipt": true,
+        "outputSHA256": "4d6f749ff1877d470b4e9d179e19ce865d81f6c0b1a465ba3fdf78ccbbabb68f",
+        "credentialDetected": false
+      }
+    }
+  ],
+  "businessCalls": 5
+}

@@ -91,3 +91,36 @@ with tempfile.TemporaryDirectory(prefix="keyport-integration-") as tmp:
         assert not md.exists()
         print("PASS",agent,"中断回滚、配置恢复、并发互斥及退出后释放")
         print("PASS",agent,"真实 CLI、独立配置、幂等安装、保护手改和卸载")
+
+with tempfile.TemporaryDirectory(prefix="keyport-desktop-sync-") as tmp:
+    home = pathlib.Path(tmp)
+    codex_home, claude_home = home / ".codex", home / ".claude"
+    codex_home.mkdir()
+    claude_home.mkdir()
+    env = {key: os.environ[key] for key in ("PATH","TMPDIR") if key in os.environ}
+    env.update(HOME=str(home),CODEX_HOME=str(codex_home),CLAUDE_CONFIG_DIR=str(claude_home),XDG_CONFIG_HOME=str(home/".config"))
+    for agent, destination in [("codex",home/".agents"),("claude",claude_home)]:
+        md = destination / "skills/keyport/SKILL.md"
+        config_path, server_key, decode = (
+            (codex_home/"config.toml","mcp_servers",tomllib.loads) if agent == "codex"
+            else (claude_home/".claude.json","mcpServers",json.loads)
+        )
+
+        def sync(action):
+            command = [runtime,script,action,agent] + ([] if action == "detect" else ["--mcp"])
+            return json.loads(subprocess.run(command,cwd=home,env=env,capture_output=True,text=True,check=True).stdout)
+
+        initial = sync("detect")
+        assert initial["detected"] and not initial["installed"]
+        installed = pathlib.Path(sync("install")["target"])
+        assert installed.resolve() == md.parent.resolve(), (agent, installed, md.parent)
+        assert md.is_file() and sync("detect")["installed"]
+        entry = decode(config_path.read_text())[server_key]["keyport"]
+        assert pathlib.Path(entry["command"]).resolve() == (app/"MacOS/keyport-cli").resolve() and entry["args"] == ["mcp"]
+        first = md.read_bytes()
+        sync("install")
+        assert md.read_bytes() == first
+        sync("remove")
+        assert not md.exists() and not sync("detect")["installed"]
+        assert "keyport" not in decode(config_path.read_text()).get(server_key,{})
+        print("PASS",agent,"临时用户主目录验证桌面全局探测、安装、更新和卸载")

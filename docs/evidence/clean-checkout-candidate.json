@@ -1,11 +1,11 @@
 {
-  "sourceCommit": "464dbd76676acc5ef184118b9d44cce6bd48b4ad",
+  "sourceCommit": "91b48d6873c4074938b6a75aeb798fdf37fce975",
   "sourceTreeClean": true,
   "macOS": "26.5.1",
   "architecture": "arm64",
-  "archiveBytes": 42270550,
+  "archiveBytes": 42290095,
   "sha256": {
-    "KeyPort-0.1.0-macOS-arm64.zip": "9095c8bf18975f1d11f6a25d15958877418de2dd7bccec50a819ce0b46cfb26e",
+    "KeyPort-0.1.0-macOS-arm64.zip": "9800be872902292042388342f310adb8500c3e1033116576faf3447df5c87249",
     "SBOM.json": "548cd176b1f35c5b3bb02eb905998e1974cd773a556bfbd6dd43b40cb6269daf"
   },
   "checks": [
@@ -14,7 +14,8 @@
     "全量 verify.sh",
     "ZIP 解包和嵌套签名",
     "Mach-O 架构和系统动态库依赖",
-    "SBOM 与 SHA256SUMS.txt 读回"
+    "SBOM 与 SHA256SUMS.txt 读回",
+    "排队及固定程序的出站前撤销回归"
   ],
   "signature": "ad-hoc"
 }
