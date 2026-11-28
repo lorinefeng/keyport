@@ -1,0 +1,57 @@
+{
+  "build": 8,
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "candidate": {
+    "file": "KeyPort-0.1.0-macOS-arm64.zip",
+    "bytes": 42335800,
+    "sha256": "8497f2eb2d4c0f8a1ba7a4be4fad07238c18f8e51670b56094bb3518bbd1993e"
+  },
+  "localVerification": {
+    "checksPassed": 30,
+    "strictSignatureVerificationPassed": true,
+    "skillAndMCPStatusVerifiedForBothClients": true,
+    "foreignMCPConfigPreservedOnSkillUpdateAndRemoval": true
+  },
+  "xpc": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": false,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 16.18,
+      "idleGatewayMiB": 15.34,
+      "gatewayRestartMillis": 10090.84,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 2,
+      "mcpStreamEvents": 2,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      },
+      "revocationWhileUpstreamWasWaiting": true,
+      "queuedRequestRejected": true,
+      "queuedRequestsSentToUpstream": 0,
+      "revocationMillis": 17.48
+    },
+    "reports": [],
+    "businessCalls": 1
+  }
+}

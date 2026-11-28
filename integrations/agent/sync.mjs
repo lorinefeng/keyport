@@ -87,8 +87,7 @@ function clientConfig(name) {
   return resolve(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
 }
 
-async function mcpPlan(name, action, cwd) {
-  const claude = name === 'claude';
+async function readMCPPlan(name, action) {
   const path = clientConfig(name);
   const metadata = await stat(path);
   if (metadata && (!metadata.isFile() || metadata.size > 8 * 1024 * 1024)) {
@@ -100,13 +99,26 @@ async function mcpPlan(name, action, cwd) {
     encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024,
   });
   if (local.error || local.status !== 0) fail(local.stderr?.trim() || '无法验证现有 MCP 配置');
-  const edit = JSON.parse(local.stdout);
+  return { path, metadata, content, edit: JSON.parse(local.stdout) };
+}
+
+async function mcpStatus(name) {
+  try {
+    const { edit } = await readMCPPlan(name, 'inspect');
+    return edit.before === 'owned' ? 'configured' : edit.before;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function mcpPlan(name, action, cwd) {
+  const { path, metadata, content, edit } = await readMCPPlan(name, action);
   const scopedWrite = edit.replacement === undefined ? null : { file: path, before: content, metadata, after: edit.replacement };
   // Claude 的查询命令也会写配置；有文件时直接走局部编辑和只读核验。
   if (metadata || !scopedWrite) return scopedWrite;
   const result = runClient(name, ['--version'], cwd);
   if (result.status !== 0) return scopedWrite;
-  return { argv: ['mcp', 'add', ...(claude ? ['--scope', 'user'] : []), 'keyport', '--', cli, 'mcp'] };
+  return { argv: ['mcp', 'add', ...(name === 'claude' ? ['--scope', 'user'] : []), 'keyport', '--', cli, 'mcp'] };
 }
 
 async function applyMCP(name, action, cwd, change) {
@@ -159,6 +171,11 @@ async function stageSkill(scratch, config, action, bytes) {
   return expected;
 }
 
+async function expectedSkill() {
+  const template = await readFile(join(resources, 'SKILL.md'), 'utf8');
+  return Buffer.from(template.replaceAll('__KEYPORT_CLI__', cli));
+}
+
 async function recoverSync(lock, target, name, cwd) {
   if (!(await stat(lock))) return;
   const journal = join(lock, 'transaction.json');
@@ -200,9 +217,7 @@ async function changeSkill(config, parent, name, action, cwd, withMCP) {
   await recoverSync(lock, target, name, cwd);
   const previous = await ownedSkill(target);
   const mcp = withMCP ? await mcpPlan(name, action, cwd) : null;
-  const template = action === 'install'
-    ? Buffer.from((await readFile(join(resources, 'SKILL.md'), 'utf8')).replaceAll('__KEYPORT_CLI__', cli))
-    : previous;
+  const template = action === 'install' ? await expectedSkill() : previous;
   const preparation = await mkdtemp(join(parent, '.keyport-preparing.'));
   const journal = join(lock, 'transaction.json');
   try {
@@ -230,7 +245,7 @@ async function changeSkill(config, parent, name, action, cwd, withMCP) {
     if (withMCP) await applyMCP(name, action, cwd, mcp);
     await writeFile(join(lock, 'committed'), '', { mode: 0o600, flag: 'wx', flush: true });
     await discardTransaction(lock);
-    return { agent: name, action, installed: action === 'install', target, sdk: version };
+    return { agent: name, action, installed: action === 'install', target, sdk: version, mcp: await mcpStatus(name) };
   } catch (error) {
     if (await stat(journal)) await recoverSync(lock, target, name, cwd);
     throw error;
@@ -254,15 +269,21 @@ async function sync(action, name, project, withMCP) {
   if (!base || !isAbsolute(base)) fail('无法解析 Agent 的 Skill 目录');
   if (action === 'detect') {
     const target = join(base, 'keyport');
-    let installed = false;
-    try { installed = (await ownedSkill(target)) !== null; } catch { /* 非本应用托管 */ }
-    return { agent: name, detected, installed, target, sdk: version };
+    let skill = 'missing';
+    try {
+      const current = await ownedSkill(target);
+      if (current) skill = current.equals(await expectedSkill()) ? 'synced' : 'outdated';
+    } catch {
+      skill = 'conflict';
+    }
+    return { agent: name, detected, installed: skill === 'synced' || skill === 'outdated',
+      skill, mcp: await mcpStatus(name), target, sdk: version };
   }
   if (action === 'install' && !project && !detected) fail('尚未检测到此 Agent');
   if (action === 'install') await mkdir(base, { recursive: true, mode: 0o700 });
   if (!(await stat(base))) {
     if (withMCP) await applyMCP(name, action, cwd, await mcpPlan(name, action, cwd));
-    return { agent: name, action, sdk: version };
+    return { agent: name, action, sdk: version, installed: false, mcp: await mcpStatus(name) };
   }
   const parent = await realpath(base);
   return withSyncLock(parent, () => changeSkill(config, parent, name, action, cwd, withMCP));

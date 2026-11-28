@@ -15,7 +15,7 @@ enum Action { Inspect, Install, Remove }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum State { Missing, Owned }
+enum State { Missing, Owned, Disabled, Conflict }
 
 #[derive(Serialize)]
 struct Plan {

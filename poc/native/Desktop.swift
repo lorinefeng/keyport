@@ -22,7 +22,27 @@ private struct ActionIcon: View {
 final class Model: ObservableObject {
     struct AgentStatus {
         let detected: Bool
-        let installed: Bool
+        let skill: String
+        let mcp: String
+        var installed: Bool { ["synced","outdated"].contains(skill) }
+        var canRemove: Bool { installed || ["configured","disabled"].contains(mcp) }
+        var skillLabel: String {
+            switch skill {
+            case "synced": return "Skill 已同步"
+            case "outdated": return "Skill 有更新"
+            case "conflict": return "Skill 存在同名冲突或用户改动"
+            default: return "Skill 未同步"
+            }
+        }
+        var mcpLabel: String {
+            switch mcp {
+            case "configured": return "MCP 已配置"
+            case "disabled": return "MCP 已在客户端停用"
+            case "conflict": return "MCP 存在用户的同名配置"
+            case "unavailable": return "无法读取 MCP 配置"
+            default: return "MCP 未配置"
+            }
+        }
     }
     @Published var catalog = [Object]()
     @Published var pending = [Object]()
@@ -94,9 +114,19 @@ final class Model: ObservableObject {
                         return
                     }
                     if verb == "detect" {
-                        self.agents[agent] = AgentStatus(detected:data["detected"] as? Bool == true,installed:data["installed"] as? Bool == true)
+                        self.agents[agent] = AgentStatus(detected:data["detected"] as? Bool == true,
+                                                         skill:data["skill"] as? String ?? "missing",mcp:data["mcp"] as? String ?? "missing")
                     } else {
-                        self.note = verb == "remove" ? "已卸载 KeyPort 接入" : "已同步 KeyPort 接入"
+                        if verb == "remove" {
+                            self.note = data["mcp"] as? String == "conflict" ? "已卸载 KeyPort 接入，保留用户的同名 MCP 配置" : "已卸载 KeyPort 接入"
+                        } else {
+                            switch data["mcp"] as? String {
+                            case "conflict": self.note = "Skill 已同步，保留现有同名 MCP 配置。请重新打开 Agent 会话。"
+                            case "unavailable": self.note = "Skill 已同步，客户端的 MCP 配置暂时无法读取。"
+                            case "disabled": self.note = "Skill 已同步。MCP 仍在客户端停用。"
+                            default: self.note = "已同步 KeyPort 接入。请重新打开 Agent 会话。"
+                            }
+                        }
                         self.integration("detect",agent,false)
                     }
                 }
@@ -753,19 +783,27 @@ struct Content: View {
                     HStack {
                         VStack(alignment:.leading,spacing:4) {
                             Text(name).font(.headline)
-                            Text(busy ? "正在检查或同步…" :
-                                 (status?.installed == true ? "Skill 已同步" : (status?.detected == true ? "客户端已安装" : "未检测到客户端")))
-                                .font(.caption).foregroundStyle(.secondary)
+                            if busy {
+                                Text("正在检查或同步…").font(.caption).foregroundStyle(.secondary)
+                            } else if let status {
+                                if !status.detected { Text("未检测到客户端").font(.caption).foregroundStyle(.secondary) }
+                                Text(status.skillLabel).font(.caption).foregroundStyle(.secondary)
+                                Text(status.mcpLabel).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         Spacer()
-                        Button(status?.installed == true ? "更新" : "同步") { model.integration("install",agent,includeMCP) }
+                        Button(status?.installed == true ? "更新" : "同步") {
+                            let mcpAvailable = !["conflict","unavailable"].contains(status?.mcp ?? "")
+                            model.integration("install",agent,includeMCP && mcpAvailable)
+                        }
                             .disabled(busy || status?.detected != true)
-                        Button("卸载") { model.integration("remove",agent,includeMCP) }
-                            .disabled(busy || (status?.detected != true && status?.installed != true))
+                        Button("卸载") { model.integration("remove",agent,true) }
+                            .disabled(busy || status?.canRemove != true)
                     }
                 }
             }
         }.frame(maxWidth:600,alignment:.leading)
+            .onAppear { for agent in ["codex","claude"] { model.integration("detect",agent,false) } }
     }
     func selectProvider(_ selection: String) {
         guard selection != provider else { return }

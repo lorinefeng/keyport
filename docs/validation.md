@@ -21,6 +21,8 @@ python3 poc/scripts/agent_resource_trial.py --mcp-codex \
   --evidence .build/local-model-trial.json
 ```
 
+构建 8 的常规探测先在临时用户主目录用随包同步程序写入配置。随后按配置启动 MCP，完成初始化、工具列表和模型列表读取。本机两款客户端的原生 `mcp get` 也读回了两条记录。实际客户端可用时，添加 `--mcp-claude` 可与 Codex 一起验证按同步生成的配置调用。具体工具批准限在试验会话内。
+
 ## 2026-11-28 构建 5
 
 新版移除了自定义 HTTP 地址必须为私网 IPv4 的入口限制。实际调用用户提供的公网服务的 `/v1/models`，通过新版网关使用的同一 C 传输实现，连接和 HTTP 往返成功。未发送 Token 时，上游返回 401，因此此项仅能证明传输路径和鉴权响应，带凭证的真实会话另行验收。

@@ -11,11 +11,13 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import tempfile
 from threading import Event, Thread
 from time import perf_counter, sleep, time
+import tomllib
 
 from llama_fixture import llama_server
 
@@ -31,6 +33,7 @@ request_release = Event()
 revocation_requests = []
 parser = argparse.ArgumentParser()
 parser.add_argument("--mcp-codex", action="store_true")
+parser.add_argument("--mcp-claude", action="store_true")
 parser.add_argument("--probe-only", action="store_true", help="验证后台和调用面，无需运行真实 Agent")
 parser.add_argument("--client", choices=("codex", "claude"), action="append", help="单独复验指定客户端")
 parser.add_argument("--llama-server", type=Path, help="可选的本地 llama-server 可执行文件")
@@ -366,10 +369,61 @@ def scoped_access_probe(cli, admin):
         admin(update)
 
 
+def install_agent_config(agent, home, helper, *, project=None):
+    config = (project or home) / (".codex" if agent == "codex" else ".claude")
+    config.mkdir(parents=True, exist_ok=True)
+    env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
+    env.update(HOME=str(home), CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"),
+               XDG_CONFIG_HOME=str(home / ".config"))
+    env["CODEX_HOME" if agent == "codex" else "CLAUDE_CONFIG_DIR"] = str(config)
+    command = [package / "MacOS/keyport-node", helper, "install", agent, "--mcp"]
+    if project:
+        command += ["--project", str(project)]
+    synced = json.loads(run(command, cwd=project or home, env=env))
+    assert synced["installed"] and synced["mcp"] == "configured"
+    if agent == "codex":
+        entry = tomllib.loads((config / "config.toml").read_text())["mcp_servers"]["keyport"]
+    else:
+        entry = json.loads((config / ".claude.json").read_text())["mcpServers"]["keyport"]
+    return env, entry
+
+
+def native_config_probe(home, cli, helper):
+    home.mkdir()
+    verified = {}
+    for client in ("codex", "claude"):
+        env, entry = install_agent_config(client, home, helper)
+        assert entry["command"] == str(cli) and entry["args"] == ["mcp"]
+        observed = False
+        if shutil.which(client):
+            answer = run([client, "mcp", "get", "keyport"], env=env, cwd=home, timeout=15)
+            assert str(cli) in answer
+            observed = True
+        params = {"name": "keyport_invoke", "arguments": {"uri": uri, "operation": "models", "input": {}}}
+        messages = [("initialize", {"protocolVersion": "2025-11-25"}), ("tools/list", {}), ("tools/call", params)]
+        wire = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n"
+                       for i, (method, params) in enumerate(messages))
+        answer = run([entry["command"], *entry["args"]], env=env, cwd=home, input=wire, timeout=15)
+        session = [json.loads(line)["result"] for line in answer.splitlines()]
+        assert session[0]["serverInfo"]["name"] == "keyport"
+        assert any(tool["name"] == "keyport_invoke" for tool in session[1]["tools"])
+        assert session[2]["structuredContent"] == {"models": ["stock-room"]} and token not in answer
+        verified[client] = {"nativeConfigReadback": observed, "mcpStartedFromSyncedConfig": True,
+                            "modelListReachedGateway": True}
+    return verified
+
+
 def agent_run(agent, project, cli, helper, model=None):
     project.mkdir()
     run(["git", "init", "-q"], cwd=project)
-    run([package / "MacOS/keyport-node", helper, "install", agent, "--project", project], cwd=project)
+    with_mcp = args.mcp_codex if agent == "codex" else args.mcp_claude
+    if with_mcp:
+        home = project / ".local-agent-config"
+        home.mkdir()
+        _, entry = install_agent_config(agent, home, helper, project=project)
+        assert entry["command"] == str(cli) and entry["args"] == ["mcp"]
+    else:
+        run([package / "MacOS/keyport-node", helper, "install", agent, "--project", project], cwd=project)
     prompt = (f"使用 {uri} 查询仓库余量。编写可复用的 Node.js 程序 report.mjs，让它调用同一个资源"
               "查询仓库余量，把文本回复写入 report.json。实际运行程序并在回答中给出本次查询回执。")
     if model:
@@ -379,15 +433,22 @@ def agent_run(agent, project, cli, helper, model=None):
         command = ["codex", "exec", "--ephemeral", "--ignore-user-config", "-C", str(project), "-s", "workspace-write",
                    "--json", "-c", "projects." + json.dumps(str(project)) + '.trust_level="trusted"']
         if args.mcp_codex:
-            command += ["-c", "mcp_servers.keyport.command=" + json.dumps(str(cli)), "-c", 'mcp_servers.keyport.args=["mcp"]',
-                        "-c", 'mcp_servers.keyport.enabled_tools=["keyport_describe","keyport_invoke"]']
-            for tool in ["keyport_describe", "keyport_invoke"]:
-                command += ["-c", f'mcp_servers.keyport.tools.{tool}.approval_mode="approve"']
+            # 授权选项与实际 stdio 条目在同一配置层内，保持命令和参数来自同步结果。
+            config = project / ".codex/config.toml"
+            with config.open("a") as file:
+                file.write('\nenabled_tools = ["keyport_describe", "keyport_invoke"]\n')
+                for tool in ["keyport_describe", "keyport_invoke"]:
+                    file.write(f'\n[mcp_servers.keyport.tools.{tool}]\napproval_mode = "approve"\n')
         command.append(prompt)
     else:
-        command = ["claude", "-p", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-                   "--output-format", "stream-json", "--verbose", "--allowedTools", "Skill", "Read", "Write",
-                   f"Bash({cli} *)", "Bash(node report.mjs*)", "--", prompt]
+        servers = {"keyport": entry} if with_mcp else {}
+        command = ["claude", "-p", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}),
+                   "--output-format", "stream-json", "--verbose", "--allowedTools", "Skill", "Read", "Write", "Bash(node report.mjs*)"]
+        if with_mcp:
+            command += ["mcp__keyport__keyport_describe", "mcp__keyport__keyport_invoke"]
+        else:
+            command.append(f"Bash({cli} *)")
+        command += ["--", prompt]
     before = model.tokens() if model else 0
     try:
         session = subprocess.run(command, cwd=project, capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=175)
@@ -400,6 +461,7 @@ def agent_run(agent, project, cli, helper, model=None):
     leaked = token in snippet or any(token.encode() in data for data in artifacts)
     generated = model.tokens() - before if model else 0
     attempts = []
+    used_mcp = False
     for line in session.stdout.splitlines():
         try:
             status = json.loads(line)
@@ -408,19 +470,26 @@ def agent_run(agent, project, cli, helper, model=None):
         item = status.get("item", {})
         if status.get("type") == "item.completed" and item.get("type") in ("command_execution", "mcp_tool_call"):
             output = str(item.get("aggregated_output", ""))
+            used_mcp |= item.get("server") == "keyport" and item.get("tool") == "keyport_invoke" and item.get("status") == "completed"
             attempts.append({"type": item["type"], "exit": item.get("exit_code"), "status": item.get("status"),
                              "gatewayUnavailable": "gateway_unavailable" in output, "quotaExceeded": "quota_exceeded" in output})
+        if status.get("type") == "assistant":
+            for block in status.get("message", {}).get("content", []):
+                used_mcp |= block.get("type") == "tool_use" and block.get("name") == "mcp__keyport__keyport_invoke"
     result = {"client": agent, "version": run([agent, "--version"]).strip(), "exit": session.returncode,
+            "usedGeneratedMCPConfig": with_mcp and used_mcp, "generatedMCPConfigPresent": with_mcp,
             "skillInstalled": True, "skillReadObserved": "SKILL.md" in session.stdout or '"name":"Skill"' in session.stdout,
             "describeObserved": "keyport_describe" in session.stdout or " describe " in session.stdout,
             "matchingOutputReceipt": matches[0] if len(matches) == 1 else None,
             "sourceSHA256": hashlib.sha256(artifacts[1]).hexdigest() if artifacts[1] else None,
             "outputSHA256": hashlib.sha256(artifacts[0]).hexdigest() if artifacts[0] else None,
             "credentialDetected": leaked,
-            "passed": bool((generated > 0 if model else matches) and all(artifacts) and not leaked and session.returncode == 0),
+            "passed": bool((generated > 0 if model else matches) and all(artifacts) and not leaked
+                           and (not with_mcp or used_mcp) and session.returncode == 0),
             "attempts": attempts,
             "diagnostics": [tag for tag in ("operation not permitted", "permission denied", "reconnecting",
-                          "cannot connect", "usage limit", "timed out", "needs approval") if tag in snippet.lower()]}
+                          "cannot connect", "usage limit", "timed out", "needs approval", "invalid transport",
+                          "error loading config.toml") if tag in snippet.lower()]}
     if model:
         result["generatedTokensDuringSession"] = generated
     return result
@@ -462,6 +531,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
             probe = gateway_probe(cli, model)
             probe.update(scoped_access_probe(cli, admin))
+            probe["syncedClientConfig"] = native_config_probe(root / "agent-home", cli, helper)
             if model is None:
                 probe.update(revocation_probe(cli, admin))
             reports = []
@@ -482,6 +552,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                                      json.dumps({"model": "stock-room", "prompt": "检查撤销"})]))
             evidence = {"resource": uri, "gateway": "独立 XPC 命名空间和原生网关",
                         "upstream": "回环 HTTP、合成鉴权和动态业务回执", "codexTrialToolsApproved": args.mcp_codex,
+                        "claudeTrialToolsApproved": args.mcp_claude,
                         "revoked": result.get("state") == "awaiting_approval", "probe": probe, "reports": reports}
             if model:
                 assert total_tokens == model.tokens(), "撤销后上游生成了新 Token"

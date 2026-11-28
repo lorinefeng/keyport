@@ -29,7 +29,12 @@ pub fn plan(content: &str, executable: &str, action: Action) -> Result<Plan, &'s
                 && existing.get("type").is_none_or(|value| value == "stdio")
                 && existing.get("url").is_none()
                 && existing.get("env").is_none_or(|value| value.as_object().is_some_and(|obj| obj.is_empty()));
-            if !owns { return Err("Claude Code 已有同名 MCP，保留用户版本"); }
+            if !owns {
+                if action != Action::Install {
+                    return Ok(Plan { before: State::Conflict, replacement: None });
+                }
+                return Err("Claude Code 已有同名 MCP，保留用户版本");
+            }
             State::Owned
         }
         None => State::Missing,

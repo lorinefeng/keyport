@@ -41,6 +41,9 @@ pub fn plan(content: &str, executable: &str, action: Action) -> Result<Plan, &'s
         .and_then(|table| table.get("servers")).and_then(Item::as_table_like)
         .and_then(|table| table.get(NAME));
     if legacy.is_some() {
+        if action != Action::Install {
+            return Ok(Plan { before: State::Conflict, replacement: None });
+        }
         return Err("发现旧格式的同名 MCP，请先处理配置冲突");
     }
     let current = match doc.get("mcp_servers") {
@@ -52,7 +55,17 @@ pub fn plan(content: &str, executable: &str, action: Action) -> Result<Plan, &'s
         None => false,
     };
     if current.is_some() && !owned {
+        if action != Action::Install {
+            return Ok(Plan { before: State::Conflict, replacement: None });
+        }
         return Err("Codex 已有同名 MCP，保留用户版本");
+    }
+    if action == Action::Inspect
+        && current.and_then(Item::as_table_like)
+            .and_then(|entry| entry.get("enabled"))
+            .and_then(Item::as_bool) == Some(false)
+    {
+        return Ok(Plan { before: State::Disabled, replacement: None });
     }
     match (action, owned) {
         (Action::Install, false) => {
@@ -101,10 +114,19 @@ mod tests {
         let malformed = "mcp_servers = 42\n";
         let custom = "[mcp_servers.keyport]\ncommand = \"/another\"\n";
         let legacy = "[mcp.servers.keyport]\ncommand = \"/KeyPort\"\n";
-        for content in [malformed, custom, legacy] {
-            for action in [Action::Install, Action::Remove] {
-                assert!(plan(content, "/KeyPort", action).is_err());
-            }
+        assert!(plan(malformed, "/KeyPort", Action::Remove).is_err());
+        for content in [custom, legacy] {
+            assert!(plan(content, "/KeyPort", Action::Install).is_err());
+            let remove = plan(content, "/KeyPort", Action::Remove).unwrap();
+            assert!(remove.before == State::Conflict && remove.replacement.is_none());
         }
+    }
+
+    #[test]
+    fn reports_a_disabled_managed_server_without_changing_it() {
+        let content = "[mcp_servers.keyport]\ncommand = \"/KeyPort\"\nargs = [\"mcp\"]\nenabled = false\n";
+        let current = plan(content, "/KeyPort", Action::Inspect).unwrap();
+        assert!(current.before == State::Disabled && current.replacement.is_none());
+        assert!(plan(content, "/KeyPort", Action::Install).unwrap().replacement.is_none());
     }
 }

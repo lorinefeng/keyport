@@ -106,21 +106,44 @@ with tempfile.TemporaryDirectory(prefix="keyport-desktop-sync-") as tmp:
             else (claude_home/".claude.json","mcpServers",json.loads)
         )
 
-        def sync(action):
-            command = [runtime,script,action,agent] + ([] if action == "detect" else ["--mcp"])
+        def sync(action, mcp=True):
+            command = [runtime,script,action,agent] + (["--mcp"] if action != "detect" and mcp else [])
             return json.loads(subprocess.run(command,cwd=home,env=env,capture_output=True,text=True,check=True).stdout)
 
         initial = sync("detect")
         assert initial["detected"] and not initial["installed"]
+        assert initial["skill"] == initial["mcp"] == "missing"
         installed = pathlib.Path(sync("install")["target"])
         assert installed.resolve() == md.parent.resolve(), (agent, installed, md.parent)
-        assert md.is_file() and sync("detect")["installed"]
+        status = sync("detect")
+        assert md.is_file() and status["installed"] and status["skill"] == "synced" and status["mcp"] == "configured"
         entry = decode(config_path.read_text())[server_key]["keyport"]
         assert pathlib.Path(entry["command"]).resolve() == (app/"MacOS/keyport-cli").resolve() and entry["args"] == ["mcp"]
+        config = config_path.read_text()
+        if agent == "codex":
+            config_path.write_text(config + "\nenabled = false\n")
+            assert sync("detect")["mcp"] == "disabled"
+            sync("install")
+            assert sync("detect")["mcp"] == "disabled"
+            config_path.write_text(config)
         first = md.read_bytes()
+        prior = first + b"\nPrevious version\n"
+        md.write_bytes(prior)
+        (md.parent / ".keyport-owned").write_text(hashlib.sha256(prior).hexdigest() + "\n")
+        assert sync("detect")["skill"] == "outdated"
         sync("install")
-        assert md.read_bytes() == first
+        assert md.read_bytes() == first and sync("detect")["skill"] == "synced"
         sync("remove")
         assert not md.exists() and not sync("detect")["installed"]
         assert "keyport" not in decode(config_path.read_text()).get(server_key,{})
-        print("PASS",agent,"临时用户主目录验证桌面全局探测、安装、更新和卸载")
+        sync("install")
+        foreign = config_path.read_text().replace(entry["command"],"/usr/bin/false")
+        config_path.write_text(foreign)
+        assert sync("detect")["mcp"] == "conflict"
+        md.write_bytes(prior)
+        (md.parent / ".keyport-owned").write_text(hashlib.sha256(prior).hexdigest() + "\n")
+        assert sync("install", mcp=False)["mcp"] == "conflict"
+        assert md.read_bytes() == first and config_path.read_text() == foreign
+        assert sync("remove")["mcp"] == "conflict"
+        assert not md.exists() and config_path.read_text() == foreign
+        print("PASS",agent,"桌面全局安装、Skill 和 MCP 状态、更新和保留用户同名配置的卸载")
