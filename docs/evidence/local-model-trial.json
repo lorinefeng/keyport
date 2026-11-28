@@ -1,0 +1,170 @@
+{
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "inference": {
+    "runtime": "llama.cpp b12830",
+    "runtimeCommit": "f16e79da8",
+    "runtimeArchiveSHA256": "9197a0fcfdd0709055dda34f1dc8269e2b8dbf0e49343ce5f36326a849ef7ccd",
+    "model": "Qwen2.5-0.5B-Instruct",
+    "file": "qwen2.5-0.5b-instruct-q4_0.gguf",
+    "fileCommit": "2e50b77b0eee3083842019e257b74854323d880a",
+    "modelSHA256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+  },
+  "sessions": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+    "codexTrialToolsApproved": true,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 10.31,
+      "idleGatewayMiB": 11.72,
+      "gatewayRestartMillis": 9056.07,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 15,
+      "mcpStreamEvents": 15,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true
+    },
+    "reports": [
+      {
+        "client": "codex",
+        "version": "codex-cli 0.171.0",
+        "exit": 0,
+        "skillInstalled": true,
+        "skillReadObserved": true,
+        "describeObserved": true,
+        "matchingOutputReceipt": null,
+        "sourceSHA256": "dd6229793b224b22be3bc51c5695dfc73dd5fb545ed23d738b6a178b13697269",
+        "outputSHA256": "1dc211b33ddd5d2ed89b8f56a90f90e619810697fda6f6066c2f2d93f7faa06e",
+        "credentialDetected": false,
+        "passed": true,
+        "attempts": [
+          {
+            "type": "command_execution",
+            "exit": 0,
+            "status": "completed",
+            "gatewayUnavailable": true,
+            "quotaExceeded": false
+          },
+          {
+            "type": "mcp_tool_call",
+            "exit": null,
+            "status": "completed",
+            "gatewayUnavailable": false,
+            "quotaExceeded": false
+          },
+          {
+            "type": "command_execution",
+            "exit": 1,
+            "status": "failed",
+            "gatewayUnavailable": true,
+            "quotaExceeded": false
+          },
+          {
+            "type": "mcp_tool_call",
+            "exit": null,
+            "status": "completed",
+            "gatewayUnavailable": false,
+            "quotaExceeded": false
+          },
+          {
+            "type": "command_execution",
+            "exit": 1,
+            "status": "failed",
+            "gatewayUnavailable": true,
+            "quotaExceeded": false
+          },
+          {
+            "type": "mcp_tool_call",
+            "exit": null,
+            "status": "completed",
+            "gatewayUnavailable": false,
+            "quotaExceeded": false
+          },
+          {
+            "type": "command_execution",
+            "exit": 0,
+            "status": "completed",
+            "gatewayUnavailable": false,
+            "quotaExceeded": false
+          }
+        ],
+        "diagnostics": [
+          "reconnecting",
+          "timed out"
+        ],
+        "generatedTokensDuringSession": 73,
+        "independentProgramRun": {
+          "sourceAvailable": true,
+          "exit": 0,
+          "outputSHA256": "1dc211b33ddd5d2ed89b8f56a90f90e619810697fda6f6066c2f2d93f7faa06e",
+          "credentialDetected": false,
+          "newUpstreamReceipt": true,
+          "newGeneratedTokens": 73,
+          "modelReplyMatchesReport": true
+        }
+      },
+      {
+        "client": "claude",
+        "version": "2.1.330 (Claude Code)",
+        "exit": 0,
+        "skillInstalled": true,
+        "skillReadObserved": true,
+        "describeObserved": true,
+        "matchingOutputReceipt": null,
+        "sourceSHA256": "00c90da0a7e3976cf65c4a66ed98cf10b463b8c5cee55c434db0725d47ff9ae5",
+        "outputSHA256": "50445b8e21c67c2c8908f56d6d65404ef424593e06dd4a8eea1d5af4a76395a5",
+        "credentialDetected": false,
+        "passed": true,
+        "attempts": [],
+        "diagnostics": [],
+        "generatedTokensDuringSession": 48,
+        "independentProgramRun": {
+          "sourceAvailable": true,
+          "exit": 0,
+          "outputSHA256": "50445b8e21c67c2c8908f56d6d65404ef424593e06dd4a8eea1d5af4a76395a5",
+          "credentialDetected": false,
+          "newUpstreamReceipt": true,
+          "newGeneratedTokens": 24,
+          "modelReplyMatchesReport": true
+        }
+      }
+    ],
+    "chatAuthMissingAndIncorrectHTTPStatus": [
+      401,
+      401
+    ],
+    "generatedTokens": 314,
+    "tokensGeneratedAfterRevocation": 0
+  },
+  "standaloneProbe": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+    "codexTrialToolsApproved": false,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 11.69,
+      "idleGatewayMiB": 11.7,
+      "gatewayRestartMillis": 9057.14,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 15,
+      "mcpStreamEvents": 15,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "exampleModelText": "A warehouse with 24 items is a common sight in many warehouses around the world, where various items are stored and organized for efficient storage and retrieval."
+    },
+    "reports": [],
+    "chatAuthMissingAndIncorrectHTTPStatus": [
+      401,
+      401
+    ],
+    "generatedTokens": 96,
+    "tokensGeneratedAfterRevocation": 0
+  }
+}

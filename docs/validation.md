@@ -4,6 +4,21 @@
 
 **按负责人最新决定，改用其他真实 API 验证。** NLR 的带鉴权站点查询成功。QuickChart 的双 Agent 公网调用成功，PNG 经系统 Vision 解码得到 `keyport://api/studio-demo`。原定付费视频未交付，Vidu 查询返回 401，当前暂停。
 
+## 本机真实模型
+
+在隔离的 XPC 命名空间内，将 `keyport://api/stock-room-model` 接入带 Bearer 认证的 Qwen2.5-0.5B-Instruct 实际推理服务。模型按官方发布的 Q4_0 文件校验，运行时使用 llama.cpp b12830，均仅用于本地验收。缺失和错误的 Bearer 对文本生成均返回 HTTP 401。网关经 Keychain 取用合成 Token，启动后恢复访问，CLI 与 MCP 均交付 SSE 文本，随包示例返回实际生成的回复。撤销后生成计数保持不变。此测试在本机回环完成，用户提供的公网自部署地址仍待端到端测试。[模型发布](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) · [运行时发布](https://github.com/ggml-org/llama.cpp/releases/tag/b12830)
+
+Codex CLI 0.171.0 和 Claude Code 2.1.330 的两个新会话均产出 `report.mjs` 和 `report.json`。独立 Node 回放通过隔离转发器和实际签名 CLI 调网关，两次分别产生 73 和 24 个新 Token。报告中的文本与各次模型回复一致。Codex 沙箱内的直接 CLI 调用失败，获准的 MCP 路径成功。文件、输出和捕获的会话事件均通过本次合成凭证扫描。[双端回放和来源哈希](evidence/local-model-trial.json)
+
+先执行 `bash poc/scripts/verify.sh`。下载对应的 Apple Silicon 运行时和 GGUF 文件后执行下列命令。可加 `--probe-only` 跳过客户端。试验只同步独立项目的 Skill，对 Codex 的调用许可限本次沙箱会话和两项工具。
+
+```sh
+python3 poc/scripts/agent_resource_trial.py --mcp-codex \
+  --llama-server /path/to/llama-server \
+  --model-file /path/to/qwen2.5-0.5b-instruct-q4_0.gguf \
+  --evidence .build/local-model-trial.json
+```
+
 ## 2026-11-28 构建 5
 
 新版移除了自定义 HTTP 地址必须为私网 IPv4 的入口限制。实际调用用户提供的公网服务的 `/v1/models`，通过新版网关使用的同一 C 传输实现，连接和 HTTP 往返成功。未发送 Token 时，上游返回 401，因此此项仅能证明传输路径和鉴权响应，带凭证的真实会话另行验收。

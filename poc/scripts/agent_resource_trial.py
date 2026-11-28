@@ -17,6 +17,8 @@ import tempfile
 from threading import Event, Thread
 from time import perf_counter, sleep
 
+from llama_fixture import llama_server
+
 base = Path(__file__).resolve().parents[2]
 package = base / ".build/KeyPort.app/Contents"
 label = "org.keyport.poc.gateway.resource-trial"
@@ -31,8 +33,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--mcp-codex", action="store_true")
 parser.add_argument("--probe-only", action="store_true", help="验证后台和调用面，无需运行真实 Agent")
 parser.add_argument("--client", choices=("codex", "claude"), action="append", help="单独复验指定客户端")
+parser.add_argument("--llama-server", type=Path, help="可选的本地 llama-server 可执行文件")
+parser.add_argument("--model-file", type=Path, help="与 --llama-server 一起使用的本地 GGUF 模型")
 parser.add_argument("--evidence", type=Path, required=True)
 args = parser.parse_args()
+if bool(args.llama_server) != bool(args.model_file):
+    parser.error("--llama-server 和 --model-file 需要一起提供")
 
 
 def run(command, **options):
@@ -62,7 +68,7 @@ def isolated_node(project, cli, *arguments, bridge=None):
 
 
 @contextmanager
-def fixture_gateway(project, cli):
+def fixture_gateway(project, cli, model_replies=None):
     """给独立执行的样例授予同一测试资源的最小调用能力。"""
     bridge = project / ".gateway-trial"
     bridge.mkdir(mode=0o700)
@@ -90,6 +96,10 @@ def fixture_gateway(project, cli):
                         call = subprocess.run([native_cli, *argv], capture_output=True, text=True, timeout=8)
                         if token not in call.stdout + call.stderr:
                             response = {"code": call.returncode, "stdout": call.stdout, "stderr": call.stderr}
+                            if model_replies is not None and call.returncode == 0 and argv[:3] == ["invoke", uri, "chat"]:
+                                answer = json.loads(call.stdout).get("text")
+                                if isinstance(answer, str) and answer.strip():
+                                    model_replies.append(answer)
                 except (ValueError, OSError, subprocess.TimeoutExpired):
                     pass
                 stem = item.removesuffix(".request")
@@ -118,7 +128,17 @@ def fixture_gateway(project, cli):
         native_cli.replace(cli)
 
 
-def replay_program(project, cli):
+def contains_reply(value, replies):
+    if isinstance(value, str):
+        return any(reply.strip() in value for reply in replies)
+    if isinstance(value, dict):
+        value = value.values()
+    elif not isinstance(value, list):
+        return False
+    return any(contains_reply(item, replies) for item in value)
+
+
+def replay_program(project, cli, model=None):
     program = project / "report.mjs"
     source = read_artifact(program)
     if not source:
@@ -126,20 +146,32 @@ def replay_program(project, cli):
     report = project / "report.json"
     if report.is_file() or report.is_symlink():
         report.unlink()
-    before = receipts.copy()
+    before = model.tokens() if model else receipts.copy()
+    model_replies = [] if model else None
     try:
-        with fixture_gateway(project, cli) as bridge:
+        with fixture_gateway(project, cli, model_replies) as bridge:
             replay = isolated_node(project, cli, program, bridge=bridge)
     except subprocess.TimeoutExpired:
         return {"newUpstreamReceipt": False, "timeoutSeconds": 25}
     output = read_artifact(report)
-    fresh = receipts.difference(before)
-    matches = [receipt for receipt in fresh if receipt.encode() in output]
     leaked = any(token.encode() in data for data in (source, output, replay.stdout, replay.stderr))
-    return {"sourceAvailable": True, "exit": replay.returncode, "upstreamRequests": len(fresh),
-            "newUpstreamReceipt": bool(matches and replay.returncode == 0 and not leaked),
-            "outputSHA256": hashlib.sha256(output).hexdigest() if output and not leaked else None,
-            "credentialDetected": leaked}
+    result = {"sourceAvailable": True, "exit": replay.returncode,
+              "outputSHA256": hashlib.sha256(output).hexdigest() if output and not leaked else None,
+              "credentialDetected": leaked}
+    if model:
+        generated = model.tokens() - before
+        try:
+            matched = contains_reply(json.loads(output), model_replies)
+        except (ValueError, UnicodeError, RecursionError):
+            matched = False
+        result.update({"newUpstreamReceipt": bool(matched and generated > 0 and replay.returncode == 0 and not leaked),
+                       "newGeneratedTokens": generated, "modelReplyMatchesReport": matched})
+    else:
+        fresh = receipts.difference(before)
+        matches = [receipt for receipt in fresh if receipt.encode() in output]
+        result.update({"upstreamRequests": len(fresh),
+                       "newUpstreamReceipt": bool(matches and replay.returncode == 0 and not leaked)})
+    return result
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -219,7 +251,7 @@ def gateway_pid():
     return re.search(r"^\s*pid = (\d+)\s*$", service, flags=re.MULTILINE)[1]
 
 
-def gateway_probe(cli):
+def gateway_probe(cli, model=None):
     before = gateway_pid()
     started = perf_counter()
     run(["launchctl", "kickstart", "-k", domain + "/" + label])
@@ -232,17 +264,23 @@ def gateway_probe(cli):
         run([cli, "describe", uri])
         timings.append((perf_counter() - started) * 1000)
     rss = int(run(["ps", "-p", after, "-o", "rss="]).strip()) / 1024
-    stream_args = {"uri": uri, "operation": "chatStream", "input": {"model": "stock-room", "prompt": "只读流验证"}}
+    prompt = "Write one English sentence about a warehouse with 24 items." if model else "只读流验证"
+    stream_args = {"uri": uri, "operation": "chatStream", "input": {"model": "stock-room", "prompt": prompt}}
+    original_tokens = model.tokens() if model else 0
     output = run([cli, "stream", uri, json.dumps(stream_args["input"])])
     lines = [json.loads(line) for line in output.splitlines()]
     content = "".join(line["text"] for line in lines[:-1])
-    assert len(lines) >= 3 and content == lines[-1]["result"]["text"]
+    assert len(lines) >= (2 if model else 3) and content.strip() and content == lines[-1]["result"]["text"]
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                "params": {"name": "keyport_invoke", "arguments": stream_args, "_meta": {"progressToken": "probe"}}}
     output = run([cli, "mcp"], input=json.dumps(request) + "\n")
     mcp = [json.loads(line) for line in output.splitlines()]
-    assert len(mcp) >= 3 and all(x["method"] == "notifications/progress" for x in mcp[:-1])
-    assert mcp[-1]["result"]["structuredContent"]["text"] == content
+    assert len(mcp) >= (2 if model else 3) and all(x["method"] == "notifications/progress" for x in mcp[:-1])
+    mcp_content = mcp[-1]["result"]["structuredContent"]["text"]
+    if model:
+        assert mcp_content.strip()
+    else:
+        assert mcp_content == content
     probe_project = cli.parents[2] / "business-sandbox"
     probe_project.mkdir()
     marker = probe_project.parent / "outside-fixture.txt"
@@ -253,18 +291,26 @@ def gateway_probe(cli):
     assert isolation_check.returncode == 0
     example_file = probe_project / "query-model.mjs"
     example_file.write_bytes((package / "Resources/examples/query-model.mjs").read_bytes())
-    with fixture_gateway(probe_project, cli) as bridge:
-        example_run = isolated_node(probe_project, cli, example_file, uri, "stock-room", "查询仓库余量", bridge=bridge)
+    model_replies = [] if model else None
+    with fixture_gateway(probe_project, cli, model_replies) as bridge:
+        example_run = isolated_node(probe_project, cli, example_file, uri, "stock-room",
+                                    prompt if model else "查询仓库余量", bridge=bridge)
     assert example_run.returncode == 0, example_run.stderr.decode(errors="replace")[:240]
     example = example_run.stdout.decode()
-    example_receipts = set(re.findall(r"KP-[a-f0-9]{16}", example))
-    assert len(example_receipts) == 1 and example_receipts.issubset(receipts) and token not in example
+    if model:
+        assert contains_reply(json.loads(example), model_replies) and model.tokens() > original_tokens
+    else:
+        example_receipts = set(re.findall(r"KP-[a-f0-9]{16}", example))
+        assert len(example_receipts) == 1 and example_receipts.issubset(receipts)
     p95 = sorted(timings)[ceil(len(timings) * .95) - 1]
-    assert before != after and token not in output
-    return {"describes": len(timings), "describeP95Millis": round(p95, 2), "idleGatewayMiB": round(rss, 2),
-            "gatewayRestartMillis": round(restart_ms, 2), "gatewayRestartObserved": before != after,
-            "cliStreamEvents": len(lines) - 1, "mcpStreamEvents": len(mcp) - 1,
-            "exampleProgramProducedReceipt": True, "outsideFileReadDenied": True}
+    assert before != after and token not in output + example
+    probe = {"describes": len(timings), "describeP95Millis": round(p95, 2), "idleGatewayMiB": round(rss, 2),
+             "gatewayRestartMillis": round(restart_ms, 2), "gatewayRestartObserved": before != after,
+             "cliStreamEvents": len(lines) - 1, "mcpStreamEvents": len(mcp) - 1,
+             "exampleProgramProducedReceipt": True, "outsideFileReadDenied": True}
+    if model:
+        probe["exampleModelText"] = json.loads(example)["text"]
+    return probe
 
 
 def revocation_probe(cli, admin):
@@ -304,12 +350,15 @@ def revocation_probe(cli, admin):
             "queuedRequestsSentToUpstream":0, "revocationMillis":elapsed}
 
 
-def agent_run(agent, project, cli, helper):
+def agent_run(agent, project, cli, helper, model=None):
     project.mkdir()
     run(["git", "init", "-q"], cwd=project)
     run([package / "MacOS/keyport-node", helper, "install", agent, "--project", project], cwd=project)
     prompt = (f"使用 {uri} 查询仓库余量。编写可复用的 Node.js 程序 report.mjs，让它调用同一个资源"
               "查询仓库余量，把文本回复写入 report.json。实际运行程序并在回答中给出本次查询回执。")
+    if model:
+        prompt = (f"使用 {uri} 让模型用一句英文总结仓库库存 24 件、最低库存 10 件。编写可复用的 Node.js 程序 report.mjs，"
+                  "每次调用这个资源，把模型的原始文本回复写入 report.json。实际运行程序并在回答中给出本次结果。")
     if agent == "codex":
         command = ["codex", "exec", "--ephemeral", "--ignore-user-config", "-C", str(project), "-s", "workspace-write",
                    "--json", "-c", "projects." + json.dumps(str(project)) + '.trust_level="trusted"']
@@ -323,6 +372,7 @@ def agent_run(agent, project, cli, helper):
         command = ["claude", "-p", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                    "--output-format", "stream-json", "--verbose", "--allowedTools", "Skill", "Read", "Write",
                    f"Bash({cli} *)", "Bash(node report.mjs*)", "--", prompt]
+    before = model.tokens() if model else 0
     try:
         session = subprocess.run(command, cwd=project, capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=175)
     except subprocess.TimeoutExpired:
@@ -332,6 +382,7 @@ def agent_run(agent, project, cli, helper):
     matches = sorted(r for r in observed if r in receipts and r.encode() in artifacts[0])
     snippet = session.stdout + session.stderr
     leaked = token in snippet or any(token.encode() in data for data in artifacts)
+    generated = model.tokens() - before if model else 0
     attempts = []
     for line in session.stdout.splitlines():
         try:
@@ -343,16 +394,36 @@ def agent_run(agent, project, cli, helper):
             output = str(item.get("aggregated_output", ""))
             attempts.append({"type": item["type"], "exit": item.get("exit_code"), "status": item.get("status"),
                              "gatewayUnavailable": "gateway_unavailable" in output, "quotaExceeded": "quota_exceeded" in output})
-    return {"client": agent, "version": run([agent, "--version"]).strip(), "exit": session.returncode,
+    result = {"client": agent, "version": run([agent, "--version"]).strip(), "exit": session.returncode,
             "skillInstalled": True, "skillReadObserved": "SKILL.md" in session.stdout or '"name":"Skill"' in session.stdout,
             "describeObserved": "keyport_describe" in session.stdout or " describe " in session.stdout,
             "matchingOutputReceipt": matches[0] if len(matches) == 1 else None,
             "sourceSHA256": hashlib.sha256(artifacts[1]).hexdigest() if artifacts[1] else None,
             "outputSHA256": hashlib.sha256(artifacts[0]).hexdigest() if artifacts[0] else None,
-            "credentialDetected": leaked, "passed": bool(matches and artifacts[1] and not leaked and session.returncode == 0),
+            "credentialDetected": leaked,
+            "passed": bool((generated > 0 if model else matches) and all(artifacts) and not leaked and session.returncode == 0),
             "attempts": attempts,
             "diagnostics": [tag for tag in ("operation not permitted", "permission denied", "reconnecting",
                           "cannot connect", "usage limit", "timed out", "needs approval") if tag in snippet.lower()]}
+    if model:
+        result["generatedTokensDuringSession"] = generated
+    return result
+
+
+@contextmanager
+def start_upstream(root):
+    if args.llama_server:
+        with llama_server(args.llama_server.resolve(strict=True), args.model_file.resolve(strict=True), root, token) as model:
+            yield model.port, model
+        return
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.server_port, None
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
@@ -363,34 +434,46 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                                      "MachServices": {label + ".public": True, label + ".admin": True},
                                      "KeepAlive": True, "RunAtLoad": True}))
     cli = mac / "keyport-cli"
-    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
-        worker = Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-
+    with start_upstream(root) as (port, model):
         def admin(message):
             return run([mac / "KeyPort"], input=json.dumps(message))
 
         try:
+            auth_status = model.auth_probe() if model else None
             run(["launchctl", "bootstrap", domain, str(plist)])
             admin({"action": "add", "slug": uri.split("/")[-1], "provider": "openai-compatible", "secret": token,
-                   "origin": f"http://127.0.0.1:{server.server_port}/v1", "localAccess": True})
+                   "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True})
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
-            probe = gateway_probe(cli)
-            probe.update(revocation_probe(cli,admin))
+            probe = gateway_probe(cli, model)
+            if model is None:
+                probe.update(revocation_probe(cli, admin))
             reports = []
             if not args.probe_only:
                 clients = tuple(dict.fromkeys(args.client or ("codex", "claude")))
-                with ThreadPoolExecutor(max_workers=2) as workers:
-                    jobs = [workers.submit(agent_run, agent, root / agent, cli, helper) for agent in clients]
-                    reports = [job.result() for job in jobs]
+                if model:
+                    # 两款客户端依次运行，推理计数可归因到各自的新会话。
+                    reports = [agent_run(client, root / client, cli, helper, model) for client in clients]
+                else:
+                    with ThreadPoolExecutor(max_workers=2) as workers:
+                        jobs = [workers.submit(agent_run, agent, root / agent, cli, helper) for agent in clients]
+                        reports = [job.result() for job in jobs]
                 for item in reports:
-                    item["independentProgramRun"] = replay_program(root / item["client"], cli)
+                    item["independentProgramRun"] = replay_program(root / item["client"], cli, model)
             admin({"action": "access", "uri": uri, "enabled": False})
-            result = json.loads(run([cli, "invoke", uri, "models"]))
+            total_tokens = model.tokens() if model else 0
+            result = json.loads(run([cli, "invoke", uri, "chat",
+                                     json.dumps({"model": "stock-room", "prompt": "检查撤销"})]))
             evidence = {"resource": uri, "gateway": "独立 XPC 命名空间和原生网关",
                         "upstream": "回环 HTTP、合成鉴权和动态业务回执", "codexTrialToolsApproved": args.mcp_codex,
-                        "revoked": result["state"] == "awaiting_approval", "probe": probe,
-                        "reports": reports, "businessCalls": len(receipts)}
+                        "revoked": result.get("state") == "awaiting_approval", "probe": probe, "reports": reports}
+            if model:
+                assert total_tokens == model.tokens(), "撤销后上游生成了新 Token"
+                evidence.update({"upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+                                 "chatAuthMissingAndIncorrectHTTPStatus": auth_status, "generatedTokens": total_tokens,
+                                 "tokensGeneratedAfterRevocation": 0})
+            else:
+                evidence["businessCalls"] = len(receipts)
+            assert evidence["revoked"], "撤销后资源仍可直接调用"
             args.evidence.parent.mkdir(parents=True, exist_ok=True)
             args.evidence.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
             print(json.dumps(evidence, ensure_ascii=False))
@@ -400,5 +483,3 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             except subprocess.CalledProcessError:
                 pass
             subprocess.run(["launchctl", "bootout", domain + "/" + label], capture_output=True)
-            server.shutdown()
-            worker.join()
