@@ -20,6 +20,10 @@ private struct ActionIcon: View {
 }
 
 final class Model: ObservableObject {
+    struct AgentStatus {
+        let detected: Bool
+        let installed: Bool
+    }
     @Published var catalog = [Object]()
     @Published var pending = [Object]()
     @Published var grants = [Object]()
@@ -27,7 +31,8 @@ final class Model: ObservableObject {
     @Published var status = "正在连接"
     @Published var online = false
     @Published var note = ""
-    @Published var detected = ""
+    @Published var agents = [String:AgentStatus]()
+    @Published var syncing = Set<String>()
     private var fetching = false
     func refresh() {
         guard !fetching else { return }
@@ -72,6 +77,7 @@ final class Model: ObservableObject {
         catch { note = "请在系统设置的登录项中检查 KeyPort 后台权限" }
     }
     func integration(_ verb: String,_ agent: String,_ mcp: Bool) {
+        guard syncing.insert(agent).inserted else { return }
         DispatchQueue.global().async {
             let p = Process(), output = Pipe()
             p.executableURL = macDir.appendingPathComponent("keyport-node")
@@ -82,12 +88,22 @@ final class Model: ObservableObject {
                 let value = output.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
                 DispatchQueue.main.async {
-                    let data = try? decode(value)
+                    self.syncing.remove(agent)
+                    guard p.terminationStatus == 0, let data = try? decode(value) else {
+                        self.note = p.terminationStatus == 0 ? "无法读取同步结果" : String(decoding:value,as:UTF8.self)
+                        return
+                    }
                     if verb == "detect" {
-                        self.detected += agent + ((data?["detected"] as? Bool == true) ? " 已检测到　" : " 未检测到　")
-                    } else { self.note = p.terminationStatus == 0 ? "已更新 " + agent : String(decoding:value,as:UTF8.self) }
+                        self.agents[agent] = AgentStatus(detected:data["detected"] as? Bool == true,installed:data["installed"] as? Bool == true)
+                    } else {
+                        self.note = verb == "remove" ? "已卸载 KeyPort 接入" : "已同步 KeyPort 接入"
+                        self.integration("detect",agent,false)
+                    }
                 }
-            } catch { DispatchQueue.main.async { self.note = "客户端同步程序启动失败" } }
+            } catch { DispatchQueue.main.async {
+                self.syncing.remove(agent)
+                self.note = "客户端同步程序启动失败"
+            } }
         }
     }
 }
@@ -112,7 +128,7 @@ struct Content: View {
     @State var region = "global"
     @State var endpointID = ""
     @State var quote = false
-    @State var includeMCP = false
+    @State var includeMCP = true
     let timer = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
@@ -161,7 +177,6 @@ struct Content: View {
         .onReceive(timer) { _ in model.refresh() }
         .onAppear {
             model.refresh()
-            model.detected = ""
             for agent in ["codex","claude"] { model.integration("detect",agent,false) }
         }
         .alert("编辑显示名称",isPresented:$renameVisible) {
@@ -628,16 +643,21 @@ struct Content: View {
         VStack(alignment:.leading,spacing:12) {
             Toggle("同时同步 MCP 配置",isOn:$includeMCP).font(.subheadline)
             ForEach([("codex","Codex"),("claude","Claude Code")],id:\.0) { agent, name in
+                let status = model.agents[agent]
+                let busy = model.syncing.contains(agent)
                 panel {
                     HStack {
                         VStack(alignment:.leading,spacing:4) {
                             Text(name).font(.headline)
-                            Text(model.detected.contains(agent + " 已检测到") ? "已检测到客户端" : "未检测到客户端")
+                            Text(busy ? "正在检查或同步…" :
+                                 (status?.installed == true ? "Skill 已同步" : (status?.detected == true ? "客户端已安装" : "未检测到客户端")))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("安装或更新") { model.integration("install",agent,includeMCP) }
+                        Button(status?.installed == true ? "更新" : "同步") { model.integration("install",agent,includeMCP) }
+                            .disabled(busy || status?.detected != true)
                         Button("卸载") { model.integration("remove",agent,includeMCP) }
+                            .disabled(busy || (status?.detected != true && status?.installed != true))
                     }
                 }
             }

@@ -1,5 +1,5 @@
 """隔离项目和客户端配置下的实际安装、幂等更新、冲突保护与卸载。"""
-import json, os, pathlib, subprocess, tempfile
+import json, os, pathlib, shutil, subprocess, tempfile, tomllib
 base=pathlib.Path(__file__).resolve().parents[2]
 app=base/".build/KeyPort.app/Contents"
 script=app/"Resources/AgentSupport/sync.mjs"
@@ -10,16 +10,46 @@ with tempfile.TemporaryDirectory(prefix="keyport-integration-") as tmp:
     for key in ("CODEX_HOME","CLAUDE_CONFIG_DIR"): pathlib.Path(env[key]).mkdir()
     for agent,subdir in [("codex",".agents"),("claude",".claude")]:
         md=root/subdir/"skills/keyport/SKILL.md"
+        if agent == "codex":
+            config = pathlib.Path(env["CODEX_HOME"]) / "config.toml"
+            initial = '# 保留注释\n[mcp_servers.side]\ncommand = "/usr/bin/true"\nargs = []\n'
+            server_key, parse = "mcp_servers", tomllib.loads
+        else:
+            config = pathlib.Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+            initial = json.dumps({"mcpServers": {"side": {"type":"stdio","command":"/usr/bin/true","args":[]}},
+                                  "projects": {"fixture": {"value": 1}}})
+            server_key, parse = "mcpServers", json.loads
+        config.write_text(initial)
+        sibling = parse(initial)[server_key]["side"]
+        def check_mcp(installed):
+            servers = parse(config.read_text()).get(server_key,{})
+            assert servers.get("side") == sibling
+            assert ("keyport" in servers) == installed
+
         def run(action,mcp=True,ok=True):
             args=[str(runtime),str(script),action,agent,"--project",str(root)]+(["--mcp"] if mcp else [])
             r=subprocess.run(args,cwd=root,env=env,capture_output=True)
             if (r.returncode==0)!=ok: raise RuntimeError((agent,action,r.stderr.decode()[:180]))
             if ok: assert json.loads(r.stdout)["sdk"] == "1.9.1"
         run("install"); first=md.read_bytes()
+        check_mcp(True)
+        if shutil.which(agent):
+            queried = subprocess.run([agent,"mcp","get","keyport"],cwd=root,env=env,capture_output=True)
+            assert queried.returncode == 0
         run("install"); assert md.read_bytes()==first
         md.write_bytes(first+"\n用户注释\n".encode())
         run("remove",ok=False);assert md.exists()
         md.write_bytes(first)
         run("remove"); assert not md.exists()
         run("remove")
+        check_mcp(False)
+        if agent == "codex":
+            config.write_text(initial + '\n[mcp_servers.keyport]\ncommand = "/usr/bin/false"\n')
+        else:
+            initial_config = parse(initial)
+            initial_config[server_key]["keyport"] = {"type":"stdio","command":"/usr/bin/false","args":[]}
+            config.write_text(json.dumps(initial_config))
+        original = config.read_bytes()
+        run("install",ok=False)
+        assert original == config.read_bytes() and not md.exists()
         print("PASS",agent,"真实 CLI、独立配置、幂等安装、保护手改和卸载")

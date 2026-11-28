@@ -73,34 +73,11 @@ async function mcpPlan(name, action, cwd) {
   });
   if (local.error || local.status !== 0) fail(local.stderr?.trim() || '无法验证现有 MCP 配置');
   const edit = JSON.parse(local.stdout);
-  const result = runClient(name, ['mcp', 'get', 'keyport', ...(claude ? [] : ['--json'])], cwd);
-  if (result.error?.code === 'ENOENT') {
-    return edit.replacement === undefined ? null : { file: path, before: content, metadata, after: edit.replacement };
-  }
-  if (result.status === 0) {
-    const owned = claude
-      ? (() => {
-          const lines = result.stdout.split('\n').map((line) => line.trim());
-          return lines.some((line) => line.includes('User config'))
-            && lines.includes('Command: ' + cli) && lines.includes('Args: mcp');
-        })()
-      : (() => {
-          try {
-            const { transport } = JSON.parse(result.stdout);
-            return transport?.type === 'stdio' && transport.command === cli
-              && JSON.stringify(transport.args) === '["mcp"]'
-              && Object.keys(transport.env ?? {}).length === 0;
-          } catch { return false; }
-        })();
-    if (!owned) fail('客户端已有同名 MCP 配置，保留用户版本');
-    return action === 'remove' ? { argv: ['mcp', 'remove', 'keyport', ...(claude ? ['--scope', 'user'] : [])] } : null;
-  }
-  const message = (result.stdout + result.stderr).toLowerCase();
-  if (!message.includes('keyport') || !/no mcp server|not found/.test(message)) {
-    fail('无法核对客户端的 MCP 配置');
-  }
-  if (edit.before === 'owned') fail('客户端与本地配置的 MCP 状态不一致');
-  if (action === 'remove') return null;
+  const scopedWrite = edit.replacement === undefined ? null : { file: path, before: content, metadata, after: edit.replacement };
+  // Claude 的查询命令也会写配置；有文件时直接走局部编辑和只读核验。
+  if (metadata || !scopedWrite) return scopedWrite;
+  const result = runClient(name, ['--version'], cwd);
+  if (result.status !== 0) return scopedWrite;
   return { argv: ['mcp', 'add', ...(claude ? ['--scope', 'user'] : []), 'keyport', '--', cli, 'mcp'] };
 }
 

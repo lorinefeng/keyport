@@ -27,7 +27,7 @@
 | 直接复用数据 | `src/config/{claude,codex,gemini,claudeDesktop}ProviderPresets.ts` | TypeScript AST 静态校验四份输入及哈希，仅允许经过复核的服务与字段。生成了 12 家服务、17 个端点，8 家语言模型和 4 类非语言 API。桌面与运行时消费同一份目录，补全字段有来源记录。 |
 | 仅参考 | `src/config/universalProviderPresets.ts` | 数据含 defaultApps 和分客户端 defaultModels。KeyPort 的主键是用户资源，社区模板只描述服务和操作。 |
 | 仅参考 | `src-tauri/src/tray.rs` | 托盘拆成读取状态、菜单模型和挂载三个层次；菜单内容包含客户端、模板类型和用量缓存。PoC 按 Gateway 连通性生成菜单。 |
-| 抽离重构 | `src-tauri/src/mcp/codex.rs`、`src-tauri/src/mcp/claude.rs` | 随桌面分发的 Rust helper 用局部合并、移除和同名保护规则生成变更计划。客户端 CLI 可用时负责保存，再读回结果。缺少 CLI 时同一 helper 的结果经过并发校验后原子写入。四项 Rust 测试和两款独立 CLI 安装、重复安装和卸载测试已通过。 |
+| 抽离重构 | `src-tauri/src/mcp/codex.rs`、`src-tauri/src/mcp/claude.rs` | Rust helper 生成局部变更，已有配置原子合并并由适配器只读核验。实测 Codex 的写命令会改动其他条目的显式默认值，Claude 的查询命令也会写配置，因此客户端 CLI 用于初次创建。两款客户端在隔离配置中能读回受管项。 |
 | 仅参考测试 | `src-tauri/src/services/skill.rs`、`src-tauri/tests/integration/skill_sync.rs` | 其目录选择、显式目标、孤立链接清理、卸载备份均有可定位实现。整体服务依赖自己的数据库和技能真源。 |
 
 [Provider 文件](https://github.com/farion1231/cc-switch/blob/1963028ee162ac467e1b1a641e6be876e9a191ad/src/config/claudeProviderPresets.ts) · [同步测试](https://github.com/farion1231/cc-switch/blob/1963028ee162ac467e1b1a641e6be876e9a191ad/src-tauri/tests/integration/skill_sync.rs) · [DeepSeek 官方端点](https://api-docs.deepseek.com/api/list-models/)

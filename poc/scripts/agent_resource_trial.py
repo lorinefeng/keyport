@@ -124,11 +124,17 @@ def gateway_probe(cli):
     mcp = [json.loads(line) for line in output.splitlines()]
     assert len(mcp) >= 3 and all(x["method"] == "notifications/progress" for x in mcp[:-1])
     assert mcp[-1]["result"]["structuredContent"]["text"] == content
+    example_env = {**os.environ, "KEYPORT_CLI": str(cli)}
+    example = run([package / "MacOS/keyport-node", package / "Resources/examples/query-model.mjs",
+                   uri, "stock-room", "查询仓库余量"], env=example_env)
+    example_receipts = set(re.findall(r"KP-[a-f0-9]{16}", example))
+    assert len(example_receipts) == 1 and example_receipts.issubset(receipts) and token not in example
     p95 = sorted(timings)[ceil(len(timings) * .95) - 1]
     assert before != after and token not in output
     return {"describes": len(timings), "describeP95Millis": round(p95, 2), "idleGatewayMiB": round(rss, 2),
             "gatewayRestartMillis": round(restart_ms, 2), "gatewayRestartObserved": before != after,
-            "cliStreamEvents": len(lines) - 1, "mcpStreamEvents": len(mcp) - 1}
+            "cliStreamEvents": len(lines) - 1, "mcpStreamEvents": len(mcp) - 1,
+            "exampleProgramProducedReceipt": True}
 
 
 def agent_run(agent, project, cli, helper):

@@ -12,12 +12,13 @@ final class Handler: NSObject, KPChannel {
             do {
                 try require(data.count <= 32768, "消息过大")
                 let message = try decode(data)
+                var wantsProgress = message["progress"] as? Bool == true
                 let value = try engine.handle(message,admin:admin) { chunk in
-                    guard message["progress"] as? Bool == true, let data = try? bytes(chunk),
+                    guard wantsProgress, let data = try? bytes(chunk),
                           let sink = self.connection?.remoteObjectProxy as? KPProgress else { return }
                     let acknowledged = DispatchSemaphore(value:0)
                     sink.emit(data) { acknowledged.signal() }
-                    _ = acknowledged.wait(timeout:.now() + .milliseconds(200))
+                    wantsProgress = acknowledged.wait(timeout:.now() + .milliseconds(200)) == .success
                 }
                 reply(try bytes(value))
             } catch { reply((try? bytes(failure(error))) ?? Data()) }
