@@ -10,6 +10,7 @@ import { detectAgents, getSupportedAgents, installSkills, listSkills, removeSkil
 
 const resources = dirname(dirname(fileURLToPath(import.meta.url)));
 const cli = resolve(resources, '..', 'MacOS', 'keyport-cli');
+const configAdapter = join(dirname(cli), 'keyport-config');
 const marker = '.keyport-owned';
 const clients = { codex: 'codex', claude: 'claude-code' };
 
@@ -49,13 +50,33 @@ function runClient(name, args, cwd) {
     process.env.PATH ?? '/usr/bin:/bin',
   ].join(':') };
   const result = spawnSync(name, args, { cwd, env, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024 });
-  if (result.error) fail('无法运行客户端的 MCP 配置命令');
+  if (result.error && result.error.code !== 'ENOENT') fail('无法运行客户端的 MCP 配置命令');
   return result;
 }
 
-function mcpPlan(name, action, cwd) {
+function clientConfig(name) {
+  if (name === 'codex') return resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
+  return resolve(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
+}
+
+async function mcpPlan(name, action, cwd) {
   const claude = name === 'claude';
+  const path = clientConfig(name);
+  const metadata = await stat(path);
+  if (metadata && (!metadata.isFile() || metadata.size > 8 * 1024 * 1024)) {
+    fail('客户端配置不是可安全写入的文件');
+  }
+  const content = metadata ? await readFile(path, 'utf8') : '';
+  const local = spawnSync(configAdapter, [], {
+    input: JSON.stringify({ client: name, action, executable: cli, content }),
+    encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (local.error || local.status !== 0) fail(local.stderr?.trim() || '无法验证现有 MCP 配置');
+  const edit = JSON.parse(local.stdout);
   const result = runClient(name, ['mcp', 'get', 'keyport', ...(claude ? [] : ['--json'])], cwd);
+  if (result.error?.code === 'ENOENT') {
+    return edit.replacement === undefined ? null : { file: path, before: content, metadata, after: edit.replacement };
+  }
   if (result.status === 0) {
     const owned = claude
       ? (() => {
@@ -72,14 +93,36 @@ function mcpPlan(name, action, cwd) {
           } catch { return false; }
         })();
     if (!owned) fail('客户端已有同名 MCP 配置，保留用户版本');
-    return action === 'remove' ? ['mcp', 'remove', 'keyport', ...(claude ? ['--scope', 'user'] : [])] : null;
+    return action === 'remove' ? { argv: ['mcp', 'remove', 'keyport', ...(claude ? ['--scope', 'user'] : [])] } : null;
   }
   const message = (result.stdout + result.stderr).toLowerCase();
   if (!message.includes('keyport') || !/no mcp server|not found/.test(message)) {
     fail('无法核对客户端的 MCP 配置');
   }
+  if (edit.before === 'owned') fail('客户端与本地配置的 MCP 状态不一致');
   if (action === 'remove') return null;
-  return ['mcp', 'add', ...(claude ? ['--scope', 'user'] : []), 'keyport', '--', cli, 'mcp'];
+  return { argv: ['mcp', 'add', ...(claude ? ['--scope', 'user'] : []), 'keyport', '--', cli, 'mcp'] };
+}
+
+async function applyMCP(name, action, cwd, change) {
+  if (change?.argv && runClient(name, change.argv, cwd).status !== 0) fail('客户端未完成 MCP 更新');
+  if (change?.file) {
+    const relative = dirname(change.file);
+    await mkdir(relative, { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(join(relative, '.keyport-mcp-'));
+    try {
+      const next = join(staging, 'config');
+      await writeFile(next, change.after, { mode: change.metadata ? change.metadata.mode & 0o777 : 0o600, flag: 'wx' });
+      const observed = await stat(change.file);
+      if (observed && !observed.isFile()) fail('MCP 配置路径在同步期间发生变化');
+      const current = observed ? await readFile(change.file, 'utf8') : '';
+      if (current !== change.before || Boolean(observed) !== Boolean(change.metadata)) fail('MCP 配置内容在同步期间发生变化');
+      await rename(next, change.file);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+  if (await mcpPlan(name, action, cwd)) fail('客户端 MCP 配置读回失败');
 }
 
 async function stageSkill(scratch, config, action, bytes) {
@@ -133,8 +176,7 @@ async function sync(action, name, project, withMCP) {
   if (action === 'install' && !project && !detected) fail('尚未检测到此 Agent');
   if (action === 'install') await mkdir(base, { recursive: true, mode: 0o700 });
   if (!(await stat(base))) {
-    const mcp = withMCP ? mcpPlan(name, action, cwd) : null;
-    if (mcp && runClient(name, mcp, cwd).status !== 0) fail('客户端未完成 MCP 更新');
+    if (withMCP) await applyMCP(name, action, cwd, await mcpPlan(name, action, cwd));
     return { agent: name, action, sdk: version };
   }
   const parent = await realpath(base);
@@ -152,7 +194,7 @@ async function sync(action, name, project, withMCP) {
   let installed = false;
   try {
     const previous = await ownedSkill(target);
-    const mcp = withMCP ? mcpPlan(name, action, cwd) : null;
+    const mcp = withMCP ? await mcpPlan(name, action, cwd) : null;
     if (action === 'install' || previous) {
       scratch = await mkdtemp(join(tmpdir(), 'keyport-skill-stage-'));
       const template = action === 'install'
@@ -181,11 +223,7 @@ async function sync(action, name, project, withMCP) {
       }
       if (action === 'remove' && await stat(target)) fail('卸载后仍存在受管 Skill');
     }
-    if (mcp && runClient(name, mcp, cwd).status !== 0) fail('客户端未完成 MCP 更新');
-    if (withMCP && mcpPlan(name, action, cwd)) {
-      // 已拥有的条目在卸载检查中仍会产生一个删除计划。
-      if (action === 'install' || mcp) fail('客户端 MCP 配置读回失败');
-    }
+    if (withMCP) await applyMCP(name, action, cwd, mcp);
     if (backup) {
       await rm(backup, { recursive: true });
       backup = undefined;

@@ -73,6 +73,9 @@ final class Engine {
     func availableSlug(for endpoint: CustomEndpoint) throws -> String {
         let host = endpoint.host.replacingOccurrences(of:".",with:"-")
         let rootSlug = String((host.first?.isLetter == true ? host : "api-" + host).prefix(40))
+        return try availableSlug(rootSlug)
+    }
+    func availableSlug(_ rootSlug: String) throws -> String {
         var slug = rootSlug
         var index = 2
         while try "keyport://api/" + slug == demoURI || db.get("resource","keyport://api/" + slug) != nil {
@@ -84,14 +87,16 @@ final class Engine {
     func add(_ m: Object) throws -> Object {
         let provider = try field(m,"provider"), replace = m["action"] as? String == "replace"
         let custom = try usesCustomURL(provider) && !replace ? validateCustom(m) : nil
+        let preset = !replace && custom == nil ? try loadTemplate(provider,endpoint:m["endpoint"] as? String ?? m["region"] as? String) : nil
         var slug = trimmed(m["slug"] as? String ?? "")
         if slug.isEmpty, let custom { slug = try availableSlug(for:CustomEndpoint(field(custom,"origin"))) }
+        if slug.isEmpty, preset != nil { slug = try availableSlug(provider) }
         try require(matches(slug,#"[a-z][a-z0-9-]{0,47}"#), "资源标识只接受小写英文、数字和连字符")
         let uri = "keyport://api/" + slug
         let prior = try db.get("resource",uri)
         try require(uri != demoURI && (replace ? prior != nil && prior?["retired"] as? Bool != true : prior == nil), "此标识已使用或资源已停用")
-        var r = try prior ?? custom ?? loadTemplate(provider)
-        if provider == "vidu", m["region"] as? String == "cn" {
+        guard var r = prior ?? custom ?? preset else { throw Failure("服务预设不存在") }
+        if r["version"] as? Int == 1 && provider == "vidu", m["region"] as? String == "cn" {
             r["origin"] = "https://api.vidu.cn"
             r["docs"] = "https://platform.vidu.cn/docs/api-reference/video-models/vidu-q1/text-to-video"
         }
@@ -105,7 +110,7 @@ final class Engine {
             let secret = try normalizedSecret(m,resource:r)
             if provider == "vidu" {
                 // 使用同一个选定主机做非计费验证，失败时不创建资源、不动预算。
-                do { _ = try fetch(field(r,"origin") + "/ent/v2/tasks?pager.pagesz=1",header:"Authorization: Token " + secret) }
+                do { _ = try fetch(field(r,"origin") + "/ent/v2/tasks?pager.pagesz=1",header:authHeader(r,secret)) }
                 catch let error as Failure where error.message == "上游 HTTP 401" {
                     throw Failure("Vidu 拒绝此凭证（401）。请核对密钥签发站点与密钥内容；此次未保存或生成。")
                 }
@@ -125,7 +130,7 @@ final class Engine {
     func normalizedSecret(_ input: Object, resource: Object) throws -> String {
         var secret = try field(input,"secret")
         let custom = usesCustomURL(try field(resource,"provider"))
-        if custom {
+        if custom || resource["version"] as? Int == 2 {
             secret = trimmed(secret)
             if resource["prefix"] as? String == "Bearer ", secret.lowercased().hasPrefix("bearer ") {
                 secret = trimmed(String(secret.dropFirst("Bearer ".count)))
@@ -137,26 +142,35 @@ final class Engine {
     }
     func testConnection(_ input: Object) throws -> Object {
         let provider = try field(input,"provider")
-        try require(usesCustomURL(provider),"此预设没有独立测试入口")
-        let resource = try validateCustom(input)
+        let resource = try usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String)
         let secret = try normalizedSecret(input,resource:resource)
-        let path = try provider == modelProvider ? modelPath(resource,"models") : field(resource,"path")
-        let response = try upstreamJSON(resource,path:path,secret:secret)
-        if provider == modelProvider {
-            let ids = try modelIDs(response)
+        if let model = ModelWire.forResource(resource) {
+            try require(provider == modelProvider || resource["hasModels"] as? Bool == true,"此服务未配置只读模型列表")
+            let response = try upstreamJSON(resource,path:model.pathBase(resource) + "/models",secret:secret)
+            let ids = try model.models(response)
             return ["message":"连接成功，查询到 \(ids.count) 个模型"]
         }
+        try require(provider == "custom" || resource["protocol"] as? String == "json-read","此服务未配置只读测试")
+        _ = try upstreamJSON(resource,path:field(resource,"path"),secret:secret)
         return ["message":"连接成功"]
     }
     func upstreamJSON(_ resource: Object, path: String, secret: String, body: Object? = nil) throws -> Object {
-        let url = try field(resource,"origin") + path
-        let header = try field(resource,"header") + ": " + (resource["prefix"] as? String ?? "") + secret
-        let endpoint = try usesCustomURL(field(resource,"provider")) ? CustomEndpoint(url) : nil
-        return try verifiedJSON(fetch(url,header:header,body:body,endpoint:endpoint),secret:secret)
-    }
-    func modelIDs(_ response: Object) throws -> [String] {
-        guard let rows = response["data"] as? [Object] else { throw Failure("上游未返回 OpenAI 兼容的模型列表") }
-        return rows.compactMap { $0["id"] as? String }
+        let base = try field(resource,"origin") + path
+        let endpoint = try usesCustomURL(field(resource,"provider")) ? CustomEndpoint(base) : nil
+        var url = base
+        var headers = [String]()
+        switch resource["authKind"] as? String ?? "header" {
+        case "query": url = try authURL(base,field(resource,"header"),secret)
+        case "header": headers.append(try authHeader(resource,secret))
+        default: throw Failure("资源鉴权类型无效")
+        }
+        let extras = resource["wireHeaders"] as? [String:String] ?? [:]
+        for (name,value) in extras.sorted(by:{ $0.key < $1.key }) {
+            try require(name.lowercased() != (resource["header"] as? String)?.lowercased(),"端点鉴权头重复")
+            headers.append(try checkedHeader(name,value))
+        }
+        return try verifiedJSON(fetch(url,header:headers.isEmpty ? nil : headers.joined(separator:"\n"),
+                                      body:body,endpoint:endpoint),secret:secret)
     }
     func validate(_ r: Object, _ op: String, _ input: Object) throws {
         let ops = descriptor(r)["operations"] as? [Object] ?? []
@@ -177,7 +191,7 @@ final class Engine {
         let uri = try field(r,"uri")
         if uri == demoURI {
             try startFixture()
-            let data = try fetch("http://fixture.invalid/studio",header:"Authorization: Bearer " + fixtureSecret,socket:fixtureSocket)
+            let data = try fetch("http://fixture.invalid/studio",header:checkedHeader("Authorization","Bearer " + fixtureSecret),socket:fixtureSocket)
             return try verifiedJSON(data,secret:fixtureSecret)
         }
         if op == "renderQR" {
@@ -193,8 +207,8 @@ final class Engine {
         try require(record["binding"] as? String == digest(try bytes(r)), "凭证与端点绑定不匹配")
         let secret = try field(record,"secret")
         let origin = try field(r,"origin")
-        let header = try field(r,"header") + ": " + (r["prefix"] as? String ?? "") + secret
         if op == "createVideo" {
+            let header = try authHeader(r,secret)
             try require(paid, "付费操作仅限已核价的固定程序")
             // Keychain 中的唯一占位在联网之前落地。未知结果和进程崩溃都不能重新提交。
             try vault.add("phase-one-paid-reservation",try bytes(["uri":uri,"usdCents":100,"time":now(),"promptHash":digest(Data((try field(input,"prompt")).utf8))]))
@@ -206,6 +220,7 @@ final class Engine {
             return ["task":String(digest(Data(id.utf8)).prefix(12)),"state":"submitted"]
         }
         if op == "getVideo" {
+            let header = try authHeader(r,secret)
             let id = try existingTask(uri, origin:origin, header:header, secret:secret)
             try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#),"任务号无效")
             let result = try verifiedJSON(fetch(origin + "/ent/v2/tasks/" + id + "/creations",header:header),secret:secret)
@@ -224,16 +239,12 @@ final class Engine {
             }
             return output
         }
-        if r["provider"] as? String == modelProvider {
+        if let model = ModelWire.forResource(r) {
             if op == "models" {
-                return ["models":try modelIDs(upstreamJSON(r,path:modelPath(r,"models"),secret:secret))]
+                return ["models":try model.models(upstreamJSON(r,path:model.pathBase(r) + "/models",secret:secret))]
             }
-            let body: Object = ["model":try field(input,"model"),"messages":[["role":"user","content":try field(input,"prompt")]],
-                                "max_tokens":modelOutputLimit,"stream":false]
-            let response = try upstreamJSON(r,path:modelPath(r,"chat/completions"),secret:secret,body:body)
-            guard let choice = (response["choices"] as? [Object])?.first?["message"] as? Object,
-                  let text = choice["content"] as? String else { throw Failure("上游未返回文本回复") }
-            return ["text":text]
+            let request = try model.chatRequest(r,input)
+            return ["text":try model.chatText(upstreamJSON(r,path:request.path,secret:secret,body:request.body))]
         }
         let obj = try upstreamJSON(r,path:field(r,"path"),secret:secret)
         if op == "models" { return ["models":(obj["data"] as? [Object] ?? []).compactMap { $0["id"] as? String }] }

@@ -1,0 +1,497 @@
+{
+  "version": 2,
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "category": "语言模型",
+      "icon": "openai.svg",
+      "endpoints": [
+        {
+          "id": "global",
+          "label": "全球",
+          "protocol": "openai-chat",
+          "documentation": "https://platform.openai.com/docs/api-reference/chat",
+          "models": true,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "tokenField": "max_completion_tokens",
+          "baseURL": "https://api.openai.com/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 1785,
+              "entry": "OpenAI API",
+              "field": "configArgument",
+              "value": "https://api.openai.com/v1"
+            },
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/claudeDesktopProviderPresets.ts",
+              "line": 1302,
+              "entry": "OpenAI API",
+              "field": "baseUrl",
+              "value": "https://api.openai.com"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "category": "语言模型",
+      "icon": "anthropic.svg",
+      "endpoints": [
+        {
+          "id": "global",
+          "label": "全球",
+          "protocol": "anthropic",
+          "baseURL": "https://api.anthropic.com/v1",
+          "documentation": "https://platform.claude.com/docs/en/api/models/list",
+          "models": true,
+          "auth": {
+            "kind": "header",
+            "name": "x-api-key",
+            "prefix": ""
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01"
+          },
+          "originKind": "official-documentation",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/claudeProviderPresets.ts",
+              "line": 99,
+              "entry": "Claude Official"
+            },
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/claudeDesktopProviderPresets.ts",
+              "line": 185,
+              "entry": "Claude Desktop Official"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Google Gemini",
+      "category": "语言模型",
+      "icon": "gemini.svg",
+      "endpoints": [
+        {
+          "id": "global",
+          "label": "全球",
+          "protocol": "gemini",
+          "documentation": "https://ai.google.dev/api/models",
+          "models": true,
+          "auth": {
+            "kind": "header",
+            "name": "x-goog-api-key",
+            "prefix": ""
+          },
+          "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+          "originKind": "cc-switch-with-version",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/claudeProviderPresets.ts",
+              "line": 1266,
+              "entry": "Gemini Native",
+              "field": "environmentBaseURL",
+              "value": "https://generativelanguage.googleapis.com"
+            },
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/geminiProviderPresets.ts",
+              "line": 37,
+              "entry": "Google Official"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "category": "语言模型",
+      "icon": "deepseek.svg",
+      "endpoints": [
+        {
+          "id": "global",
+          "label": "默认",
+          "protocol": "openai-chat",
+          "documentation": "https://api-docs.deepseek.com/api/list-models/",
+          "models": true,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://api.deepseek.com",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 1802,
+              "entry": "DeepSeek",
+              "field": "configArgument",
+              "value": "https://api.deepseek.com"
+            },
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/claudeProviderPresets.ts",
+              "line": 1287,
+              "entry": "DeepSeek",
+              "field": "modelsUrl",
+              "value": "https://api.deepseek.com/models"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi",
+      "category": "语言模型",
+      "icon": "kimi.svg",
+      "endpoints": [
+        {
+          "id": "cn",
+          "label": "中国大陆",
+          "protocol": "openai-chat",
+          "documentation": "https://platform.kimi.com/docs/api/chat",
+          "models": true,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://api.moonshot.cn/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 284,
+              "entry": "Kimi",
+              "field": "configArgument",
+              "value": "https://api.moonshot.cn/v1"
+            },
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/claudeDesktopProviderPresets.ts",
+              "line": 201,
+              "entry": "Kimi",
+              "field": "baseUrl",
+              "value": "https://api.moonshot.cn/anthropic"
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "label": "国际站",
+          "protocol": "openai-chat",
+          "documentation": "https://platform.kimi.ai/docs/api/chat",
+          "models": true,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://api.moonshot.ai/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 351,
+              "entry": "Kimi Global",
+              "field": "configArgument",
+              "value": "https://api.moonshot.ai/v1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "阿里云百炼",
+      "category": "语言模型",
+      "icon": "qwen.svg",
+      "endpoints": [
+        {
+          "id": "cn",
+          "label": "中国大陆 · 北京",
+          "protocol": "openai-chat",
+          "documentation": "https://help.aliyun.com/en/model-studio/base-url",
+          "models": false,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 2097,
+              "entry": "千问AI平台",
+              "field": "endpointCandidates",
+              "value": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "label": "国际站 · 新加坡",
+          "protocol": "openai-chat",
+          "documentation": "https://help.aliyun.com/en/model-studio/base-url",
+          "models": false,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 2202,
+              "entry": "QwenCloud",
+              "field": "endpointCandidates",
+              "value": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "zhipu",
+      "name": "智谱 GLM",
+      "category": "语言模型",
+      "icon": "zhipu.svg",
+      "endpoints": [
+        {
+          "id": "cn",
+          "label": "中国大陆",
+          "protocol": "openai-responses",
+          "documentation": "https://docs.bigmodel.cn/cn/coding-plan/tool/codex",
+          "models": false,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://open.bigmodel.cn/api/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 1836,
+              "entry": "Zhipu GLM",
+              "field": "configArgument",
+              "value": "https://open.bigmodel.cn/api/v1"
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "label": "国际站 · Z.ai",
+          "protocol": "openai-responses",
+          "documentation": "https://docs.z.ai/devpack/tool/codex",
+          "models": false,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://api.z.ai/api/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 1901,
+              "entry": "Zhipu GLM en",
+              "field": "configArgument",
+              "value": "https://api.z.ai/api/v1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "category": "语言模型",
+      "icon": "minimax.svg",
+      "endpoints": [
+        {
+          "id": "cn",
+          "label": "中国大陆",
+          "protocol": "openai-chat",
+          "documentation": "https://platform.minimax.cn/docs/api-reference/text-openai",
+          "models": false,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://api.minimax.cn/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 3129,
+              "entry": "MiniMax",
+              "field": "configArgument",
+              "value": "https://api.minimax.cn/v1"
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "label": "国际站",
+          "protocol": "openai-chat",
+          "documentation": "https://platform.minimax.io/docs/api-reference/text-openai",
+          "models": false,
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "baseURL": "https://api.minimax.io/v1",
+          "originKind": "cc-switch",
+          "provenance": [
+            {
+              "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+              "file": "src/config/codexProviderPresets.ts",
+              "line": 3158,
+              "entry": "MiniMax en",
+              "field": "configArgument",
+              "value": "https://api.minimax.io/v1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "quickchart",
+      "name": "QuickChart",
+      "category": "图像",
+      "icon": null,
+      "endpoints": [
+        {
+          "id": "default",
+          "label": "默认",
+          "protocol": "quickchart",
+          "baseURL": "https://quickchart.io",
+          "documentation": "https://quickchart.io/documentation/qr-codes/",
+          "auth": {
+            "kind": "none"
+          },
+          "originKind": "official-documentation",
+          "provenance": []
+        }
+      ]
+    },
+    {
+      "id": "vidu",
+      "name": "Vidu",
+      "category": "视频",
+      "icon": null,
+      "endpoints": [
+        {
+          "id": "global",
+          "label": "国际站",
+          "protocol": "vidu",
+          "baseURL": "https://api.vidu.com",
+          "documentation": "https://platform.vidu.com/docs/text-to-video",
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Token "
+          },
+          "originKind": "official-documentation",
+          "provenance": []
+        },
+        {
+          "id": "cn",
+          "label": "中国大陆",
+          "protocol": "vidu",
+          "baseURL": "https://api.vidu.cn",
+          "documentation": "https://platform.vidu.cn/docs/api-reference/video-models/vidu-q1/text-to-video",
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Token "
+          },
+          "originKind": "official-documentation",
+          "provenance": []
+        }
+      ]
+    },
+    {
+      "id": "nlr",
+      "name": "替代燃料站数据",
+      "category": "搜索与公开数据",
+      "icon": null,
+      "endpoints": [
+        {
+          "id": "default",
+          "label": "默认",
+          "protocol": "json-read",
+          "baseURL": "https://developer.nlr.gov",
+          "documentation": "https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/",
+          "auth": {
+            "kind": "header",
+            "name": "X-Api-Key",
+            "prefix": ""
+          },
+          "fixedPath": "/api/alt-fuel-stations/v1/17",
+          "originKind": "official-documentation",
+          "provenance": []
+        }
+      ]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "SaaS",
+      "icon": "github.svg",
+      "endpoints": [
+        {
+          "id": "default",
+          "label": "默认",
+          "protocol": "json-read",
+          "baseURL": "https://api.github.com",
+          "documentation": "https://docs.github.com/en/rest/users/users#get-the-authenticated-user",
+          "auth": {
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
+          },
+          "fixedPath": "/user",
+          "originKind": "official-documentation",
+          "provenance": []
+        }
+      ]
+    }
+  ]
+}

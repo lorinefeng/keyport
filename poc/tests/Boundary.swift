@@ -16,6 +16,10 @@ func denied(_ body: () throws -> Void) throws {
             try liveStation()
             return
         }
+        if args.dropFirst() == ["--catalog"] {
+            try catalogContract()
+            return
+        }
         if args.count == 3 && args[1] == "--private-api" {
             try privateAPI(args[2])
             return
@@ -227,10 +231,10 @@ func denied(_ body: () throws -> Void) throws {
         let endpoint = try CustomEndpoint("http://100.64.0.42:18080/v1")
         try require(endpoint.port == 18080 && endpoint.path == "/v1","私网端口或 URL 路径未保留")
         let publicEndpoint = try CustomEndpoint("https://example.com/info",pathSuffix:"/status")
-        try require(publicEndpoint.literalIPv4 == nil && publicEndpoint.port == 443 &&
+        try require(publicEndpoint.literalIP == nil && publicEndpoint.port == 443 &&
                     publicEndpoint.path == "/info/status","公网端点或附加路径错误")
         let publicHTTP = try CustomEndpoint("http://1.1.1.1:18081/v1")
-        try require(publicHTTP.literalIPv4 == "1.1.1.1" && publicHTTP.port == 18081 &&
+        try require(publicHTTP.literalIP == "1.1.1.1" && publicHTTP.port == 18081 &&
                     publicHTTP.path == "/v1","公网 HTTP 端口或 URL 路径未保留")
         try denied { _ = try request(url) }
         try denied { _ = try request(url + "/other",endpoint:CustomEndpoint(url)) }
@@ -259,8 +263,7 @@ func denied(_ body: () throws -> Void) throws {
                 throw Failure("上游接受了缺失或无效的凭证")
             } catch let error as Failure where error.message == "上游 HTTP 403" { }
         }
-        _ = try e.handle(["action":"add","provider":"custom","slug":"fuel-station","origin":origin,
-                          "path":path,"header":"X-Api-Key","docs":"https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/",
+        _ = try e.handle(["action":"add","provider":"nlr","slug":"fuel-station",
                           "secret":"DEMO_KEY","localAccess":true],admin:true)
         let query: Object = ["action":"invoke","uri":uri,"operation":"read","input":Object()]
         let caller = try Engine(root:root,service:service)
@@ -276,6 +279,57 @@ func denied(_ body: () throws -> Void) throws {
                               "mode":"独立目录中运行原生 Gateway，真实 HTTPS 上游","pendingAfterInvoke":0,
                               "station":station.filter { safeFields.contains($0.key) }]
         print(String(decoding:try bytes(report),as:UTF8.self))
+    }
+
+    static func catalogContract() throws {
+        guard let providers = ProviderCatalog.bundled?.providers else { throw Failure("应用未打包生成的 Provider Registry") }
+        try require(providers.count >= 12 && providers.flatMap(\.endpoints).count >= 17,"应用目录未覆盖已核准的选项")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.catalog." + UUID().uuidString
+        let secret = UUID().uuidString + UUID().uuidString
+        var paths: [String] = []
+        let e = try Engine(root:root,service:service) { url,header,body,_,_,_ in
+            paths.append(url)
+            switch url {
+            case "https://api.openai.com/v1/chat/completions":
+                try require(header == "Authorization: Bearer " + secret && body?["max_completion_tokens"] as? Int == 512,"OpenAI 原生聊天请求不正确")
+                return try bytes(["choices":[["message":["content":"openai-ok"]]]])
+            case "https://api.anthropic.com/v1/messages":
+                try require(header?.contains("x-api-key: " + secret) == true && header?.contains("anthropic-version:") == true &&
+                            body?["max_tokens"] as? Int == 512,"Anthropic 请求未保留原生鉴权和字段")
+                return try bytes(["content":[["type":"text","text":"anthropic-ok"]]])
+            case "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent":
+                try require(header == "x-goog-api-key: " + secret && body?["contents"] != nil,"Gemini 请求未适配")
+                return try bytes(["candidates":[["content":["parts":[["text":"gemini-ok"]]]]]])
+            case "https://api.z.ai/api/v1/responses":
+                try require(header == "Authorization: Bearer " + secret && body?["max_output_tokens"] as? Int == 512,"Responses 请求未适配")
+                return try bytes(["output":[["type":"message","content":[["type":"output_text","text":"zhipu-ok"]]]]])
+            case "https://example.com/records?access_key=" + secret:
+                try require(header == nil && body == nil,"查询参数鉴权错误地附加了其他凭证")
+                return try bytes(["count":1,"refresh_token":"other-token"])
+            default: throw Failure("目录请求未绑定预期端点")
+            }
+        }
+        var uris: [String] = []
+        defer {
+            for uri in uris { _ = try? e.handle(["action":"retire","uri":uri],admin:true) }
+            try? FileManager.default.removeItem(at:root)
+        }
+        for (provider,endpoint) in [("openai","global"),("anthropic","global"),("gemini","global"),("zhipu","global")] {
+            let created = try e.handle(["action":"add","provider":provider,"endpoint":endpoint,"secret":secret,"localAccess":true],admin:true)
+            let uri = try field(created,"uri")
+            uris.append(uri)
+            let result = try e.handle(["action":"invoke","uri":uri,"operation":"chat",
+                                       "input":["model":"gemini-test","prompt":"目录契约测试"]],admin:false)
+            try require(result["text"] as? String == provider + "-ok","操作响应未按协议提取")
+        }
+        let created = try e.handle(["action":"add","provider":"custom","slug":"query-test","authLocation":"query",
+                                    "origin":"https://example.com/records","header":"access_key","secret":secret,"localAccess":true],admin:true)
+        let uri = try field(created,"uri")
+        uris.append(uri)
+        let result = try e.handle(["action":"invoke","uri":uri,"operation":"read"],admin:false)
+        try require(result["count"] as? Int == 1 && result["refresh_token"] == nil && paths.count == 5,"查询注入或脱敏实际链路未通过")
+        print("PASS 生成目录与四种模型协议真实网关入口，合成凭证按请求注入与响应脱敏")
     }
 
     static func acceptedVideo(in root: URL, media: Data) throws {

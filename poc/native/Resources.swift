@@ -10,7 +10,8 @@ func field(_ o: Object, _ key: String) throws -> String {
     guard let s = o[key] as? String, !s.isEmpty else { throw Failure("缺少字段 " + key) }
     return s
 }
-func loadTemplate(_ provider: String) throws -> Object {
+func loadTemplate(_ provider: String, endpoint: String? = nil) throws -> Object {
+    if let preset = ProviderCatalog.provider(provider) { return try preset.resource(endpoint) }
     try require(["vidu","deepseek","quickchart"].contains(provider), "预设不存在")
     return try decode(Data(contentsOf: assets.appendingPathComponent(provider + ".json")))
 }
@@ -25,16 +26,20 @@ func descriptor(_ resource: Object) -> Object {
         op("getVideo","GET","/ent/v2/tasks/{id}/creations",[:],"查询本资源最近一次提交，完成后返回本机产物")
     } else if provider == "quickchart" {
         op("renderQR","GET","/qr",["text":"公开文本，最长 256 字节"],"公共免费接口；返回本机 PNG")
-    } else if provider == modelProvider {
-        op("models","GET",modelPath(resource,"models"),[:],"读取模型列表")
-        op("chat","POST",modelPath(resource,"chat/completions"),["model":"模型列表中的 ID","prompt":"用户消息，最长 8000 字节"],
+    } else if let model = ModelWire.forResource(resource) {
+        let base = model.pathBase(resource)
+        if provider == modelProvider || resource["hasModels"] as? Bool == true {
+            op("models","GET",base + "/models",[:],"读取模型列表")
+        }
+        op("chat","POST",base + model.chatPath,["model":"模型 ID","prompt":"用户消息，最长 8000 字节"],
            "由已配置服务处理，输出上限 \(modelOutputLimit) Token")
     } else {
         op(resource["operation"] as? String ?? "read","GET",resource["path"] as? String ?? "/",[:],provider == "fixture" ? "合成测试，免费" : "上游计价，单次授权")
     }
     var description: Object = ["version":1,"uri":resource["uri"] ?? "", "provider":provider,
                                "origin":resource["origin"] ?? "", "docs":resource["docs"] ?? "", "operations":ops]
-    if usesCustomURL(provider) { description["basePath"] = resource["path"] }
+    if usesCustomURL(provider) || resource["version"] as? Int == 2 { description["basePath"] = resource["path"] }
+    for field in ["providerName","endpoint","icon","protocol"] { description[field] = resource[field] }
     return description
 }
 func trimmed(_ value: String) -> String { value.trimmingCharacters(in:.whitespacesAndNewlines) }
@@ -49,22 +54,35 @@ struct CustomEndpoint {
     let host: String
     let path: String
     let port: UInt16
-    let literalIPv4: String?
+    let literalIP: String?
 
     init(_ url: String, pathSuffix: String = "") throws {
         guard let u = URLComponents(string:trimmed(url)), let scheme = u.scheme?.lowercased(),
-              ["https","http"].contains(scheme), let host = u.host?.lowercased(),
-              matches(host,#"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?"#),
+              ["https","http"].contains(scheme), let hostname = u.host?.lowercased(),
               u.user == nil, u.password == nil, u.query == nil, u.fragment == nil else {
             throw Failure("请输入完整的 API URL。凭证请填在 Token 栏，URL 不支持查询参数或片段。")
         }
         let standardPort = scheme == "https" ? 443 : 80
         let port = u.port ?? standardPort
         try require((1...65535).contains(port),"API 端口须为 1 到 65535")
-        var address = in_addr()
-        let isIP = inet_pton(AF_INET,host,&address) == 1
-        let isPrivate = isIP && kp_private_ipv4(UInt32(bigEndian:address.s_addr)) == 1
-        try require(!isIP || isPrivate || kp_public_ipv4(UInt32(bigEndian:address.s_addr)) == 1,"此 IP 不属于可用的公网或私网地址")
+        let bracketed = hostname.hasPrefix("[") && hostname.hasSuffix("]")
+        let host = bracketed ? String(hostname.dropFirst().dropLast()) : hostname
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        let isIPv6 = bracketed && inet_pton(AF_INET6,host,&ipv6) == 1
+        let isIPv4 = !bracketed && inet_pton(AF_INET,host,&ipv4) == 1
+        if isIPv4 {
+            let address = UInt32(bigEndian:ipv4.s_addr)
+            try require(kp_private_ipv4(address) == 1 || kp_public_ipv4(address) == 1,"此 IPv4 地址不可用")
+        } else if isIPv6 {
+            let allowed = withUnsafeBytes(of:&ipv6) { raw -> Bool in
+                guard let bytes = raw.bindMemory(to:UInt8.self).baseAddress else { return false }
+                return kp_private_ipv6(bytes) == 1 || kp_public_ipv6(bytes) == 1
+            }
+            try require(allowed,"此 IPv6 地址不可用")
+        } else {
+            try require(matches(host,#"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?"#),"请输入有效的域名或 IP 地址")
+        }
         let base = u.percentEncodedPath
         let extra = trimmed(pathSuffix)
         if !extra.isEmpty { try Self.validatePath(extra) }
@@ -72,14 +90,15 @@ struct CustomEndpoint {
             (base.hasSuffix("/") ? String(base.dropLast()) : base) + extra
         try Self.validatePath(path)
         self.host = host
-        self.origin = scheme + "://" + host + (port == standardPort ? "" : ":" + String(port))
+        let authority = isIPv6 ? "[" + host + "]" : host
+        self.origin = scheme + "://" + authority + (port == standardPort ? "" : ":" + String(port))
         self.path = path
         self.port = UInt16(port)
-        self.literalIPv4 = isIP ? host : nil
+        self.literalIP = isIPv4 || isIPv6 ? host : nil
     }
 
     private static func validatePath(_ path: String) throws {
-        try require(matches(path,#"/[A-Za-z0-9._~/-]*"#) &&
+        try require(matches(path,#"/[A-Za-z0-9._~:/-]*"#) &&
                     !path.split(separator:"/").contains(where:{ $0 == "." || $0 == ".." }),"请输入有效的固定 GET 路径")
     }
 }
@@ -88,18 +107,27 @@ func validateCustom(_ m: Object) throws -> Object {
     let provider = try field(m,"provider")
     let suffix = provider == "custom" ? m["path"] as? String ?? "" : ""
     let endpoint = try CustomEndpoint(field(m,"origin"),pathSuffix:suffix)
+    let location = m["authLocation"] as? String ?? "header"
+    try require(["header","query"].contains(location),"未知鉴权位置")
     let specifiedHeader = trimmed(m["header"] as? String ?? "")
     let header = specifiedHeader.isEmpty ? "Authorization" : specifiedHeader
-    let bearer = m["bearer"] as? Bool ?? (header.lowercased() == "authorization")
-    try require(header.lowercased() == "authorization" || matches(header.lowercased(), #"x-[a-z0-9-]*(?:key|token)"#), "请使用 Authorization 或 X-…Key/Token")
+    let bearer = location == "header" && (m["bearer"] as? Bool ?? (header.lowercased() == "authorization"))
+    if location == "query" {
+        try require(!specifiedHeader.isEmpty && matches(header,#"[A-Za-z][A-Za-z0-9_-]{0,63}"#),"请输入鉴权查询参数名称")
+        _ = try authURL(endpoint.origin + endpoint.path,header,"validation")
+    } else {
+        try require(header.lowercased() == "authorization" || matches(header.lowercased(), #"x-[a-z0-9-]*(?:key|token)"#), "请使用 Authorization 或 X-…Key/Token")
+    }
     let docs = trimmed(m["docs"] as? String ?? "")
     if !docs.isEmpty {
         let parts = URLComponents(string:docs)
         try require(parts?.scheme?.lowercased() == "https" && parts?.host?.isEmpty == false &&
                     parts?.user == nil && parts?.password == nil && parts?.query == nil && parts?.fragment == nil, "文档链接请填写不含登录信息和参数的 HTTPS 网址")
     }
-    return ["version":1,"provider":provider,"origin":endpoint.origin,"path":endpoint.path,"operation":"read",
-            "header":header,"prefix":bearer ? "Bearer " : "","docs":docs]
+    var result: Object = ["version":1,"provider":provider,"origin":endpoint.origin,"path":endpoint.path,"operation":"read",
+                          "header":header,"prefix":bearer ? "Bearer " : "","docs":docs]
+    if location == "query" { result["authKind"] = location }
+    return result
 }
 func request(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
              limit: Int = 1_048_576, endpoint: CustomEndpoint? = nil) throws -> Data {
@@ -107,14 +135,31 @@ func request(_ url: String, header: String? = nil, body: Object? = nil, socket: 
     var length = 0, status = 0
     let payload = try body.map { String(decoding:try bytes($0), as:UTF8.self) }
     if let endpoint {
-        try require(url == endpoint.origin + endpoint.path && socket == nil,"请求与登记的端点不匹配")
+        try require(String(url.split(separator:"?",maxSplits:1).first ?? "") == endpoint.origin + endpoint.path &&
+                    socket == nil,"请求与登记的端点不匹配")
     }
-    let rc = kp_request(url, header, payload, socket, limit, endpoint?.literalIPv4,
+    let rc = kp_request(url, header, payload, socket, limit, endpoint?.literalIP,
                         endpoint?.port ?? 0, &ptr, &length, &status)
     defer { free(ptr) }
     try require(rc == 0, "上游传输失败；请检查网络、地址策略和响应体积")
     try require((200..<300).contains(status), "上游 HTTP " + String(status))
     return ptr.map { Data(bytes:$0,count:length) } ?? Data()
+}
+func checkedHeader(_ name: String,_ value: String) throws -> String {
+    guard !name.utf8.contains(0), !value.utf8.contains(0), let result = kp_format_header(name,value) else {
+        throw Failure("请求头不符合端点鉴权规则")
+    }
+    defer { kp_drop_string(result) }
+    return String(cString:result)
+}
+func authHeader(_ resource: Object,_ secret: String) throws -> String {
+    try checkedHeader(field(resource,"header"),(resource["prefix"] as? String ?? "") + secret)
+}
+func authURL(_ url: String,_ name: String,_ secret: String) throws -> String {
+    guard !url.utf8.contains(0), !name.utf8.contains(0), !secret.utf8.contains(0),
+          let result = kp_append_auth_query(url,name,secret) else { throw Failure("鉴权查询参数与端点不匹配") }
+    defer { kp_drop_string(result) }
+    return String(cString:result)
 }
 func verifiedJSON(_ data: Data, secret: String) throws -> Object {
     let value = try decode(data)
@@ -133,8 +178,7 @@ func projectResponse(_ value: Any) -> Any {
     if let dictionary = value as? Object {
         var clean: Object = [:]
         for (name, item) in dictionary {
-            let normalized = name.lowercased().filter { $0.isLetter || $0.isNumber }
-            if ["authorization","cookie","setcookie","apikey","password","secret","token","accesstoken","refreshtoken","credential","signature","signedurl"].contains(normalized) { continue }
+            if name.utf8.contains(0) || kp_sensitive_name(name,0) == 1 { continue }
             clean[name] = projectResponse(item)
         }
         return clean

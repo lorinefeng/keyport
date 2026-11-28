@@ -4,7 +4,8 @@ base=pathlib.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix="kp-redirect-") as tmp:
     root=pathlib.Path(tmp)
     lib=root/"net.dylib"
-    subprocess.run(["clang","-dynamiclib",str(base/"poc/native/Network.c"),"-lcurl","-o",str(lib)],check=True)
+    core=base/".build/onecli-core/release/libkeyport_onecli.a"
+    subprocess.run(["clang","-dynamiclib",str(base/"poc/native/Network.c"),str(core),"-lcurl","-o",str(lib)],check=True)
     seen=[]
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

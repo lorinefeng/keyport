@@ -1,0 +1,1 @@
+{"credentialType":"服务商公开演示密钥","incorrectKeyHTTP":403,"missingKeyHTTP":403,"mode":"独立目录中运行原生 Gateway，真实 HTTPS 上游","origin":"https://developer.nlr.gov","pendingAfterInvoke":0,"publicInvokeSucceeded":true,"resource":"keyport://api/fuel-station","station":{"city":"Montgomery","fuel_type_code":"CNG","id":17,"state":"AL","station_name":"Spire - Montgomery Operations Center"}}

@@ -4,6 +4,21 @@ import ServiceManagement
 
 private let brandMark = NSImage(contentsOf:assets.appendingPathComponent("Logo.png"))
 
+private struct ActionIcon: View {
+    let name: String
+    let fallback: String
+    init(_ name: String,fallback: String) { self.name = name; self.fallback = fallback }
+    var body: some View {
+        Group {
+            if let icon = NSImage(contentsOf:assets.appendingPathComponent("Actions/" + name + ".svg")) {
+                Image(nsImage:icon).renderingMode(.template).resizable().scaledToFit()
+            } else {
+                Image(systemName:fallback)
+            }
+        }.frame(width:14,height:14).accessibilityHidden(true)
+    }
+}
+
 final class Model: ObservableObject {
     @Published var catalog = [Object]()
     @Published var pending = [Object]()
@@ -86,24 +101,26 @@ struct Content: View {
     @State var path = ""
     @State var docs = ""
     @State var header = "Authorization"
-    @State var bearer = true
+    @State var authMode = "bearer"
     @State var advanced = false
     @State var saving = false
     @State var testing = false
     @State var editing = false
     @State var localAccess = false
     @State var region = "global"
+    @State var endpointID = ""
     @State var quote = false
     @State var includeMCP = false
     let timer = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
+    @State private var catalogQuery = ""
+    @State private var catalogCategory = "全部"
+    @State private var resourceAccess = "全部"
     @State private var copiedURI = ""
     @State private var testFeedback: (text: String, success: Bool)?
-    private let pages = [
-        ("资源","square.stack"), ("添加资源","plus.square"), ("授权","lock.shield"),
-        ("调用记录","list.bullet.rectangle"), ("Agent 接入","terminal")
-    ]
+    private let libraryPages = [("资源","square.stack"), ("服务目录","square.grid.2x2")]
+    private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle")]
     var accent: Color { appearance == .dark ? Color(red:0.35,green:0.75,blue:0.65) : Color(red:0.06,green:0.38,blue:0.31) }
     var lineColor: Color { .primary.opacity(appearance == .dark ? 0.12 : 0.09) }
     var panelColor: Color { Color(nsColor:.controlBackgroundColor) }
@@ -120,6 +137,7 @@ struct Content: View {
                         if !model.note.isEmpty { feedback(model.note,success:nil) }
                         switch tab {
                         case "资源": resources
+                        case "服务目录": providerLibrary
                         case "添加资源": form
                         case "授权": approvals
                         case "调用记录": history
@@ -132,7 +150,7 @@ struct Content: View {
             }
             .background(Color(nsColor:.windowBackgroundColor))
         }
-        .frame(minWidth:760,minHeight:530)
+        .frame(minWidth:800,minHeight:530)
         .onReceive(timer) { _ in model.refresh() }
         .onAppear {
             model.refresh()
@@ -152,20 +170,10 @@ struct Content: View {
                 }
                 Text("KeyPort").font(.system(size:18,weight:.semibold))
             }.padding(.leading,6).padding(.bottom,5)
-            VStack(alignment:.leading,spacing:3) {
-                ForEach(pages,id:\.0) { name, symbol in
-                    Button { navigate(name) } label: {
-                        Label(name,systemImage:symbol)
-                            .font(.system(size:13,weight:tab == name ? .semibold : .regular))
-                            .foregroundStyle(tab == name ? accent : Color.primary)
-                            .frame(maxWidth:.infinity,alignment:.leading)
-                            .padding(.horizontal,10).padding(.vertical,9)
-                            .background(tab == name ? accent.opacity(0.11) : .clear,in:RoundedRectangle(cornerRadius:7))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }
-            }
+            navigation(libraryPages)
             Spacer()
+            Rectangle().fill(lineColor).frame(height:1)
+            navigation(managementPages)
             VStack(alignment:.leading,spacing:8) {
                 Rectangle().fill(lineColor).frame(height:1)
                 HStack(spacing:7) {
@@ -174,7 +182,23 @@ struct Content: View {
                 }
                 if !model.online { Button("启用后台服务") { model.register() }.controlSize(.small) }
             }.padding(.horizontal,6)
-        }.padding(14).frame(width:176).background(panelColor)
+        }.padding(15).frame(width:192).background(panelColor)
+    }
+
+    func navigation(_ items: [(String,String)]) -> some View {
+        VStack(alignment:.leading,spacing:3) {
+            ForEach(items,id:\.0) { name, symbol in
+                Button { navigate(name) } label: {
+                    Label(name,systemImage:symbol)
+                        .font(.system(size:13,weight:tab == name ? .semibold : .regular))
+                        .foregroundStyle(tab == name ? accent : Color.primary)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(.horizontal,10).padding(.vertical,9)
+                        .background(tab == name ? accent.opacity(0.11) : .clear,in:RoundedRectangle(cornerRadius:7))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
     }
 
     var pageHeader: some View {
@@ -183,9 +207,10 @@ struct Content: View {
                 .font(.system(size:25,weight:.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if tab == "资源" {
-                Button { navigate("添加资源") } label: { Label("新建 API 资源",systemImage:"plus") }
-                    .buttonStyle(.borderedProminent).tint(accent)
+            if tab == "资源" || tab == "服务目录" {
+                Button { navigate("添加资源") } label: {
+                    HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text("新建资源") }
+                }.buttonStyle(.borderedProminent).tint(accent).accessibilityLabel("新建 API 资源")
             }
         }.padding(.horizontal,28).padding(.vertical,18)
     }
@@ -193,18 +218,20 @@ struct Content: View {
     var resources: some View {
         let filter = trimmed(query)
         let visible = model.catalog.filter { item in
-            filter.isEmpty || ["uri","origin","provider"].contains { (item[$0] as? String ?? "").localizedCaseInsensitiveContains(filter) }
+            let access = item["access"] as? String == "localAgents"
+            let matchesAccess = resourceAccess == "全部" || (resourceAccess == "已授权" ? access : !access)
+            return matchesAccess && (filter.isEmpty || ["uri","origin","provider","providerName"].contains {
+                (item[$0] as? String ?? "").localizedCaseInsensitiveContains(filter)
+            })
         }
         return VStack(alignment:.leading,spacing:12) {
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("搜索资源或地址",text:$query).textFieldStyle(.plain)
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清空搜索")
-                }
-            }.padding(10).background(panelColor,in:RoundedRectangle(cornerRadius:8))
-             .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(lineColor))
+                Picker("授权筛选",selection:$resourceAccess) {
+                    ForEach(["全部","已授权","待批准"],id:\.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer()
+                searchField("搜索资源或地址",text:$query).frame(maxWidth:235)
+            }
             if visible.isEmpty {
                 emptyState(filter.isEmpty ? "暂无资源" : "没有匹配的资源",
                            filter.isEmpty ? "添加一个服务后，即可复制它的资源链接。" : "试试资源标识或服务域名。")
@@ -220,6 +247,72 @@ struct Content: View {
         }
     }
 
+    func searchField(_ title: String,text: Binding<String>) -> some View {
+        HStack(spacing:8) {
+            ActionIcon("search",fallback:"magnifyingglass").foregroundStyle(.secondary)
+            TextField(title,text:text).textFieldStyle(.plain)
+            if !text.wrappedValue.isEmpty {
+                Button { text.wrappedValue = "" } label: { ActionIcon("x",fallback:"xmark") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清空搜索")
+            }
+        }.padding(.horizontal,10).padding(.vertical,8)
+         .background(panelColor,in:RoundedRectangle(cornerRadius:7))
+         .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(lineColor))
+    }
+
+    var providerLibrary: some View {
+        let entries = ProviderCatalog.bundled?.providers ?? []
+        let categories = ["全部"] + Array(Set(entries.map(\.category))).sorted()
+        let filter = trimmed(catalogQuery)
+        let visible = entries.filter { preset in
+            (catalogCategory == "全部" || preset.category == catalogCategory) &&
+            (filter.isEmpty || [preset.name,preset.id].contains(where:{ $0.localizedCaseInsensitiveContains(filter) }))
+        }
+        return VStack(alignment:.leading,spacing:13) {
+            HStack {
+                Picker("服务类别",selection:$catalogCategory) {
+                    ForEach(categories,id:\.self) { Text($0).tag($0) }
+                }.labelsHidden().fixedSize()
+                Spacer()
+                searchField("搜索服务商",text:$catalogQuery).frame(maxWidth:235)
+            }
+            if visible.isEmpty { emptyState("暂无匹配服务","可以清空筛选或新建自定义资源。") }
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:222),spacing:10)],spacing:10) {
+                ForEach(visible) { preset in
+                    panel {
+                        HStack(spacing:10) {
+                            providerIcon(preset.icon,fallback:"link")
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(preset.name).font(.headline).lineLimit(1).minimumScaleFactor(0.82)
+                                Text(preset.category).font(.caption).foregroundStyle(.secondary)
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                            Button {
+                                navigate("添加资源")
+                                selectProvider(preset.id)
+                            } label: {
+                                ActionIcon("plus",fallback:"plus").frame(width:26,height:26)
+                            }
+                            .buttonStyle(.borderless).foregroundStyle(accent)
+                            .help("使用 " + preset.name).accessibilityLabel("使用 " + preset.name)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func providerIcon(_ icon: String?,fallback: String) -> some View {
+        Group {
+            if let icon, matches(icon,#"[a-z][a-z0-9-]*\.svg"#),
+               let image = NSImage(contentsOf:assets.appendingPathComponent("ProviderIcons").appendingPathComponent(icon)) {
+                Image(nsImage:image).resizable().scaledToFit().frame(width:22,height:22)
+            } else {
+                Image(systemName:fallback).font(.system(size:15,weight:.medium)).foregroundStyle(accent)
+            }
+        }.frame(width:34,height:34).background(.white,in:RoundedRectangle(cornerRadius:8))
+         .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(lineColor)).accessibilityHidden(true)
+    }
+
     struct CatalogEntry: Identifiable {
         let uri: String
         let value: Object
@@ -232,9 +325,8 @@ struct Content: View {
         let address = (resource["origin"] as? String ?? "") + (resource["basePath"] as? String ?? "")
         let name = String(uri.dropFirst("keyport://api/".count))
         return HStack(alignment:.center,spacing:12) {
-            Image(systemName:provider == modelProvider ? "bubble.left" : (provider == "vidu" ? "video" : "link"))
-                .font(.system(size:15,weight:.medium)).foregroundStyle(accent)
-                .frame(width:34,height:34).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
+            providerIcon((resource["icon"] as? String) ?? ProviderCatalog.provider(provider)?.icon,
+                         fallback:provider == modelProvider ? "bubble.left" : (provider == "vidu" ? "video" : "link"))
             VStack(alignment:.leading,spacing:4) {
                 Text(name).font(.headline).lineLimit(1)
                 Text(uri).font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
@@ -249,8 +341,8 @@ struct Content: View {
                 NSPasteboard.general.setString(uri,forType:.string)
                 copiedURI = uri
             } label: {
-                Label(copiedURI == uri ? "已复制" : "复制链接",systemImage:copiedURI == uri ? "checkmark" : "doc.on.doc")
-            }.controlSize(.small).accessibilityLabel("复制资源引用")
+                ActionIcon(copiedURI == uri ? "check" : "copy",fallback:copiedURI == uri ? "checkmark" : "doc.on.doc")
+            }.controlSize(.small).help(copiedURI == uri ? "已复制" : "复制资源引用").accessibilityLabel("复制资源引用")
             if uri != demoURI {
                 Menu {
                     Button(access ? "撤销本机 Agent 授权" : "授权本机 Agent") {
@@ -260,7 +352,7 @@ struct Content: View {
                     if let source = resource["docs"] as? String, let url = URL(string:source), url.scheme == "https" {
                         Link("打开接口文档",destination:url)
                     }
-                } label: { Image(systemName:"ellipsis.circle") }
+                } label: { ActionIcon("ellipsis",fallback:"ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("资源选项")
             }
@@ -272,6 +364,7 @@ struct Content: View {
         secret = ""
         slug = String(uri.dropFirst("keyport://api/".count))
         provider = resource["provider"] as? String ?? ""
+        endpointID = resource["endpoint"] as? String ?? ""
         localAccess = resource["access"] as? String == "localAgents"
         region = resource["origin"] as? String == "https://api.vidu.cn" ? "cn" : "global"
         testFeedback = nil
@@ -288,18 +381,36 @@ struct Content: View {
                             Text("自部署模型（OpenAI 兼容）").tag(modelProvider)
                             Text("自定义 API").tag("custom")
                             Divider()
-                            Text("DeepSeek").tag("deepseek")
-                            Text("Vidu").tag("vidu")
-                            Text("QuickChart 二维码").tag("quickchart")
+                            ForEach(ProviderCatalog.bundled?.providers ?? []) { item in
+                                Text(item.name).tag(item.id)
+                            }
                         }.labelsHidden().disabled(editing || saving || testing)
                     }
                     if usesCustomURL(provider) && !editing {
                         customFields.disabled(saving || testing)
                     } else {
-                        if provider == "vidu" {
-                            Picker("签发平台",selection:$region) { Text("国际站").tag("global"); Text("中国站").tag("cn") }.disabled(editing)
+                        if let preset = ProviderCatalog.provider(provider), !editing {
+                            if preset.endpoints.count > 1 {
+                                formField("服务区域") {
+                                    Picker("服务区域",selection:$endpointID) {
+                                        ForEach(preset.endpoints) { target in Text(target.label).tag(target.id) }
+                                    }.labelsHidden().disabled(saving || testing)
+                                }
+                            }
+                            if let endpoint = selectedEndpoint {
+                                HStack(spacing:9) {
+                                    providerIcon(preset.icon,fallback:"link")
+                                    Text(endpoint.baseURL).font(.system(size:12,design:.monospaced))
+                                        .foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1)
+                                    Spacer(minLength:0)
+                                    if let url = URL(string:endpoint.documentation) {
+                                        Link(destination:url) { ActionIcon("book-open",fallback:"book") }
+                                            .help("打开 API 文档").accessibilityLabel("打开 API 文档")
+                                    }
+                                }
+                            }
                         }
-                        if provider != "quickchart" {
+                        if selectedEndpoint?.auth.kind != "none" && provider != "quickchart" {
                             formField("API Token") { SecureField("粘贴 Token",text:$secret).textFieldStyle(.roundedBorder) }
                         }
                         if editing || provider != "quickchart" {
@@ -321,7 +432,7 @@ struct Content: View {
                 Button(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源")) {
                     saveResource()
                 }.buttonStyle(.borderedProminent).tint(accent).disabled(!canSave)
-                if usesCustomURL(provider) && !editing {
+                if offersTest && !editing {
                     Button(testing ? "测试中…" : "测试连接") {
                         testResource()
                     }.disabled(!canSave)
@@ -332,6 +443,7 @@ struct Content: View {
         }.frame(maxWidth:540,alignment:.leading)
         .onChange(of:origin) { _ in testFeedback = nil }
         .onChange(of:secret) { _ in testFeedback = nil }
+        .onChange(of:endpointID) { _ in testFeedback = nil }
     }
 
     func saveResource() {
@@ -477,18 +589,25 @@ struct Content: View {
         guard selection != provider else { return }
         if !usesCustomURL(provider) || !usesCustomURL(selection) { secret = "" }
         provider = selection
-        slug = usesCustomURL(selection) ? "" : selection
+        slug = ""
+        endpointID = ProviderCatalog.provider(selection)?.endpoints.first?.id ?? ""
         testFeedback = nil
         model.note = ""
+    }
+    var selectedEndpoint: PresetEndpoint? { ProviderCatalog.provider(provider)?.endpoint(endpointID) }
+    var offersTest: Bool {
+        usesCustomURL(provider) || selectedEndpoint?.models == true || selectedEndpoint?.wireProtocol == "json-read"
     }
     var canSave: Bool {
         guard model.online && !saving && !testing else { return false }
         if usesCustomURL(provider) && !editing { return !trimmed(origin).isEmpty && !trimmed(secret).isEmpty }
-        return !trimmed(slug).isEmpty && (provider == "quickchart" || !trimmed(secret).isEmpty)
+        if editing && trimmed(slug).isEmpty { return false }
+        return provider == "quickchart" || selectedEndpoint?.auth.kind == "none" || !trimmed(secret).isEmpty
     }
     func formMessage(_ action: String) -> Object {
-        ["action":action,"localAccess":localAccess,"region":region,"provider":provider,"slug":slug,
-         "secret":secret,"origin":origin,"path":path,"header":bearer ? "Authorization" : header,"docs":docs,"bearer":bearer]
+        ["action":action,"localAccess":localAccess,"region":region,"endpoint":endpointID,"provider":provider,"slug":slug,
+         "secret":secret,"origin":origin,"path":path,"header":authMode == "bearer" ? "Authorization" : header,
+         "docs":docs,"bearer":authMode == "bearer","authLocation":authMode == "query" ? "query" : "header"]
     }
     var customFields: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -504,13 +623,14 @@ struct Content: View {
                     TextField("资源标识（留空自动生成）",text:$slug)
                     if provider == "custom" { TextField("附加 GET 路径（可选）",text:$path) }
                     TextField("API 文档链接（可选）",text:$docs)
-                    Picker("鉴权方式",selection:$bearer) {
-                        Text("Bearer Token").tag(true)
-                        Text("自定义请求头").tag(false)
+                    Picker("鉴权方式",selection:$authMode) {
+                        Text("Bearer Token").tag("bearer")
+                        Text("自定义请求头").tag("header")
+                        Text("查询参数").tag("query")
                     }
-                    if !bearer {
-                        TextField("请求头名称",text:$header,prompt:Text("X-Api-Key"))
-                        Text("将密钥原样放进指定的请求头。").font(.caption).foregroundStyle(.secondary)
+                    if authMode != "bearer" {
+                        TextField(authMode == "query" ? "参数名称" : "请求头名称",text:$header,
+                                  prompt:Text(authMode == "query" ? "api_key" : "X-Api-Key"))
                     }
                 }.padding(.top,8)
             }.font(.subheadline)
@@ -526,7 +646,7 @@ struct Content: View {
             editing = false
             secret = ""
             localAccess = false
-            slug = usesCustomURL(provider) ? "" : provider
+            slug = ""
             advanced = false
         }
         tab = page
