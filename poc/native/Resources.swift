@@ -48,7 +48,8 @@ struct CustomEndpoint {
     let origin: String
     let host: String
     let path: String
-    let privatePort: UInt16?
+    let port: UInt16
+    let literalIPv4: String?
 
     init(_ url: String, pathSuffix: String = "") throws {
         guard let u = URLComponents(string:trimmed(url)), let scheme = u.scheme?.lowercased(),
@@ -64,8 +65,6 @@ struct CustomEndpoint {
         let isIP = inet_pton(AF_INET,host,&address) == 1
         let isPrivate = isIP && kp_private_ipv4(UInt32(bigEndian:address.s_addr)) == 1
         try require(!isIP || isPrivate || kp_public_ipv4(UInt32(bigEndian:address.s_addr)) == 1,"此 IP 不属于可用的公网或私网地址")
-        try require(isPrivate || scheme == "https","HTTP 需要填写受信任的本机或私网 IPv4 地址")
-        try require(isPrivate || port == 443,"公网 HTTPS 请使用 443 端口")
         let base = u.percentEncodedPath
         let extra = trimmed(pathSuffix)
         if !extra.isEmpty { try Self.validatePath(extra) }
@@ -75,7 +74,8 @@ struct CustomEndpoint {
         self.host = host
         self.origin = scheme + "://" + host + (port == standardPort ? "" : ":" + String(port))
         self.path = path
-        self.privatePort = isPrivate ? UInt16(port) : nil
+        self.port = UInt16(port)
+        self.literalIPv4 = isIP ? host : nil
     }
 
     private static func validatePath(_ path: String) throws {
@@ -102,16 +102,15 @@ func validateCustom(_ m: Object) throws -> Object {
             "header":header,"prefix":bearer ? "Bearer " : "","docs":docs]
 }
 func request(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
-             limit: Int = 1_048_576, privateEndpoint: CustomEndpoint? = nil) throws -> Data {
+             limit: Int = 1_048_576, endpoint: CustomEndpoint? = nil) throws -> Data {
     var ptr: UnsafeMutablePointer<UInt8>?
     var length = 0, status = 0
     let payload = try body.map { String(decoding:try bytes($0), as:UTF8.self) }
-    let privatePort = privateEndpoint?.privatePort
-    if let endpoint = privateEndpoint, privatePort != nil {
-        try require(url == endpoint.origin + endpoint.path && socket == nil,"请求与登记的私网端点不匹配")
+    if let endpoint {
+        try require(url == endpoint.origin + endpoint.path && socket == nil,"请求与登记的端点不匹配")
     }
-    let rc = kp_request(url, header, payload, socket, limit, privatePort == nil ? nil : privateEndpoint?.host,
-                        privatePort ?? 0, &ptr, &length, &status)
+    let rc = kp_request(url, header, payload, socket, limit, endpoint?.literalIPv4,
+                        endpoint?.port ?? 0, &ptr, &length, &status)
     defer { free(ptr) }
     try require(rc == 0, "上游传输失败；请检查网络、地址策略和响应体积")
     try require((200..<300).contains(status), "上游 HTTP " + String(status))

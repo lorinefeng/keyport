@@ -23,8 +23,8 @@ final class Engine {
         fixtureSocket = root.appendingPathComponent("fixture.sock").path
     }
     func fetch(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
-               limit: Int = 1_048_576, privateEndpoint: CustomEndpoint? = nil) throws -> Data {
-        try transport(url,header,body,socket,limit,privateEndpoint)
+               limit: Int = 1_048_576, endpoint: CustomEndpoint? = nil) throws -> Data {
+        try transport(url,header,body,socket,limit,endpoint)
     }
     func startFixture() throws {
         if fixture?.isRunning == true { return }
@@ -152,7 +152,7 @@ final class Engine {
         let url = try field(resource,"origin") + path
         let header = try field(resource,"header") + ": " + (resource["prefix"] as? String ?? "") + secret
         let endpoint = try usesCustomURL(field(resource,"provider")) ? CustomEndpoint(url) : nil
-        return try verifiedJSON(fetch(url,header:header,body:body,privateEndpoint:endpoint),secret:secret)
+        return try verifiedJSON(fetch(url,header:header,body:body,endpoint:endpoint),secret:secret)
     }
     func modelIDs(_ response: Object) throws -> [String] {
         guard let rows = response["data"] as? [Object] else { throw Failure("上游未返回 OpenAI 兼容的模型列表") }

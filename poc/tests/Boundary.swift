@@ -221,16 +221,20 @@ func denied(_ body: () throws -> Void) throws {
                                            "input":["model":"local-test","prompt":"你好","url":"http://example.com"]],admin:false) }
         let redirect = try CustomEndpoint(url + "/redirect")
         do {
-            _ = try request(redirect.origin + redirect.path,privateEndpoint:redirect)
+            _ = try request(redirect.origin + redirect.path,endpoint:redirect)
             throw Failure("私网重定向未拒绝")
         } catch let error as Failure where error.message == "上游 HTTP 302" { }
-        let endpoint = try CustomEndpoint("http://100.102.212.1:18080/v1")
-        try require(endpoint.privatePort == 18080 && endpoint.path == "/v1","私网端口或 URL 路径未保留")
+        let endpoint = try CustomEndpoint("http://100.64.0.42:18080/v1")
+        try require(endpoint.port == 18080 && endpoint.path == "/v1","私网端口或 URL 路径未保留")
         let publicEndpoint = try CustomEndpoint("https://example.com/info",pathSuffix:"/status")
-        try require(publicEndpoint.privatePort == nil && publicEndpoint.path == "/info/status","公网端点或附加路径错误")
+        try require(publicEndpoint.literalIPv4 == nil && publicEndpoint.port == 443 &&
+                    publicEndpoint.path == "/info/status","公网端点或附加路径错误")
+        let publicHTTP = try CustomEndpoint("http://1.1.1.1:18081/v1")
+        try require(publicHTTP.literalIPv4 == "1.1.1.1" && publicHTTP.port == 18081 &&
+                    publicHTTP.path == "/v1","公网 HTTP 端口或 URL 路径未保留")
         try denied { _ = try request(url) }
-        try denied { _ = try request(url + "/other",privateEndpoint:CustomEndpoint(url)) }
-        for address in ["http://example.com/v1","http://169.254.169.254/","http://100.100.100.100/",
+        try denied { _ = try request(url + "/other",endpoint:CustomEndpoint(url)) }
+        for address in ["http://169.254.169.254/","http://100.100.100.100/",
                         "http://127.0.0.1:99999/","http://127.0.0.1/v1?token=abc","http://127.0.0.1/a/../b"] {
             try denied { _ = try CustomEndpoint(address) }
         }
