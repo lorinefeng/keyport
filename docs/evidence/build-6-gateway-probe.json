@@ -6,13 +6,14 @@
   "revoked": true,
   "probe": {
     "describes": 30,
-    "describeP95Millis": 10.68,
-    "idleGatewayMiB": 11.64,
-    "gatewayRestartMillis": 9055.47,
+    "describeP95Millis": 11.77,
+    "idleGatewayMiB": 11.69,
+    "gatewayRestartMillis": 9055.39,
     "gatewayRestartObserved": true,
     "cliStreamEvents": 2,
-    "mcpStreamEvents": 2
+    "mcpStreamEvents": 2,
+    "exampleProgramProducedReceipt": true
   },
   "reports": [],
-  "businessCalls": 0
+  "businessCalls": 1
 }

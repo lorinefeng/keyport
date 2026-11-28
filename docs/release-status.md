@@ -10,7 +10,7 @@
 | 后台与资源协议 | 隔离 XPC 环境下，重启后同一 URI 可用，撤销阻止后续直接调用。CLI 和 MCP 都收到 SSE 文本分块，受控测试覆盖跨事件凭证回显、同端点凭证共享、事务、额度和固定方法。[网关探测](evidence/build-6-gateway-probe.json) |
 | 本地安装候选 | 可从锁定依赖构建 Apple Silicon 应用、检查嵌套签名、打包与复验，输出校验和与 SBOM。目录生成纳入两档 macOS 的 CI 配置。 |
 
-隔离环境 macOS 26.5.1 arm64，热网关执行 30 次独立 CLI describe 的 P95 为 10.68 ms，空闲常驻 RSS 为 11.64 MiB。launchd 强制重启至首次成功 describe 约 9.06 秒。候选包压缩后约 40 MiB。数值对应本机开发候选和该次运行。[原始摘要](evidence/build-6-gateway-probe.json)
+隔离环境 macOS 26.5.1 arm64，最后一次候选包探测执行了 30 次独立 CLI describe，P95 为 11.77 ms，网关空闲 RSS 为 11.69 MiB。launchd 强制重启至首次成功 describe 约 9.06 秒。候选包压缩后约 40 MiB。随包 Node 业务示例独立执行并取得新回执。[原始摘要](evidence/build-6-gateway-probe.json)
 
 ## 剩余验收
 
