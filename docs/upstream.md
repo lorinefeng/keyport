@@ -2,6 +2,8 @@
 
 源码取样固定在 2026-11-27 获取的三个提交。下表中的上游测试用于定位设计依据。KeyPort 本机执行记录在[验收报告](validation.md)。
 
+上游核验脚本从固定提交校验文件哈希和许可，重新生成网关派生文件及 Provider Registry，并核对 Vercel Skills 的 npm 发布包。在线与离线运行产生了逐字节相同的报告。[核验结果](evidence/upstream-lock-audit.json)
+
 ## OneCLI
 
 提交 `90e874c0cf4e059401577f687bee93e9f376bc65`。根目录 Apache-2.0，四组目录依企业条款单列，包含 `apps/gateway/crates/ee/`。二进制清单声明双重组成，且直接依赖 EE。运行时不开某项企业功能仍会链接该代码。[NOTICE](https://github.com/onecli/onecli/blob/90e874c0cf4e059401577f687bee93e9f376bc65/NOTICE) · [企业路径清单](https://github.com/onecli/onecli/blob/90e874c0cf4e059401577f687bee93e9f376bc65/LICENSE-ENTERPRISE)

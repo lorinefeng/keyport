@@ -1,0 +1,18 @@
+{
+  "onecli": {
+    "commit": "90e874c0cf4e059401577f687bee93e9f376bc65",
+    "files": 7,
+    "derivedFilesVerified": true,
+    "enterprisePathsExcluded": 4
+  },
+  "cc-switch": {
+    "commit": "1963028ee162ac467e1b1a641e6be876e9a191ad",
+    "files": 16,
+    "catalogVerified": true
+  },
+  "skills": {
+    "commit": "e7fd0e9e52f029fe87729d8185cb8caf7049f678",
+    "npm": "skills@1.9.1",
+    "registryAndTarballVerified": true
+  }
+}

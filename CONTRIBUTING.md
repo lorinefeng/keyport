@@ -6,11 +6,15 @@
 
 要验证隔离 XPC 生命周期和随包示例，运行 `python3 poc/scripts/agent_resource_trial.py --probe-only --evidence .build/gateway-probe.json`。已有 Codex 或 Claude Code 测试账户时，可移除 `--probe-only` 并按需给本轮 Codex MCP 工具预授权 `--mcp-codex`。试验验证程序回放是否真的取得新上游回执，原始会话与凭证不进入证据文件。
 
+需要实际推理时，可为同一脚本增加 `--llama-server /path/to/llama-server --model-file /path/to/model.gguf`。脚本临时启动回环服务，使用合成 Token，核对上游拒绝无效凭证及每次业务回放新增生成 Token。保留 `--probe-only` 可独立验证网关和随包示例。测试服务和模型不随 App 打包。
+
 提交中请注明用户行为变化、已有数据的兼容行为、所跑测试和未复验的环境。真实账户证据只上传经人工核对的字段白名单。真实 Token、签名媒体地址、原始会话和账户配置留在本机。
 
 ## 添加服务商或更新上游
 
 [来源锁](upstreams.lock.json) 固定源码版本、许可和输入哈希。[服务目录规则](integrations/registry/sources.mjs) 仅接收显式允许的数据。添加地区、协议和 Base URL 时，在提交中提供正式文档、鉴权类型、模型列表或只读验证可用性。上游主机、鉴权或可执行依赖改变时附差异，重新核对许可范围。
+
+运行 `python3 poc/scripts/check-upstreams.py` 从官方固定地址校验 OneCLI 和 CC Switch 文件、重放派生代码和目录生成，并核对 Vercel Skills npm 元数据与发布包哈希。首次运行需要联网，之后可用 `--offline` 从本机缓存重复核对。CI 保存同一命令的 JSON 输出。
 
 无需编写接入代码的固定 GET 服务可提交到[声明式模板目录](integrations/registry/templates/)。从 GitHub 示例和 [JSON Schema](integrations/registry/template.schema.json) 开始。编译时还会检查 HTTPS 主机、鉴权名称和固定路径。
 

@@ -4,7 +4,7 @@
 
 | 里程碑 | 当前证据 |
 |---|---|
-| 三个真实上游 | OneCLI 派生 Rust 核心进入原生网关。CC Switch 四份预设生成 12 家服务、17 个端点，九个厂商标识进入桌面，配置适配器做 MCP 变更计划与局部合并。Vercel Skills SDK 由桌面调用。固定来源、许可和逐模块判断见[源码研究](upstream.md)。 |
+| 三个真实上游 | OneCLI 派生 Rust 核心进入原生网关。CC Switch 四份预设生成 12 家服务、17 个端点，九个厂商标识进入桌面，配置适配器做 MCP 变更计划与局部合并。Vercel Skills SDK 由桌面调用。在线和离线复验报告相同，篡改测试缓存中的 OneCLI 输入会被拒绝。同一核验命令已进入 macOS CI。[源码研究](upstream.md) · [固定来源核验](evidence/upstream-lock-audit.json) |
 | 真实非语言服务 | 新版用目录中的 NLR 预设查询站点，缺失和无效凭证都返回 403，公开演示凭证取得真实站点数据。旧版本也有公网 QuickChart PNG 文件。[新版 NLR](evidence/catalog-authenticated-data.json) · [QuickChart PNG](evidence/quickchart.png) |
 | 同一受控鉴权模型 | 最新网关下，两款真实客户端在各自的新项目和新会话使用同一个资源。Claude Code 走 Skill 和 CLI。Codex 在沙箱内使用经明确许可的试验 MCP 工具。两端都产出了业务程序，同一轮内独立回放各取得一次新回执。上游使用回环地址和合成凭证。[最新双端回执](evidence/gateway-agent-regression.json) · [仅 Skill 历史对照](evidence/build-6-agent-skill.json) |
 | 后台与资源协议 | 隔离 XPC 环境下，重启后同一 URI 可用，撤销阻止后续直接调用。CLI 和 MCP 都收到 SSE 文本分块，受控测试覆盖跨事件凭证回显、同端点凭证共享、事务、额度和固定方法。[网关探测](evidence/build-6-gateway-probe.json) |

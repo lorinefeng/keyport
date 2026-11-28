@@ -5,6 +5,11 @@
       "repository": "https://github.com/onecli/onecli",
       "commit": "90e874c0cf4e059401577f687bee93e9f376bc65",
       "license": "Apache-2.0",
+      "licenseFiles": {
+        "LICENSE": "bc090ec9616ed6001d6d73e9e4cc968a5db3dfc940edbe7fdb20d232058f988e",
+        "NOTICE": "5d2076c18d83295ba9926e91b9590450448c159e1bbe9cab5ebdacb06e291118",
+        "LICENSE-ENTERPRISE": "ceefd22003ef01c7d881bd8fd39be7ab5184c803f9a33a4e35bfee8b2a3947b9"
+      },
       "exclude": [
         "apps/gateway/crates/ee/",
         "apps/web/src/ee/",

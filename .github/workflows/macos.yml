@@ -34,6 +34,8 @@ jobs:
           security list-keychains -d user -s "$keychain"
           security default-keychain -d user -s "$keychain"
           bash poc/scripts/verify.sh
+      - name: 核对固定上游输入
+        run: python3 poc/scripts/check-upstreams.py > .build/upstream-lock-audit.json
       - name: 检查 XPC 后台和流式调用
         run: python3 poc/scripts/agent_resource_trial.py --probe-only --evidence .build/gateway-probe.json
       - name: 打包并校验
@@ -44,6 +46,7 @@ jobs:
           path: |
             .build/candidate/
             .build/gateway-probe.json
+            .build/upstream-lock-audit.json
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
