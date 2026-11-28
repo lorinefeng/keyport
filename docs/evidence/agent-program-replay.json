@@ -1,0 +1,63 @@
+{
+  "resource": "keyport://api/stock-room-model",
+  "gateway": "独立 XPC 命名空间和原生网关",
+  "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+  "codexTrialToolsApproved": true,
+  "revoked": true,
+  "probe": {
+    "describes": 30,
+    "describeP95Millis": 12.45,
+    "idleGatewayMiB": 11.69,
+    "gatewayRestartMillis": 9052.04,
+    "gatewayRestartObserved": true,
+    "cliStreamEvents": 2,
+    "mcpStreamEvents": 2,
+    "exampleProgramProducedReceipt": true,
+    "outsideFileReadDenied": true
+  },
+  "reports": [
+    {
+      "client": "codex",
+      "version": "codex-cli 0.171.0",
+      "exit": -15,
+      "skillInstalled": true,
+      "skillReadObserved": false,
+      "describeObserved": false,
+      "matchingOutputReceipt": null,
+      "sourceSHA256": null,
+      "outputSHA256": null,
+      "credentialDetected": false,
+      "passed": false,
+      "attempts": [],
+      "diagnostics": [],
+      "independentProgramRun": {
+        "newUpstreamReceipt": false,
+        "sourceAvailable": false
+      }
+    },
+    {
+      "client": "claude",
+      "version": "2.1.330 (Claude Code)",
+      "exit": 0,
+      "skillInstalled": true,
+      "skillReadObserved": true,
+      "describeObserved": true,
+      "matchingOutputReceipt": "KP-1f96563ca0ef98bf",
+      "sourceSHA256": "fd8b6c76d59e19246c6916ac17bcff1ab55152712392a429e353cb01bca31af3",
+      "outputSHA256": "bb5af97c6ce96992843b312d269ed19b595d5d640839ede1a239fbe20a21b742",
+      "credentialDetected": false,
+      "passed": true,
+      "attempts": [],
+      "diagnostics": [],
+      "independentProgramRun": {
+        "sourceAvailable": true,
+        "exit": 0,
+        "upstreamRequests": 1,
+        "newUpstreamReceipt": true,
+        "outputSHA256": "9c243f5342221db7befe31b551e1fb0f50aa5daecb785c400695c873e511d4b2",
+        "credentialDetected": false
+      }
+    }
+  ],
+  "businessCalls": 4
+}

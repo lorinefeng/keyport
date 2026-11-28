@@ -27,6 +27,7 @@ receipts = set()
 parser = argparse.ArgumentParser()
 parser.add_argument("--mcp-codex", action="store_true")
 parser.add_argument("--probe-only", action="store_true", help="验证后台和调用面，无需运行真实 Agent")
+parser.add_argument("--client", choices=("codex", "claude"), action="append", help="单独复验指定客户端")
 parser.add_argument("--evidence", type=Path, required=True)
 args = parser.parse_args()
 
@@ -328,8 +329,9 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             probe = gateway_probe(cli)
             reports = []
             if not args.probe_only:
+                clients = tuple(dict.fromkeys(args.client or ("codex", "claude")))
                 with ThreadPoolExecutor(max_workers=2) as workers:
-                    jobs = [workers.submit(agent_run, agent, root / agent, cli, helper) for agent in ("codex", "claude")]
+                    jobs = [workers.submit(agent_run, agent, root / agent, cli, helper) for agent in clients]
                     reports = [job.result() for job in jobs]
                 for item in reports:
                     item["independentProgramRun"] = replay_program(root / item["client"], cli)

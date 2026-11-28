@@ -1,0 +1,97 @@
+{
+  "resource": "keyport://api/stock-room-model",
+  "gateway": "独立 XPC 命名空间和原生网关",
+  "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+  "codexTrialToolsApproved": true,
+  "revoked": true,
+  "probe": {
+    "describes": 30,
+    "describeP95Millis": 15.13,
+    "idleGatewayMiB": 11.67,
+    "gatewayRestartMillis": 8052.8,
+    "gatewayRestartObserved": true,
+    "cliStreamEvents": 2,
+    "mcpStreamEvents": 2,
+    "exampleProgramProducedReceipt": true,
+    "outsideFileReadDenied": true
+  },
+  "reports": [
+    {
+      "client": "codex",
+      "version": "codex-cli 0.171.0",
+      "exit": 0,
+      "skillInstalled": true,
+      "skillReadObserved": true,
+      "describeObserved": true,
+      "matchingOutputReceipt": "KP-3736bf8bc2b621a4",
+      "sourceSHA256": "d8bd2d30735fd09a713a998f7fb99feb3edf65a7dcb5b715287425177a0c5107",
+      "outputSHA256": "29ff5790f810a9e0924215b84adf996ec2c3588f50804d404d819c2cc1ff2589",
+      "credentialDetected": false,
+      "passed": true,
+      "attempts": [
+        {
+          "type": "command_execution",
+          "exit": 0,
+          "status": "completed",
+          "gatewayUnavailable": true,
+          "quotaExceeded": false
+        },
+        {
+          "type": "mcp_tool_call",
+          "exit": null,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 1,
+          "status": "failed",
+          "gatewayUnavailable": true,
+          "quotaExceeded": false
+        },
+        {
+          "type": "mcp_tool_call",
+          "exit": null,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "mcp_tool_call",
+          "exit": null,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 1,
+          "status": "failed",
+          "gatewayUnavailable": true,
+          "quotaExceeded": false
+        },
+        {
+          "type": "command_execution",
+          "exit": 0,
+          "status": "completed",
+          "gatewayUnavailable": false,
+          "quotaExceeded": false
+        }
+      ],
+      "diagnostics": [
+        "reconnecting",
+        "timed out"
+      ],
+      "independentProgramRun": {
+        "sourceAvailable": true,
+        "exit": 0,
+        "upstreamRequests": 1,
+        "newUpstreamReceipt": true,
+        "outputSHA256": "65c2382969fb215a53b0703296a4053c7880d1a099bf8c717f223d9a47cfd2ca",
+        "credentialDetected": false
+      }
+    }
+  ],
+  "businessCalls": 3
+}
