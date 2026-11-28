@@ -41,37 +41,73 @@ final class Engine {
     }
     func resource(_ uri: String) throws -> Object {
         if uri == demoURI { return fixtureResource }
-        guard let r = try db.get("resource",uri), r["retired"] as? Bool != true else { throw Failure("资源不存在或已停用") }
+        guard let r = try db.get("resource",uri), r["retired"] as? Bool != true else {
+            throw Failure("资源不存在或已停用",code:"resource_not_found")
+        }
         return r
     }
-    func info(_ r: Object) throws -> Object {
+    func info(_ r: Object, includeConfiguration: Bool = false) throws -> Object {
         var d = descriptor(r)
         let uri = try field(r,"uri")
         let enabled = try db.get("access",uri) != nil
         d["access"] = uri == demoURI || enabled ? "localAgents" : "approval"
+        d["contractVersion"] = 1
+        d["operations"] = (d["operations"] as? [Object] ?? []).map(operationContract)
+        if let name = try db.get("presentation",uri)?["displayName"] { d["displayName"] = name }
+        if includeConfiguration { d["endpointConfiguration"] = credentialScope(r) }
         return d
     }
-    func setLocalAccess(_ r: Object, enabled: Bool) throws {
+    func changeResource(_ r: Object, enabled: Bool, paid: Bool = false, update: () throws -> Void = {}) throws {
         let uri = try field(r,"uri")
-        let previous = try db.get("access",uri)?["seal"] as? String
-        if enabled {
-            // 每次授予使用独立引用。只读到 URI 或修改 SQLite 无法新建有效授权。
-            let seal = "access-" + UUID().uuidString
-            let policy: Object = ["resourceHash":digest(try bytes(r)),"operations":descriptor(r)["operations"] ?? [],"scope":"localAgents"]
+        let seal = enabled ? "access-" + UUID().uuidString : nil
+        if let seal {
+            let operations = (descriptor(r)["operations"] as? [Object] ?? []).filter {
+                paid || $0["name"] as? String != "createVideo"
+            }
+            let policy: Object = ["version":2,"resourceHash":digest(try bytes(r)),"operations":operations,"scope":"localAgents"]
             try vault.add(seal,try bytes(policy))
-            do { try db.put("access",uri,["seal":seal]) }
-            catch { vault.remove(seal); throw error }
-        } else { try db.remove("access",uri) }
+        }
+        var previous: String?
+        do {
+            try db.transaction {
+                previous = try db.get("access",uri)?["seal"] as? String
+                try update()
+                if let seal { try db.put("access",uri,["seal":seal]) }
+                else { try db.remove("access",uri) }
+            }
+        } catch {
+            if let seal { vault.remove(seal) }
+            throw error
+        }
         if let previous { vault.remove(previous) }
     }
     func preauthorized(_ r: Object, _ op: String) throws -> Bool {
         guard let entry = try db.get("access",field(r,"uri")) else { return false }
         let policy = try decode(vault.read(field(entry,"seal")))
-        try require(try field(policy,"resourceHash") == digest(bytes(r)) && (policy["operations"] as? [Object] ?? []).contains { $0["name"] as? String == op }, "此操作超出资源授权")
-        return true
+        try require(try field(policy,"resourceHash") == digest(bytes(r)), "资源绑定发生变化，请重新授权")
+        if op == "createVideo", policy["version"] as? Int != 2 { return false }
+        let current = (descriptor(r)["operations"] as? [Object] ?? []).first { $0["name"] as? String == op }
+        guard let current else { return false }
+        let approved = (policy["operations"] as? [Object] ?? []).first { $0["name"] as? String == op }
+        return try approved.map { try bytes($0) == bytes(current) } ?? false
+    }
+    func reserveLocalCall(_ r: Object, _ op: String) throws {
+        // 以 UTC 日为周期。重试、重启、换密钥和重新授权沿用同一个计数。
+        let resource = try field(r,"uri")
+        let day = now() / 86400
+        let chat = ["chat","chatStream"].contains(op)
+        let limit = chat ? 30 : 120
+        let id = resource + "/" + (chat ? "chat" : op)
+        try db.transaction {
+            let previous = try db.get("direct-usage",id)
+            let used = previous?["day"] as? Int == day ? (previous?["used"] as? Int ?? 0) : 0
+            guard used < limit else { throw Failure("此资源的操作已达到每日 (limit) 次调用上限",code:"quota_exceeded") }
+            try db.put("direct-usage",id,["day":day,"used":used + 1])
+        }
     }
     func availableSlug(for endpoint: CustomEndpoint) throws -> String {
-        let host = endpoint.host.replacingOccurrences(of:".",with:"-")
+        let host = endpoint.host.replacingOccurrences(of:#"[^a-z0-9]+"#,with:"-",options:.regularExpression)
+            .trimmingCharacters(in:CharacterSet(charactersIn:"-"))
         let rootSlug = String((host.first?.isLetter == true ? host : "api-" + host).prefix(40))
         return try availableSlug(rootSlug)
     }
@@ -83,6 +119,46 @@ final class Engine {
             index += 1
         }
         return slug
+    }
+    func credentialScope(_ r: Object) -> Object {
+        ["provider":r["provider"] ?? "", "origin":r["origin"] ?? "",
+         "authKind":r["authKind"] ?? "header", "name":(r["header"] as? String ?? "").lowercased(),
+         "prefix":r["prefix"] ?? ""]
+    }
+    func credential(_ r: Object) throws -> (reference: String, binding: String, secret: String) {
+        let id = try field(r,"credentialRef")
+        let link = try decode(vault.read(id))
+        let binding = digest(try bytes(r))
+        try require(link["binding"] as? String == binding,"凭证与端点绑定不匹配")
+        if let master = link["shared"] as? String {
+            let original = try decode(vault.read(master))
+            let originalBinding = try field(original,"binding")
+            try require(link["sourceBinding"] as? String == originalBinding,"共享凭证绑定不匹配")
+            return (master,originalBinding,try field(original,"secret"))
+        }
+        return (id,binding,try field(link,"secret"))
+    }
+    func importCredential(_ m: Object, _ r: Object) throws -> (secret: String, shared: (String,String)?) {
+        guard let source = m["shareCredentialFrom"] as? String, !source.isEmpty else {
+            return (try normalizedSecret(m,resource:r),nil)
+        }
+        try require(m["action"] as? String == "add" && (m["secret"] as? String ?? "").isEmpty,"请选择一种凭证来源")
+        let from = try resource(source)
+        try require(try bytes(credentialScope(from)) == bytes(credentialScope(r)),"仅能在同一服务端点和鉴权方式下共享凭证")
+        let usable = try credential(from)
+        return (usable.secret,(usable.reference,usable.binding))
+    }
+    func collectCredential(_ id: String) throws {
+        let link = try db.get("credential-link",id)?["shared"] as? String
+        try db.remove("credential-link",id)
+        let links = try db.all("credential-link")
+        if !links.contains(where:{ $0["shared"] as? String == id }) { vault.remove(id) }
+        if let link, !links.contains(where:{ $0["shared"] as? String == link }) {
+            let active = try db.all("resource").contains {
+                $0["credentialRef"] as? String == link && $0["retired"] as? Bool != true
+            }
+            if !active { vault.remove(link) }
+        }
     }
     func add(_ m: Object) throws -> Object {
         let provider = try field(m,"provider"), replace = m["action"] as? String == "replace"
@@ -106,8 +182,11 @@ final class Engine {
         }
         let id = UUID().uuidString
         r["uri"] = uri
+        var shared: (String,String)?
         if provider != "quickchart" {
-            let secret = try normalizedSecret(m,resource:r)
+            let reference = try importCredential(m,r)
+            let secret = reference.secret
+            shared = reference.shared
             if provider == "vidu" {
                 // 使用同一个选定主机做非计费验证，失败时不创建资源、不动预算。
                 do { _ = try fetch(field(r,"origin") + "/ent/v2/tasks?pager.pagesz=1",header:authHeader(r,secret)) }
@@ -116,15 +195,18 @@ final class Engine {
                 }
             }
             r["credentialRef"] = id
-            try vault.add(id, try bytes(["secret":secret,"binding":digest(try bytes(r))]))
+            var binding: Object = ["binding":digest(try bytes(r))]
+            if let shared { binding["shared"] = shared.0; binding["sourceBinding"] = shared.1 }
+            else { binding["secret"] = secret }
+            try vault.add(id, try bytes(binding))
         }
         do {
-            try db.transaction {
+            try changeResource(r,enabled:m["localAccess"] as? Bool == true,paid:m["quoteConfirmed"] as? Bool == true) {
                 try db.put("resource",uri,r,insertOnly:!replace)
-                try setLocalAccess(r,enabled:m["localAccess"] as? Bool == true)
+                if let shared { try db.put("credential-link",id,["shared":shared.0],insertOnly:true) }
             }
         } catch { if provider != "quickchart" { vault.remove(id) }; throw error }
-        if let old = prior?["credentialRef"] as? String { vault.remove(old) }
+        if let old = prior?["credentialRef"] as? String { try? collectCredential(old) }
         return try info(r)
     }
     func normalizedSecret(_ input: Object, resource: Object) throws -> String {
@@ -143,7 +225,7 @@ final class Engine {
     func testConnection(_ input: Object) throws -> Object {
         let provider = try field(input,"provider")
         let resource = try usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String)
-        let secret = try normalizedSecret(input,resource:resource)
+        let secret = try importCredential(input.merging(["action":"add"]){ _, new in new },resource).secret
         if let model = ModelWire.forResource(resource) {
             try require(provider == modelProvider || resource["hasModels"] as? Bool == true,"此服务未配置只读模型列表")
             let response = try upstreamJSON(resource,path:model.pathBase(resource) + "/models",secret:secret)
@@ -151,16 +233,27 @@ final class Engine {
             return ["message":"连接成功，查询到 \(ids.count) 个模型"]
         }
         try require(provider == "custom" || resource["protocol"] as? String == "json-read","此服务未配置只读测试")
-        _ = try upstreamJSON(resource,path:field(resource,"path"),secret:secret)
+        if let declared = resource["customOperations"] as? [Object] {
+            guard let read = declared.first(where:{ $0["method"] as? String == "GET" && ($0["input"] as? [String:String])?.isEmpty == true }) else {
+                throw Failure("请添加一项无需参数的 GET 操作以测试连接")
+            }
+            _ = try upstreamJSON(resource,path:field(read,"path"),secret:secret)
+        } else { _ = try upstreamJSON(resource,path:field(resource,"path"),secret:secret) }
         return ["message":"连接成功"]
     }
-    func upstreamJSON(_ resource: Object, path: String, secret: String, body: Object? = nil) throws -> Object {
+    func upstreamJSON(_ resource: Object, path: String, secret: String, body: Object? = nil, query: [URLQueryItem] = []) throws -> Object {
         let base = try field(resource,"origin") + path
         let endpoint = try usesCustomURL(field(resource,"provider")) ? CustomEndpoint(base) : nil
         var url = base
+        if !query.isEmpty {
+            guard var parts = URLComponents(string:base) else { throw Failure("操作端点格式无效") }
+            parts.queryItems = query
+            guard let absolute = parts.url?.absoluteString, absolute.utf8.count <= 8192 else { throw Failure("查询参数或地址超出限制") }
+            url = absolute
+        }
         var headers = [String]()
         switch resource["authKind"] as? String ?? "header" {
-        case "query": url = try authURL(base,field(resource,"header"),secret)
+        case "query": url = try authURL(url,field(resource,"header"),secret)
         case "header": headers.append(try authHeader(resource,secret))
         default: throw Failure("资源鉴权类型无效")
         }
@@ -174,19 +267,23 @@ final class Engine {
     }
     func validate(_ r: Object, _ op: String, _ input: Object) throws {
         let ops = descriptor(r)["operations"] as? [Object] ?? []
-        try require(ops.contains { $0["name"] as? String == op }, "资源不支持该操作")
-        if op == "createVideo" {
+        guard let definition = ops.first(where:{ $0["name"] as? String == op }) else {
+            throw Failure("资源不支持该操作",code:"operation_not_found")
+        }
+        if let fields = definition["input"] as? [String:String], r["customOperations"] != nil {
+            try validateCustomInput(input,fields:fields)
+        } else if op == "createVideo" {
             let prompt = try field(input,"prompt")
             try require(input.count == 1 && prompt.count <= 500, "只接受最长 500 字的 prompt")
         } else if op == "renderQR" {
             let text = try field(input,"text")
             try require(input.count == 1 && text.utf8.count <= 256,"只接受 1 至 256 字节公开文本")
-        } else if op == "chat" {
+        } else if op == "chat" || op == "chatStream" {
             let model = try field(input,"model"), prompt = try field(input,"prompt")
             try require(input.count == 2 && model.utf8.count <= 256 && prompt.utf8.count <= 8000, "请提供模型 ID 和不超过 8000 字节的消息")
         } else { try require(input.isEmpty, "此操作无需参数") }
     }
-    func execute(_ r: Object, _ op: String, _ input: Object, paid: Bool) throws -> Object {
+    func execute(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         try validate(r,op,input)
         let uri = try field(r,"uri")
         if uri == demoURI {
@@ -203,10 +300,19 @@ final class Engine {
             try png.write(to:path,options:.atomic)
             return ["file":path.path,"sha256":hash,"bytes":png.count]
         }
-        let record = try decode(vault.read(field(r,"credentialRef")))
-        try require(record["binding"] as? String == digest(try bytes(r)), "凭证与端点绑定不匹配")
-        let secret = try field(record,"secret")
+        let secret = try credential(r).secret
         let origin = try field(r,"origin")
+        if let operations = r["customOperations"] as? [Object],
+           let selected = operations.first(where:{ $0["name"] as? String == op }) {
+            let post = try field(selected,"method") == "POST"
+            let types = selected["input"] as? [String:String] ?? [:]
+            let query: [URLQueryItem] = post ? [] : input.keys.sorted().map { key in
+                let value = types[key] == "boolean" ? (input[key] as? Bool == true ? "true" : "false") : input[key].map { String(describing:$0) }
+                return URLQueryItem(name:key,value:value)
+            }
+            let result = try upstreamJSON(r,path:field(selected,"path"),secret:secret,body:post ? input : nil,query:query)
+            return projectResponse(result) as? Object ?? [:]
+        }
         if op == "createVideo" {
             let header = try authHeader(r,secret)
             try require(paid, "付费操作仅限已核价的固定程序")
@@ -244,6 +350,7 @@ final class Engine {
                 return ["models":try model.models(upstreamJSON(r,path:model.pathBase(r) + "/models",secret:secret))]
             }
             let request = try model.chatRequest(r,input)
+            if op == "chatStream" { return try modelStream(r,request,secret:secret,emit:progress ?? { _ in }) }
             return ["text":try model.chatText(upstreamJSON(r,path:request.path,secret:secret,body:request.body))]
         }
         let obj = try upstreamJSON(r,path:field(r,"path"),secret:secret)
@@ -290,12 +397,12 @@ final class Engine {
         try db.put("task",uri,["id":id],insertOnly:true)
         return id
     }
-    func audited(_ r: Object, _ op: String, _ input: Object, paid: Bool) throws -> Object {
+    func audited(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let id = UUID().uuidString
         var entry: Object = ["at":now(),"uri":r["uri"] ?? "","operation":op,"status":"已开始"]
         try db.put("audit",id,entry)
         do {
-            let result = try execute(r,op,input,paid:paid)
+            let result = try execute(r,op,input,paid:paid,progress:progress)
             entry["status"] = "成功"
             if let sha = result["sha256"] { entry["sha256"] = sha }
             if let credits = result["credits"] { entry["credits"] = credits }
@@ -308,12 +415,12 @@ final class Engine {
             throw error
         }
     }
-    func handle(_ m: Object, admin: Bool) throws -> Object {
+    func handle(_ m: Object, admin: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let action = try field(m,"action"), uri = m["uri"] as? String ?? ""
         switch action {
         case "list":
             let list = try db.all("resource").filter { $0["retired"] as? Bool != true }
-            return ["resources":try ([fixtureResource] + list).map(info)]
+            return ["resources":try ([fixtureResource] + list).map { try info($0) }]
         case "describe": return try info(resource(uri))
         case "invoke","propose":
             let r = try resource(uri), op = try field(m,"operation"), input = m["input"] as? Object ?? [:]
@@ -321,12 +428,14 @@ final class Engine {
             if action == "invoke", uri == demoURI { return try audited(r,op,input,paid:false) }
             if try preauthorized(r,op) {
                 if action == "propose" { return ["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"] }
-                return try audited(r,op,input,paid:true)
+                if op != "createVideo" { try reserveLocalCall(r,op) }
+                return try audited(r,op,input,paid:true,progress:progress)
             }
             try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
             try require(try db.all("pending").count < 32, "待批准请求已满")
             let id = UUID().uuidString
-            var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action]
+            var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action,
+                                    "resourceHash":digest(try bytes(r))]
             if action == "propose" {
                 let source = try field(m,"source")
                 try require(source.utf8.count <= 16_384, "程序超出 16 KiB")
@@ -346,7 +455,14 @@ final class Engine {
         case "access":
             let r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")
-            try setLocalAccess(r,enabled:m["enabled"] as? Bool == true)
+            try changeResource(r,enabled:m["enabled"] as? Bool == true)
+            return try info(r)
+        case "rename":
+            let r = try resource(uri), newName = trimmed(m["displayName"] as? String ?? "")
+            try require(uri != demoURI && newName.utf8.count <= 120 && !newName.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains),
+                        "请输入不超过 120 字节的显示名称")
+            if newName.isEmpty { try db.remove("presentation",uri) }
+            else { try db.put("presentation",uri,["displayName":newName]) }
             return try info(r)
         case "overview":
             let grants = try db.all("grant").map { grant -> Object in
@@ -357,7 +473,9 @@ final class Engine {
                 }
                 return display
             }
-            return ["catalog":try handle(["action":"list"],admin:false),"pending":try db.all("pending"),"grants":grants,"audit":Array(try db.all("audit").prefix(40))]
+            let active = try db.all("resource").filter { $0["retired"] as? Bool != true }
+            let catalog = try ([fixtureResource] + active).map { try info($0,includeConfiguration:true) }
+            return ["catalog":["resources":catalog],"pending":try db.all("pending"),"grants":grants,"audit":Array(try db.all("audit").prefix(40))]
         case "recover":
             let id = try field(m,"id")
             guard let grant = try db.get("grant",id) else { throw Failure("原授权不存在") }
@@ -379,8 +497,10 @@ final class Engine {
         case "retire":
             var r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")
-            r["retired"] = true; try db.put("resource",uri,r)
-            if let ref = r["credentialRef"] as? String { vault.remove(ref) }; try setLocalAccess(r,enabled:false); return ["state":"retired"]
+            r["retired"] = true
+            try changeResource(r,enabled:false) { try db.put("resource",uri,r) }
+            if let ref = r["credentialRef"] as? String { try? collectCredential(ref) }
+            return ["state":"retired"]
         default: throw Failure("未知操作")
         }
     }

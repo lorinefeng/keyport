@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -100,7 +100,29 @@ function endpoint(spec) {
   };
 }
 
-const providers = sources.map(({ endpoints, icon, ...provider }) => {
+const templateFolder = join(here, 'templates');
+const templates = readdirSync(templateFolder).filter((name) => name.endsWith('.json')).sort().map((file) => {
+  const template = JSON.parse(readFileSync(join(templateFolder, file), 'utf8'));
+  const { version, id, name, category, baseURL, documentation, path, auth, icon = null } = template;
+  const only = (obj, fields) => Object.keys(obj).every((key) => fields.includes(key));
+  if (version !== 1 || file !== id + '.json' || !/^[a-z][a-z0-9-]{0,47}$/.test(id)
+    || typeof name !== 'string' || !name || typeof category !== 'string' || !category
+    || !only(template, ['$schema','version','id','name','category','baseURL','documentation','path','auth','icon'])
+    || typeof path !== 'string' || !/^\/[A-Za-z0-9._~:/-]*$/.test(path) || path.includes('//') || path.split('/').some((p) => p === '.' || p === '..')
+    || !auth || !['header','query'].includes(auth.kind) || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(auth.name)
+    || !only(auth,['kind','name','prefix']) || !['', 'Bearer ', 'Token '].includes(auth.prefix ?? '')
+    || (auth.kind === 'header' && !/^(authorization|x-[a-z0-9-]*(key|token))$/i.test(auth.name))
+    || (auth.kind === 'query' && auth.prefix) || (icon !== null && !/^[a-z][a-z0-9-]*\.svg$/.test(icon))) {
+    throw new Error('声明式模板不符合目录规则 ' + file);
+  }
+  const docs = new URL(documentation);
+  if (docs.protocol !== 'https:' || docs.username || docs.password || docs.search) throw new Error('文档 URL 无效 ' + file);
+  if (new URL(baseURL).port) throw new Error('声明式模板只支持默认 HTTPS 端口 ' + file);
+  return { id, name, icon, category, endpoints: [{ id: 'default', label: '默认', protocol: 'json-read',
+    baseURL, documentation, auth, fixedPath: path, references: [] }] };
+});
+
+const providers = [...sources, ...templates].map(({ endpoints, icon, ...provider }) => {
   if (icon) {
     const svg = lockedFile('src/icons/extracted/' + icon, 'icons/' + icon).toString();
     if (!svg.startsWith('<svg') || /<!|<script|<foreignObject|\son[a-z]+\s*=|\b(?:href|xlink:href)\s*=|url\((?!#)/i.test(svg)) {

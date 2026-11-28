@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KeyPort 社区服务模板",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "id", "name", "category", "baseURL", "documentation", "path", "auth"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+    "name": { "type": "string", "minLength": 1 },
+    "category": { "type": "string", "minLength": 1 },
+    "baseURL": { "type": "string", "format": "uri" },
+    "documentation": { "type": "string", "format": "uri" },
+    "path": { "type": "string", "pattern": "^/[A-Za-z0-9._~:/-]*$" },
+    "icon": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]*\\.svg$" },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": { "enum": ["header", "query"] },
+        "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+        "prefix": { "enum": ["", "Bearer ", "Token "] }
+      }
+    }
+  }
+}

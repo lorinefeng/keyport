@@ -13,8 +13,8 @@ const docs = {
   qwen: 'https://help.aliyun.com/en/model-studio/base-url',
   zhipu: 'https://docs.bigmodel.cn/cn/coding-plan/tool/codex',
   zai: 'https://docs.z.ai/devpack/tool/codex',
-  minimax: 'https://platform.minimax.cn/docs/api-reference/text-openai',
-  minimaxGlobal: 'https://platform.minimax.io/docs/api-reference/text-openai',
+  minimax: 'https://platform.minimax.cn/docs/api-reference/text-openai-api',
+  minimaxGlobal: 'https://platform.minimax.io/docs/api-reference/text-openai-api',
 };
 const chat = (documentation, models = true, extra = {}) => ({ documentation, models, auth: bearer, ...extra });
 const vendor = (id, name, endpoints) => ({ id, name, icon: id + '.svg', category: '语言模型', endpoints });
@@ -82,6 +82,4 @@ export const sources = [
   ] },
   simple('nlr', '替代燃料站数据', '搜索与公开数据', 'https://developer.nlr.gov', 'https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/',
     'json-read', read('X-Api-Key'), null, { fixedPath: '/api/alt-fuel-stations/v1/17' }),
-  simple('github', 'GitHub', 'SaaS', 'https://api.github.com', 'https://docs.github.com/en/rest/users/users#get-the-authenticated-user',
-    'json-read', bearer, 'github.svg', { fixedPath: '/user' }),
 ];

@@ -30,6 +30,7 @@ extension Engine {
         guard let p = try db.get("pending",id) else { throw Failure("提案不存在") }
         let r = try resource(field(p,"uri")), op = try field(p,"operation"), input = p["input"] as? Object ?? [:]
         try require(now() - (p["created"] as? Int ?? 0) < 86400, "提案已过期")
+        try require(p["resourceHash"] as? String == digest(bytes(r)), "资源版本发生变化，请重新申请")
         if p["kind"] as? String == "invoke" {
             try db.remove("pending",id)
             do {
@@ -48,10 +49,13 @@ extension Engine {
         grant["maxCalls"] = paid || r["provider"] as? String == "custom" ? 1 : (op == "getVideo" ? 120 : 30)
         // 审批的代码、参数和端点均由钥匙串中的摘要绑定。
         try vault.add("grant-" + id,Data(digest(try bytes(grant)).utf8))
-        do { try db.put("grant",id,grant,insertOnly:true) }
-        catch { vault.remove("grant-" + id); throw error }
-        try db.remove("pending",id)
-        try db.put("schedule",id,["due":now() + 8])
+        do {
+            try db.transaction {
+                try db.put("grant",id,grant,insertOnly:true)
+                try db.remove("pending",id)
+                try db.put("schedule",id,["due":now() + 8])
+            }
+        } catch { vault.remove("grant-" + id); throw error }
         return ["state":"scheduled","delaySeconds":8]
     }
     func reconcileFailedSubmission(_ g: Object, userInitiated: Bool = false) throws {

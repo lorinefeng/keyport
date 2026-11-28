@@ -2,22 +2,22 @@
 
 在 macOS 上把外部 API 保存为可授权的本地资源。导入时选择服务、录入凭证、勾选「最大授权范围」并保存。把形如 `keyport://api/vidu` 的引用交给 Agent 后，它就能查询操作说明并直接调用。关闭窗口后，本地网关继续服务。可以随时在资源卡上撤销授权。
 
-这是首阶段研究原型。已验证的能力、开发构建限制和真实媒体验收记录在[研究索引](docs/README.md)。
+KeyPort 0.1 面向 Apple Silicon macOS。运行状态、兼容性、真实调用和待验收项可查阅[文档索引](docs/README.md)。
 
 ## 本地运行
 
-在 Apple Silicon Mac 上安装 Xcode Command Line Tools 与 Node 24 或更高版本。启动器目前识别 Homebrew 的两个标准路径。构建会使用系统 Swift、SQLite、Security 和 libcurl。
+源码构建需要 Xcode Command Line Tools、Rust/Cargo、Node 24 与 npm、Python 3.11 或更新版本。应用包已包含 Agent 同步所用运行时。
 
 ```sh
-poc/scripts/build.sh
-poc/scripts/test.sh
+bash poc/scripts/verify.sh
+bash poc/scripts/candidate.sh
 ```
 
-在「添加资源」中勾选「最大授权范围」，点击「保存并授权」一次。本机 Agent 和业务程序随后可用该 URI 直接调用限定操作。资源卡可以撤销授权；未勾选时沿用按请求审批。
+在「新建资源」中勾选「允许本机 Agent 直接调用」，点击「保存并授权」一次。已同步的 Agent 和同一登录用户下的程序可以调用许可操作，资源菜单中可撤销。日额度按资源和操作计算。
 
-从「新建 API 资源」选择「自定义 API」或「自部署模型（OpenAI 兼容）」，填写 API URL 和 Token 即可保存。资源标识从域名或 IP 自动生成，文档和自定义请求头在「高级设置」中选填。自定义地址支持 HTTP、HTTPS、显式端口和公网或私网 IPv4。「测试连接」只查询数据，无需先保存。模型资源填基础地址，例如 `http://192.168.1.12:8080/v1`，测试会读取模型列表，保存后 Agent 可用 `models` 和 `chat`。
+从「新建资源」选择「自定义 API」或「自部署模型（OpenAI 兼容）」，填写 API URL 和 Token 即可保存。资源标识从域名或 IP 自动生成。文档和其他鉴权方式在「高级设置」中选填。地址支持 HTTP、HTTPS、显式端口、公网、私网或本机地址。「测试连接」只查询数据，无需先保存。模型资源填基础地址，例如 `http://192.168.1.12:8080/v1`，测试会读取模型列表，保存后 Agent 可用 `models` 和 `chat`。服务目录提供厂商和地区预设。
 
-首次安装时将生成的 `.build/KeyPort.app` 复制到用户的 Applications 目录，启动后点击「启用后台服务」。macOS 如要求批准后台项，在系统设置中允许 KeyPort。保持安装路径稳定。本地 ad-hoc 签名会随二进制内容变化，更新前请阅读[签名与生命周期说明](docs/architecture.md)。
+首次安装、后台授权、更新及卸载见[安装指南](docs/install.md)。应用保持同一路径与名称，以便系统关联 Dock 图标、后台项和钥匙串。
 
 ```sh
 "$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" list
@@ -33,4 +33,4 @@ poc/scripts/test.sh
 "$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" propose keyport://api/studio-demo inspect '{}' poc/examples/read-studio.mjs
 ```
 
-KeyPort 自有代码采用 MIT 许可证。上游材料及来源见[第三方说明](docs/upstream.md)。
+KeyPort 自有代码采用 MIT 许可证。[第三方归属](THIRD_PARTY_NOTICES.md) · [源码复用报告](docs/upstream.md) · [贡献指南](CONTRIBUTING.md) · [安全边界](SECURITY.md)

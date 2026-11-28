@@ -33,9 +33,25 @@ func serveMCP() {
                 var args = params["arguments"] as? Object ?? [:]
                 args["action"] = schema.0
                 do {
-                    let value = try rpc(args)
-                    result = ["content":[["type":"text","text":String(decoding:try bytes(value),as:UTF8.self)]]]
-                } catch { result = ["isError":true,"content":[["type":"text","text":failure(error)["error"] ?? "调用失败"]]] }
+                    var progress: ((Object) -> Void)?
+                    if args["operation"] as? String == "chatStream",
+                       let token = (params["_meta"] as? Object)?["progressToken"], token is String || token is Int {
+                        var seq = 0
+                        progress = { chunk in
+                            seq += 1
+                            let event: Object = ["jsonrpc":"2.0","method":"notifications/progress",
+                                                 "params":["progressToken":token,"progress":seq,"message":chunk["text"] ?? ""]]
+                            printJSON(event)
+                        }
+                    }
+                    let value = try rpc(args,progress:progress)
+                    result = ["content":[["type":"text","text":String(decoding:try bytes(value),as:UTF8.self)]],
+                              "structuredContent":value]
+                } catch {
+                    let details = failure(error)
+                    result = ["isError":true,"content":[["type":"text","text":String(decoding:try bytes(details),as:UTF8.self)]],
+                              "structuredContent":details]
+                }
             default:
                 reply = ["jsonrpc":"2.0","id":id,"error":["code":-32601,"message":"未知方法"]]
                 print(String(decoding:try bytes(reply),as:UTF8.self)); fflush(stdout); continue
@@ -44,6 +60,9 @@ func serveMCP() {
         } catch { reply = ["jsonrpc":"2.0","id":id,"error":["code":-32602,"message":"无效请求"]] }
         if let data = try? bytes(reply) { print(String(decoding:data,as:UTF8.self)); fflush(stdout) }
     }
+}
+func printJSON(_ value: Object) {
+    if let payload = try? bytes(value) { print(String(decoding:payload,as:UTF8.self)); fflush(stdout) }
 }
 func fieldCLI(_ object: Object,_ key: String) throws -> String {
     guard let value = object[key] as? String else { throw Failure("缺少字段") }
@@ -56,6 +75,11 @@ func fieldCLI(_ object: Object,_ key: String) throws -> String {
             var msg: Object
             switch (args.first ?? "",args.count) {
             case ("mcp",1): serveMCP(); return
+            case ("stream",3):
+                msg = ["action":"invoke","uri":args[1],"operation":"chatStream","input":try decode(Data(args[2].utf8))]
+                let result = try rpc(msg,progress:printJSON)
+                printJSON(["event":"result","result":result])
+                return
             case ("list",1): msg = ["action":"list"]
             case ("describe",2): msg = ["action":"describe","uri":args[1]]
             case ("result",2): msg = ["action":"result","ticket":args[1]]
@@ -65,7 +89,7 @@ func fieldCLI(_ object: Object,_ key: String) throws -> String {
                 let url = URL(fileURLWithPath:args[4])
                 let source = try String(contentsOf:url,encoding:.utf8)
                 msg = ["action":"propose","uri":args[1],"operation":args[2],"input":try decode(Data(args[3].utf8)),"source":source]
-            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON] | propose URI OP JSON FILE.mjs | result TICKET | mcp")
+            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON] | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | mcp")
             }
             print(String(decoding:try bytes(rpc(msg)),as:UTF8.self))
         } catch {

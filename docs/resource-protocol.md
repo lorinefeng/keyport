@@ -1,0 +1,40 @@
+# 资源协议
+
+## 寻址和操作
+
+资源链接 `keyport://api/<slug>` 以本机为作用域。显示名称改动保留 slug，退役后同一 slug 停用。桌面链接打开匹配资源，Agent 通过 Skill、CLI 或 MCP 解析。
+
+| CLI | MCP | 作用 |
+|---|---|---|
+| `list` | `keyport_list` | 发现本机可见资源 |
+| `describe URI` | `keyport_describe` | 查询端点、协议、文档、计价和操作合同 |
+| `invoke URI OP JSON` | `keyport_invoke` | 按定义调用操作 |
+| `result TICKET` | `keyport_result` | 读取待批请求或固定程序结果 |
+| `stream URI JSON` | 调用 `keyport_invoke` 的 `chatStream` 操作 | 通过 CLI JSON Lines 或 MCP 进度取得文本和最终结果 |
+
+`describe` 返回 `contractVersion`、URI、可用操作及每项的 `inputSchema` 和 `outputSchema`。旧版客户端仍可读取 `input` 和 `cost`。普通调用成功返回上游投影后的 JSON。需批准时返回 `{"state":"awaiting_approval","ticket":"…"}`，同一 ticket 可查询结果。失败返回中文 `error` 及机器可读 `code`，如 `gateway_unavailable`、`quota_exceeded` 或 `upstream_http`。
+
+预授权的文本对话每个资源每天 30 次，`chat` 与 `chatStream` 共用。其余直接操作默认每天每项 120 次。单次付费视频保留独立阶段上限。上游由服务商计费，普通请求次数与 Token 限制提供本机使用边界。撤销会阻止后续调用，正在传输的请求可能已到达上游。
+
+[Node 调用示例](../poc/examples/query-model.mjs)通过资源 URI 查询模型文本。程序可用 `KEYPORT_CLI` 指定应用内 CLI 路径。业务程序从普通终端运行时，经当地网关访问已授权资源。
+
+## 自定义服务
+
+最简自定义入口只填 URL 和 Token，默认按 Bearer 鉴权并提供固定 GET。高级设置可声明多个固定操作。下例在基础 URL 之后追加已登记路径。GET 参数写入查询串，POST 参数形成 JSON 对象。所有声明字段在调用时必须提供。
+
+```json
+[
+  {"name":"readStatus","method":"GET","path":"/status"},
+  {"name":"updateCount","method":"POST","path":"/count","fields":{"id":"string","count":"integer","enabled":"boolean"}}
+]
+```
+
+支持 `string`、`integer`、`boolean` 参数。Agent 只能调用登记操作。测试连接使用首个无参数的 GET。
+
+## 凭证复用和轮换
+
+从资源菜单选择「复用凭证添加资源」。系统比较服务、出站 origin、注入位置、字段名和前缀，验证相同后复用钥匙串条目。新资源独立授权。轮换某个资源的凭证只改变它的绑定，仍引用先前凭证的其他资源保留原凭证，最后一个引用退役后清理旧条目。
+
+## 流式输出
+
+自部署模型的 `chatStream` 使用上游 SSE。CLI 每个文本分块输出一行 `{"event":"text","text":"…"}`，完成时输出 `event=result`。MCP 在调用带 `_meta.progressToken` 时发送 `notifications/progress`，最终回复仍含完整文本。网关只投影文本分块，检测跨分块的已知凭证并停止该响应。

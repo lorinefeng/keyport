@@ -2,5 +2,8 @@
   "name": "keyport-registry-build",
   "private": true,
   "type": "module",
-  "devDependencies": { "typescript": "5.9.3" }
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "typescript": "5.9.3"
+  }
 }

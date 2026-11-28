@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Darwin
 
 let demoURI = "keyport://api/studio-demo"
@@ -33,6 +34,12 @@ func descriptor(_ resource: Object) -> Object {
         }
         op("chat","POST",base + model.chatPath,["model":"模型 ID","prompt":"用户消息，最长 8000 字节"],
            "由已配置服务处理，输出上限 \(modelOutputLimit) Token")
+        if provider == modelProvider {
+            op("chatStream","POST",base + model.chatPath,["model":"模型 ID","prompt":"用户消息，最长 8000 字节"],
+               "实时文本，和 chat 共用每日额度")
+        }
+    } else if let custom = resource["customOperations"] as? [Object] {
+        ops = custom
     } else {
         op(resource["operation"] as? String ?? "read","GET",resource["path"] as? String ?? "/",[:],provider == "fixture" ? "合成测试，免费" : "上游计价，单次授权")
     }
@@ -41,6 +48,38 @@ func descriptor(_ resource: Object) -> Object {
     if usesCustomURL(provider) || resource["version"] as? Int == 2 { description["basePath"] = resource["path"] }
     for field in ["providerName","endpoint","icon","protocol"] { description[field] = resource[field] }
     return description
+}
+
+func schema(_ properties: [String:Object], required: [String]? = nil) -> Object {
+    ["type":"object","properties":properties,"required":required ?? properties.keys.sorted(),"additionalProperties":false]
+}
+
+func operationContract(_ op: Object) -> Object {
+    if op["inputSchema"] != nil { return op }
+    var contract = op
+    let string: Object = ["type":"string","minLength":1]
+    let file: Object = ["type":"string","description":"本机文件路径"]
+    let sha256: Object = ["type":"string","pattern":"^[a-f0-9]{64}$"]
+    var input = [String:Object](), output: Object = ["type":"object"]
+    switch op["name"] as? String {
+    case "models": output = schema(["models":["type":"array","items":string]])
+    case "chat","chatStream":
+        input = ["model":["type":"string","minLength":1,"maxLength":256],"prompt":["type":"string","minLength":1,"maxLength":8000]]
+        output = schema(["text":string])
+    case "renderQR":
+        input = ["text":["type":"string","minLength":1,"maxLength":256]]
+        output = schema(["file":file,"sha256":sha256,"bytes":["type":"integer"]])
+    case "createVideo":
+        input = ["prompt":["type":"string","minLength":1,"maxLength":500]]
+        output = schema(["state":["const":"submitted"],"task":string])
+    case "getVideo":
+        output = ["type":"object","required":["state","task"],
+                  "properties":["state":["enum":states],"task":string,"file":file,"sha256":sha256] as Object]
+    default: break
+    }
+    contract["inputSchema"] = schema(input)
+    contract["outputSchema"] = output
+    return contract
 }
 func trimmed(_ value: String) -> String { value.trimmingCharacters(in:.whitespacesAndNewlines) }
 
@@ -98,8 +137,8 @@ struct CustomEndpoint {
     }
 
     private static func validatePath(_ path: String) throws {
-        try require(matches(path,#"/[A-Za-z0-9._~:/-]*"#) &&
-                    !path.split(separator:"/").contains(where:{ $0 == "." || $0 == ".." }),"请输入有效的固定 GET 路径")
+        try require(matches(path,#"/[A-Za-z0-9._~:/-]*"#) && !path.contains("//") &&
+                    !path.split(separator:"/").contains(where:{ $0 == "." || $0 == ".." }),"请输入有效的固定 API 路径")
     }
 }
 
@@ -127,7 +166,52 @@ func validateCustom(_ m: Object) throws -> Object {
     var result: Object = ["version":1,"provider":provider,"origin":endpoint.origin,"path":endpoint.path,"operation":"read",
                           "header":header,"prefix":bearer ? "Bearer " : "","docs":docs]
     if location == "query" { result["authKind"] = location }
+    if let raw = m["operations"] {
+        try require(provider == "custom","操作定义仅适用于自定义 API")
+        result["customOperations"] = try validatedOperations(raw,endpoint:endpoint,queryCredential:location == "query" ? header : nil)
+    }
     return result
+}
+
+func validatedOperations(_ raw: Any, endpoint: CustomEndpoint, queryCredential: String?) throws -> [Object] {
+    guard let operations = raw as? [Object], (1...12).contains(operations.count) else { throw Failure("请声明 1 至 12 项操作") }
+    var names = Set<String>()
+    return try operations.map { op in
+        let name = try field(op,"name"), method = try field(op,"method"), suffix = op["path"] as? String ?? ""
+        try require(matches(name,#"[a-z][A-Za-z0-9]{0,31}"#) && names.insert(name).inserted, "请输入唯一的操作名称")
+        try require(!["createVideo","getVideo","renderQR","models","chat","chatStream","inspect"].contains(name),"此操作名称保留给内置服务")
+        try require(["GET","POST"].contains(method), "操作方法支持 GET 或 POST")
+        try require(Set(op.keys).isSubset(of:["name","method","path","fields"]),"操作定义包含未知字段")
+        let target = try CustomEndpoint(endpoint.origin + endpoint.path,pathSuffix:suffix)
+        let fields = op["fields"] as? [String:String] ?? [:]
+        try require((op["fields"] == nil || op["fields"] is [String:String]) && fields.count <= 12,"操作最多声明 12 个参数")
+        var properties = [String:Object]()
+        for (key,type) in fields {
+            try require(matches(key,#"[A-Za-z][A-Za-z0-9_]{0,31}"#) && key.lowercased() != queryCredential?.lowercased(),
+                        "参数名称无效或与鉴权冲突")
+            try require(["string","integer","boolean"].contains(type),"支持 string、integer、boolean 参数")
+            if type == "string" { properties[key] = ["type":type,"maxLength":2048] }
+            else { properties[key] = ["type":type] }
+        }
+        return ["name":name,"method":method,"path":target.path,"input":fields,"inputSchema":schema(properties),
+                "outputSchema":["type":"object"],"cost":"按上游计价"]
+    }
+}
+
+func validateCustomInput(_ input: Object, fields: [String:String]) throws {
+    try require(Set(input.keys) == Set(fields.keys),"参数必须与操作定义一致")
+    for (key,type) in fields {
+        let value = input[key]
+        switch type {
+        case "string":
+            guard let string = value as? String, string.utf8.count <= 2048 else { throw Failure("字符串参数超出 2048 字节或类型不符") }
+        case "integer":
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), value is Int else { throw Failure("操作参数必须是整数") }
+        case "boolean":
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { throw Failure("操作参数必须是布尔值") }
+        default: throw Failure("操作参数类型不受支持")
+        }
+    }
 }
 func request(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
              limit: Int = 1_048_576, endpoint: CustomEndpoint? = nil) throws -> Data {
@@ -141,8 +225,8 @@ func request(_ url: String, header: String? = nil, body: Object? = nil, socket: 
     let rc = kp_request(url, header, payload, socket, limit, endpoint?.literalIP,
                         endpoint?.port ?? 0, &ptr, &length, &status)
     defer { free(ptr) }
-    try require(rc == 0, "上游传输失败；请检查网络、地址策略和响应体积")
-    try require((200..<300).contains(status), "上游 HTTP " + String(status))
+    guard rc == 0 else { throw Failure("上游传输失败，请检查地址或网络后重试",code:"upstream_transport") }
+    guard (200..<300).contains(status) else { throw Failure("上游 HTTP " + String(status),code:"upstream_http") }
     return ptr.map { Data(bytes:$0,count:length) } ?? Data()
 }
 func checkedHeader(_ name: String,_ value: String) throws -> String {

@@ -3,9 +3,16 @@
 #include <curl/curl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
-struct buffer { unsigned char *data; size_t size, limit; };
+struct buffer {
+    unsigned char *data;
+    size_t size, limit;
+    CURL *curl;
+    void *context;
+    kp_stream_receiver receiver;
+};
 int kp_private_ipv4(unsigned int a) {
     return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 ||
            (a >> 16) == 0xc0a8 || ((a >> 22) == 0x191 && a != 0x64646464);
@@ -36,6 +43,18 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
     struct buffer *b = ctx;
     size_t n = size * count;
     if (n > b->limit - b->size) return 0;
+    if (b->receiver) {
+        long status = 0;
+        char *type = NULL;
+        curl_easy_getinfo(b->curl, CURLINFO_RESPONSE_CODE, &status);
+        curl_easy_getinfo(b->curl, CURLINFO_CONTENT_TYPE, &type);
+        b->size += n;
+        if (status < 200 || status >= 300) return n;
+        const size_t marker = sizeof("text/event-stream") - 1;
+        if (!type || strncasecmp(type, "text/event-stream", marker) ||
+            (type[marker] && type[marker] != ';')) return 0;
+        return b->receiver(b->context, src, n) ? n : 0;
+    }
     unsigned char *next = realloc(b->data, b->size + n + 1);
     if (!next) return 0;
     b->data = next;
@@ -43,8 +62,9 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
     b->size += n;
     return n;
 }
-int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
-               const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status) {
+static int transfer(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
+                    const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status,
+                    void *context, kp_stream_receiver receiver) {
     struct endpoint_target target = {.port = bound_port};
     if ((fixture_socket && bound_port) || (bound_ip && !bound_port) || !kp_target_query_allowed(url)) return -1;
     if (bound_ip) {
@@ -59,7 +79,7 @@ int kp_request(const char *url, const char *header, const char *body, const char
     }
     CURL *c = curl_easy_init();
     if (!c) return -1;
-    struct buffer buf = {NULL, 0, limit};
+    struct buffer buf = {.limit = limit, .curl = c, .context = context, .receiver = receiver};
     struct curl_slist *headers = NULL;
     if (header) {
         const char *remaining = header;
@@ -77,7 +97,15 @@ int kp_request(const char *url, const char *header, const char *body, const char
             remaining += size + (remaining[size] == '\n');
         }
     }
-    if (body) headers = curl_slist_append(headers, "Content-Type: application/json");
+    if (body) {
+        struct curl_slist *added = curl_slist_append(headers, "Content-Type: application/json");
+        if (!added) {
+            curl_slist_free_all(headers);
+            curl_easy_cleanup(c);
+            return -1;
+        }
+        headers = added;
+    }
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS, fixture_socket || bound_port ? (CURLPROTO_HTTP | CURLPROTO_HTTPS) : CURLPROTO_HTTPS);
     curl_easy_setopt(c, CURLOPT_PROXY, "");
@@ -100,7 +128,15 @@ int kp_request(const char *url, const char *header, const char *body, const char
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, status);
     curl_slist_free_all(headers);
     curl_easy_cleanup(c);
-    *out = buf.data;
-    *length = buf.size;
+    if (out) *out = buf.data;
+    if (length) *length = buf.size;
     return rc;
+}
+int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
+               const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status) {
+    return transfer(url, header, body, fixture_socket, limit, bound_ip, bound_port, out, length, status, NULL, NULL);
+}
+int kp_stream(const char *url, const char *header, const char *body, size_t limit, const char *bound_ip, unsigned short port,
+              void *context, kp_stream_receiver receiver, long *status) {
+    return transfer(url, header, body, NULL, limit, bound_ip, port, NULL, NULL, status, context, receiver);
 }

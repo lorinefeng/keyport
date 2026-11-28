@@ -1,0 +1,22 @@
+# KeyPort 0.1 当前交付状态
+
+## 已有实测
+
+| 里程碑 | 当前证据 |
+|---|---|
+| 三个真实上游 | OneCLI 派生 Rust 核心进入原生网关。CC Switch 四份预设生成 12 家服务、17 个端点，九个厂商标识进入桌面，配置适配器做 MCP 变更计划与局部合并。Vercel Skills SDK 由桌面调用。固定来源、许可和逐模块判断见[源码研究](upstream.md)。 |
+| 真实非语言服务 | 新版用目录中的 NLR 预设查询站点，缺失和无效凭证都返回 403，公开演示凭证取得真实站点数据。旧版本也有公网 QuickChart PNG 文件。[新版 NLR](evidence/catalog-authenticated-data.json) · [QuickChart PNG](evidence/quickchart.png) |
+| 同一受控鉴权模型 | 两款真实客户端各在新项目和新会话使用同一资源。Claude Code 用 Skill 与 CLI 通过。Codex 读取了 Skill，沙箱内 CLI 返回网关不可用。用明确许可的试验 MCP 工具后取得回执并生成文件。上游使用回环地址和合成凭证。[仅 Skill](evidence/build-6-agent-skill.json) · [含 Codex MCP](evidence/build-6-agent-mcp.json) |
+| 后台与资源协议 | 隔离 XPC 环境下，重启后同一 URI 可用，撤销阻止后续直接调用。CLI 和 MCP 都收到 SSE 文本分块，受控测试覆盖跨事件凭证回显、同端点凭证共享、事务、额度和固定方法。[网关探测](evidence/build-6-gateway-probe.json) |
+| 本地安装候选 | 可从锁定依赖构建 Apple Silicon 应用、检查嵌套签名、打包与复验，输出校验和与 SBOM。目录生成纳入两档 macOS 的 CI 配置。 |
+
+隔离环境 macOS 26.5.1 arm64，热网关执行 30 次独立 CLI describe 的 P95 为 10.68 ms，空闲常驻 RSS 为 11.64 MiB。launchd 强制重启至首次成功 describe 约 9.06 秒。候选包压缩后约 40 MiB。数值对应本机开发候选和该次运行。[原始摘要](evidence/build-6-gateway-probe.json)
+
+## 剩余验收
+
+- **真实账户和正常新会话。** 用户自部署公网 HTTP 服务此前仅验证到未带 Token 的 401。需在单一新版原位安装后，用安全输入框录入该凭证，验证连接、Codex 和 Claude Code 的业务程序独立调用。Codex 还需验证普通会话首次批准 MCP 的体验，以及沙箱外运行生成程序能取得新回执。
+- **原位安装和升级。** 已安装旧版窗口保留导入草稿。新版在本机离屏检查，真实 Dock 图标、Finder 外观、正式后台注册、用户禁用后台、重新登录与安装卸载待走同一安装路径。需要补 VoiceOver、窄窗口及第二台支持设备。
+- **签名与发行。** 本机没有有效 Developer ID 身份。可验证 ad-hoc 签名和解压校验，跨签名钥匙串迁移、Developer ID、公证及双环境升级回滚单独验收。仓库当前无远端，CI 定义本地已执行同源命令，托管运行、公开仓库及发布仍待真实证据。
+- **服务与成本。** 其他厂商预设有源码和类型合同证据，各账户、地区及额度均需实测。OpenAI 兼容自部署支持流式文本，专有协议目前以普通请求为主。Vidu 历史任务在 401 后仍未核实，本次真实非语言替代结果来自 NLR。
+
+下一项整体验收从原位升级开始，用同一个已授权公网模型验证两款 Agent，再检查关窗、撤销和真实 Dock 图标。完成后补录托管 CI、签名和公开交付的对应结果。

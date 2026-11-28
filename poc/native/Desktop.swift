@@ -97,8 +97,10 @@ struct Content: View {
     @State var provider = modelProvider
     @State var slug = ""
     @State var secret = ""
+    @State var sharesCredentialFrom = ""
     @State var origin = ""
     @State var path = ""
+    @State var customOperations = ""
     @State var docs = ""
     @State var header = "Authorization"
     @State var authMode = "bearer"
@@ -118,6 +120,11 @@ struct Content: View {
     @State private var catalogCategory = "全部"
     @State private var resourceAccess = "全部"
     @State private var copiedURI = ""
+    @State private var renameURI = ""
+    @State private var renameVisible = false
+    @State private var displayName = ""
+    @State private var retiringURI = ""
+    @State private var retireVisible = false
     @State private var testFeedback: (text: String, success: Bool)?
     private let libraryPages = [("资源","square.stack"), ("服务目录","square.grid.2x2")]
     private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle")]
@@ -156,6 +163,26 @@ struct Content: View {
             model.refresh()
             model.detected = ""
             for agent in ["codex","claude"] { model.integration("detect",agent,false) }
+        }
+        .alert("编辑显示名称",isPresented:$renameVisible) {
+            TextField("显示名称",text:$displayName)
+            Button("取消",role:.cancel) {}
+            Button("保存") { model.send(["action":"rename","uri":renameURI,"displayName":displayName]) }
+        }
+        .confirmationDialog("退役资源",isPresented:$retireVisible,titleVisibility:.visible) {
+            Button("退役",role:.destructive) { model.send(["action":"retire","uri":retiringURI]) }
+            Button("取消",role:.cancel) {}
+        } message: {
+            Text("退役后这个资源引用会停用。")
+        }
+        .onOpenURL { url in
+            guard url.scheme == "keyport", url.host == "api",
+                  let slug = url.path.split(separator:"/").first, "keyport://api/" + slug == url.absoluteString,
+                  matches(String(slug),#"[a-z][a-z0-9-]{0,47}"#) else { return }
+            tab = "资源"
+            query = url.absoluteString
+            resourceAccess = "全部"
+            model.refresh()
         }
     }
 
@@ -220,7 +247,10 @@ struct Content: View {
         let visible = model.catalog.filter { item in
             let access = item["access"] as? String == "localAgents"
             let matchesAccess = resourceAccess == "全部" || (resourceAccess == "已授权" ? access : !access)
-            return matchesAccess && (filter.isEmpty || ["uri","origin","provider","providerName"].contains {
+            let matchedOperation = (item["operations"] as? [Object] ?? []).contains {
+                ($0["name"] as? String ?? "").localizedCaseInsensitiveContains(filter)
+            }
+            return matchesAccess && (filter.isEmpty || matchedOperation || ["uri","origin","provider","providerName","displayName"].contains {
                 (item[$0] as? String ?? "").localizedCaseInsensitiveContains(filter)
             })
         }
@@ -230,7 +260,7 @@ struct Content: View {
                     ForEach(["全部","已授权","待批准"],id:\.self) { Text($0).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
-                searchField("搜索资源或地址",text:$query).frame(maxWidth:235)
+                searchField("搜索资源、地址或操作",text:$query).frame(maxWidth:235)
             }
             if visible.isEmpty {
                 emptyState(filter.isEmpty ? "暂无资源" : "没有匹配的资源",
@@ -304,7 +334,7 @@ struct Content: View {
     func providerIcon(_ icon: String?,fallback: String) -> some View {
         Group {
             if let icon, matches(icon,#"[a-z][a-z0-9-]*\.svg"#),
-               let image = NSImage(contentsOf:assets.appendingPathComponent("ProviderIcons").appendingPathComponent(icon)) {
+               let image = NSImage(contentsOf:assets.appendingPathComponent("ProviderIcons").appendingPathComponent(String(icon.dropLast(4)) + ".png")) {
                 Image(nsImage:image).resizable().scaledToFit().frame(width:22,height:22)
             } else {
                 Image(systemName:fallback).font(.system(size:15,weight:.medium)).foregroundStyle(accent)
@@ -323,7 +353,7 @@ struct Content: View {
         let provider = resource["provider"] as? String ?? ""
         let access = resource["access"] as? String == "localAgents"
         let address = (resource["origin"] as? String ?? "") + (resource["basePath"] as? String ?? "")
-        let name = String(uri.dropFirst("keyport://api/".count))
+        let name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
         return HStack(alignment:.center,spacing:12) {
             providerIcon((resource["icon"] as? String) ?? ProviderCatalog.provider(provider)?.icon,
                          fallback:provider == modelProvider ? "bubble.left" : (provider == "vidu" ? "video" : "link"))
@@ -345,13 +375,19 @@ struct Content: View {
             }.controlSize(.small).help(copiedURI == uri ? "已复制" : "复制资源引用").accessibilityLabel("复制资源引用")
             if uri != demoURI {
                 Menu {
+                    Button("编辑显示名称") { displayName = name; renameURI = uri; renameVisible = true }
                     Button(access ? "撤销本机 Agent 授权" : "授权本机 Agent") {
                         model.send(["action":"access","uri":uri,"enabled":!access])
                     }
                     if provider != "quickchart" { Button("更新凭证") { editCredential(resource,uri:uri) } }
+                    if provider != "quickchart" && provider != "vidu" {
+                        Button("复用凭证添加资源") { shareCredential(resource,uri:uri) }
+                    }
                     if let source = resource["docs"] as? String, let url = URL(string:source), url.scheme == "https" {
                         Link("打开接口文档",destination:url)
                     }
+                    Divider()
+                    Button("退役资源",role:.destructive) { retiringURI = uri; retireVisible = true }
                 } label: { ActionIcon("ellipsis",fallback:"ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("资源选项")
@@ -362,6 +398,7 @@ struct Content: View {
     func editCredential(_ resource: Object, uri: String) {
         editing = true
         secret = ""
+        sharesCredentialFrom = ""
         slug = String(uri.dropFirst("keyport://api/".count))
         provider = resource["provider"] as? String ?? ""
         endpointID = resource["endpoint"] as? String ?? ""
@@ -370,6 +407,23 @@ struct Content: View {
         testFeedback = nil
         model.note = ""
         tab = "添加资源"
+    }
+    func shareCredential(_ resource: Object, uri: String) {
+        navigate("添加资源")
+        selectProvider(resource["provider"] as? String ?? "custom")
+        secret = ""
+        slug = ""
+        sharesCredentialFrom = uri
+        localAccess = false
+        endpointID = resource["endpoint"] as? String ?? ""
+        origin = (resource["origin"] as? String ?? "") + (resource["basePath"] as? String ?? "")
+        path = ""
+        docs = resource["docs"] as? String ?? ""
+        customOperations = ""
+        let configuration = resource["endpointConfiguration"] as? Object ?? [:]
+        header = configuration["name"] as? String ?? "Authorization"
+        authMode = configuration["authKind"] as? String == "query" ? "query" :
+            (configuration["prefix"] as? String == "Bearer " ? "bearer" : "header")
     }
 
     var form: some View {
@@ -411,7 +465,7 @@ struct Content: View {
                             }
                         }
                         if selectedEndpoint?.auth.kind != "none" && provider != "quickchart" {
-                            formField("API Token") { SecureField("粘贴 Token",text:$secret).textFieldStyle(.roundedBorder) }
+                            credentialField
                         }
                         if editing || provider != "quickchart" {
                             DisclosureGroup("高级设置",isExpanded:$advanced) {
@@ -447,12 +501,15 @@ struct Content: View {
     }
 
     func saveResource() {
+        guard let message = formMessage(editing ? "replace" : "add") else { return }
         saving = true
         testFeedback = nil
-        model.send(formMessage(editing ? "replace" : "add")) { ok in
+        model.send(message) { ok in
             saving = false
             if ok {
                 secret = ""
+                sharesCredentialFrom = ""
+                customOperations = ""
                 editing = false
                 tab = "资源"
                 query = ""
@@ -461,9 +518,10 @@ struct Content: View {
     }
 
     func testResource() {
+        guard let message = formMessage("testConnection") else { return }
         testing = true
         testFeedback = nil
-        model.send(formMessage("testConnection")) { ok in
+        model.send(message) { ok in
             testing = false
             testFeedback = (model.note,ok)
             model.note = ""
@@ -588,6 +646,7 @@ struct Content: View {
     func selectProvider(_ selection: String) {
         guard selection != provider else { return }
         if !usesCustomURL(provider) || !usesCustomURL(selection) { secret = "" }
+        sharesCredentialFrom = ""
         provider = selection
         slug = ""
         endpointID = ProviderCatalog.provider(selection)?.endpoints.first?.id ?? ""
@@ -600,14 +659,24 @@ struct Content: View {
     }
     var canSave: Bool {
         guard model.online && !saving && !testing else { return false }
-        if usesCustomURL(provider) && !editing { return !trimmed(origin).isEmpty && !trimmed(secret).isEmpty }
+        if usesCustomURL(provider) && !editing { return !trimmed(origin).isEmpty && (!trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty) }
         if editing && trimmed(slug).isEmpty { return false }
-        return provider == "quickchart" || selectedEndpoint?.auth.kind == "none" || !trimmed(secret).isEmpty
+        return provider == "quickchart" || selectedEndpoint?.auth.kind == "none" || !trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty
     }
-    func formMessage(_ action: String) -> Object {
-        ["action":action,"localAccess":localAccess,"region":region,"endpoint":endpointID,"provider":provider,"slug":slug,
+    func formMessage(_ action: String) -> Object? {
+        var message: Object = ["action":action,"localAccess":localAccess,"quoteConfirmed":provider == "vidu" && localAccess && !editing,
+         "region":region,"endpoint":endpointID,"provider":provider,"slug":slug,
          "secret":secret,"origin":origin,"path":path,"header":authMode == "bearer" ? "Authorization" : header,
          "docs":docs,"bearer":authMode == "bearer","authLocation":authMode == "query" ? "query" : "header"]
+        if !sharesCredentialFrom.isEmpty { message["shareCredentialFrom"] = sharesCredentialFrom }
+        if provider == "custom" && !editing && !trimmed(customOperations).isEmpty {
+            guard let operations = (try? JSONSerialization.jsonObject(with:Data(customOperations.utf8))) as? [Object] else {
+                testFeedback = ("请粘贴有效的操作定义 JSON 数组。",false)
+                return nil
+            }
+            message["operations"] = operations
+        }
+        return message
     }
     var customFields: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -615,13 +684,17 @@ struct Content: View {
                 TextField("API URL",text:$origin,prompt:Text(provider == modelProvider ? "http://host:port/v1" : "https://api.example.com/status"))
                     .textFieldStyle(.roundedBorder).accessibilityIdentifier("custom-url")
             }
-            formField("API Token") {
-                SecureField("粘贴 Token",text:$secret).textFieldStyle(.roundedBorder)
-            }
+            credentialField
             DisclosureGroup("高级设置",isExpanded:$advanced) {
                 VStack(alignment:.leading,spacing:10) {
                     TextField("资源标识（留空自动生成）",text:$slug)
-                    if provider == "custom" { TextField("附加 GET 路径（可选）",text:$path) }
+                    if provider == "custom" {
+                        TextField("附加路径（可选）",text:$path)
+                        formField("操作定义（可选 JSON）") {
+                            TextEditor(text:$customOperations).font(.system(.caption,design:.monospaced))
+                                .frame(minHeight:52).accessibilityLabel("操作定义 JSON")
+                        }
+                    }
                     TextField("API 文档链接（可选）",text:$docs)
                     Picker("鉴权方式",selection:$authMode) {
                         Text("Bearer Token").tag("bearer")
@@ -636,10 +709,33 @@ struct Content: View {
             }.font(.subheadline)
         }
     }
+    var credentialField: some View {
+        Group {
+            if sharesCredentialFrom.isEmpty {
+                formField("API Token") {
+                    SecureField("粘贴 Token",text:$secret).textFieldStyle(.roundedBorder)
+                }
+            } else {
+                formField("凭证来源") {
+                    HStack {
+                        Text(sharesCredentialFrom).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                        Spacer()
+                        Button("改用新 Token") { sharesCredentialFrom = "" }
+                    }
+                }
+            }
+        }
+    }
     var importScope: String {
         guard localAccess else { return "调用时在「授权」页批准。" }
-        let limits: [String:String] = ["vidu":"允许提交和查询视频。Q1 静音 5 秒，整个验证阶段最多提交一次、上限 1 美元；已占用的预算继续有效。","quickchart":"允许将公开文本发送给 QuickChart 生成二维码 PNG。","deepseek":"允许读取此账号的模型目录。","custom":"允许发送此地址的 GET 请求。",modelProvider:"允许读取模型列表并调用文本对话。"]
-        return (limits[provider] ?? "") + " 可从资源选项撤销。"
+        if provider == "vidu" {
+            return editing ? "允许查询原任务，最多每天 120 次。" :
+                "允许查询视频，并提交一次 5 秒静音 Q1 视频。保存前请核对地区价格及余额，含税总价上限 1 美元。"
+        }
+        if provider == modelProvider || selectedEndpoint.map({ ModelWire(rawValue:$0.wireProtocol) != nil }) == true {
+            return "允许调用文本对话，每天最多 30 次。可随时撤销。"
+        }
+        return "允许调用预设操作，每天最多 120 次。可随时撤销。"
     }
     func navigate(_ page: String) {
         if page == "添加资源" && editing {

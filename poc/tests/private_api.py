@@ -20,6 +20,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         requests.append(("POST", self.path))
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body.get("stream") is True and self.path == "/v1/chat/completions":
+            if self.headers.get("Authorization") != "Bearer synthetic-private-test":
+                self.reply(None)
+                return
+            prompt = body["messages"][0]["content"]
+            parts = ["表格数据已通过受控上游传输。", "这是第二段回复。"] if prompt == "你好" else ["synthetic-", "private-test"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.end_headers()
+            try:
+                for text in parts:
+                    self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": text}}]}) + "\r\n\r\n").encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\r\n\r\n")
+            except BrokenPipeError:
+                pass
+            return
         expected = {"model":"local-test","messages":[{"role":"user","content":"你好"}],"max_tokens":512,"stream":False}
         message = {"choices":[{"message":{"content":"测试回复"}}]} if self.path == "/v1/chat/completions" and body == expected else None
         self.reply(message)
@@ -44,6 +61,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1"
         subprocess.run([str(boundary), "--private-api", url], check=True, timeout=40)
         assert requests == [("GET","/v1"),("GET","/v1/models"),("GET","/v1/models"),
+                            ("POST","/v1/chat/completions"),("POST","/v1/chat/completions"),
                             ("POST","/v1/chat/completions"),("GET","/v1/redirect")], requests
     finally:
         server.shutdown()

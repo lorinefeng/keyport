@@ -43,4 +43,4 @@
 | 抽离重构 | `src/installer.ts`、`src/api/remove.ts`、`src/remove.ts` | SDK 在临时目录完成移除和检查。KeyPort 用归属清单及摘要把改动提交到实际客户端目录，读回验证，保留用户的同名项目与修改。 |
 | 排除 | 远程搜索、下载、市场发现与遥测 | 单份随包 Skill 不需要这些依赖。程序包及依赖在本机安装约 5.8 MiB。PoC 用按需的本地同步脚本，网关不加载这个包。 |
 
-完整来源和 SHA-256 见[来源锁](../upstreams.lock.json)。[网关测试](../poc/scripts/test.sh)覆盖派生 Rust 单元测试和正常出站入口。[独立客户端配置测试](../poc/tests/integration.py)覆盖实际的 Skill 和 MCP 安装卸载。新会话触发、桌面安装及真实账户调用另行实测。
+完整来源和 SHA-256 见[来源锁](../upstreams.lock.json)。[网关测试](../poc/scripts/test.sh)覆盖派生 Rust 单元测试和正常出站入口。[独立客户端配置测试](../poc/tests/integration.py)覆盖实际的 Skill 和 MCP 安装卸载。[发布验收](release-status.md)记录新会话、桌面安装和真实账户调用的各项证据。MiniMax 的国内和国际预设已核对现行 OpenAI 兼容文档。[国内文档](https://platform.minimax.cn/docs/api-reference/text-openai-api) · [国际文档](https://platform.minimax.io/docs/api-reference/text-openai-api)

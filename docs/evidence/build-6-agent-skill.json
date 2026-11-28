@@ -1,0 +1,41 @@
+{
+  "resource": "keyport://api/stock-room-model",
+  "gateway": "独立 XPC 命名空间和原生网关",
+  "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+  "codexTrialToolsApproved": false,
+  "revoked": true,
+  "reports": [
+    {
+      "client": "codex",
+      "version": "codex-cli 0.171.0",
+      "exit": 0,
+      "skillInstalled": true,
+      "skillReadObserved": true,
+      "describeObserved": true,
+      "matchingOutputReceipt": null,
+      "sourceSHA256": null,
+      "outputSHA256": null,
+      "credentialDetected": false,
+      "passed": false,
+      "diagnostics": [
+        "reconnecting",
+        "timed out"
+      ]
+    },
+    {
+      "client": "claude",
+      "version": "2.1.330 (Claude Code)",
+      "exit": 0,
+      "skillInstalled": true,
+      "skillReadObserved": true,
+      "describeObserved": true,
+      "matchingOutputReceipt": "KP-00384b139ce51bd3",
+      "sourceSHA256": "df027472a415d9bd0e4f6e1ac864486b575a47dcd68cf0cb3325f40e15b74828",
+      "outputSHA256": "11b84616b62f8dd62fccf6e7a7055b42ca7742c09e7cd59558ba9cdca5253179",
+      "credentialDetected": false,
+      "passed": true,
+      "diagnostics": []
+    }
+  ],
+  "businessCalls": 3
+}

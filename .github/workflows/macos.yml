@@ -1,0 +1,49 @@
+name: macOS
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    strategy:
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: 安装 Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+      - name: 构建并验证
+        run: |
+          keychain="$RUNNER_TEMP/keyport-tests.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 1800 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          bash poc/scripts/verify.sh
+      - name: 检查 XPC 后台和流式调用
+        run: python3 poc/scripts/agent_resource_trial.py --probe-only --evidence .build/gateway-probe.json
+      - name: 打包并校验
+        run: bash poc/scripts/candidate.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: keyport-${{ matrix.os }}-arm64
+          path: |
+            .build/candidate/
+            .build/gateway-probe.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0

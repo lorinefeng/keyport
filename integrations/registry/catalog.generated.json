@@ -345,7 +345,7 @@
           "id": "cn",
           "label": "中国大陆",
           "protocol": "openai-chat",
-          "documentation": "https://platform.minimax.cn/docs/api-reference/text-openai",
+          "documentation": "https://platform.minimax.cn/docs/api-reference/text-openai-api",
           "models": false,
           "auth": {
             "kind": "header",
@@ -369,7 +369,7 @@
           "id": "global",
           "label": "国际站",
           "protocol": "openai-chat",
-          "documentation": "https://platform.minimax.io/docs/api-reference/text-openai",
+          "documentation": "https://platform.minimax.io/docs/api-reference/text-openai-api",
           "models": false,
           "auth": {
             "kind": "header",

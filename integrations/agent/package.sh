@@ -38,5 +38,5 @@ cat > "$cache/jit.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>
 PLIST
-codesign --force --sign - --options runtime --entitlements "$cache/jit.plist" "$bin/keyport-node"
+codesign --force --sign "${KEYPORT_SIGN_IDENTITY:--}" --options runtime --entitlements "$cache/jit.plist" "$bin/keyport-node"
 "$bin/keyport-node" --version

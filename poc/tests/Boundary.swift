@@ -174,9 +174,45 @@ func denied(_ body: () throws -> Void) throws {
         try require(freeResult["data"] as? String=="ready" && freeResult["access_token"]==nil && freeResult["asset"] as? String=="https://example.com/a","导入授权或响应投影失败")
         let next = try Engine(root:root,service:service,transport:free.transport)
         try require(try next.handle(invoke,admin:false)["data"] as? String=="ready","导入授权未跨实例持久化")
+        try denied { _ = try next.handle(["action":"rename","displayName":"更名","uri":freeURI],admin:false) }
+        let renamed = try next.handle(["action":"rename","displayName":"日常查询","uri":freeURI],admin:true)
+        try require(renamed["uri"] as? String == freeURI && renamed["displayName"] as? String == "日常查询","显示名称变更影响寻址")
+        let stillReady = try next.handle(invoke,admin:false)
+        try require(stillReady["data"] as? String == "ready","更名破坏凭证绑定")
+        let authorizedResource = try next.resource(freeURI)
+        try denied { try next.changeResource(authorizedResource,enabled:true) { throw Failure("中断事务") } }
+        try require(try next.preauthorized(authorizedResource,"read"),"失败的资源事务破坏旧授权")
+        try next.db.put("direct-usage",freeURI+"/read",["day":now()/86400,"used":120])
+        let auditedCount = try next.db.all("audit").count
+        try denied { _ = try next.handle(invoke,admin:false) }
+        try require(try next.db.all("audit").count == auditedCount,"达到额度后仍执行上游请求")
+        _ = try next.handle(["action":"access","enabled":true,"uri":freeURI],admin:true)
+        try denied { _ = try next.handle(invoke,admin:false) }
         try denied { _ = try next.handle(["action":"access","enabled":true,"uri":freeURI],admin:false) }
         _ = try next.handle(["action":"access","enabled":false,"uri":freeURI],admin:true)
         try require(try next.handle(invoke,admin:false)["state"] as? String=="awaiting_approval","撤销后仍然直通")
+        var share = config
+        share["slug"] = "shared"
+        share["secret"] = nil
+        share["shareCredentialFrom"] = freeURI
+        try denied { _ = try next.handle(share,admin:false) }
+        var wrongOrigin = share
+        wrongOrigin["origin"] = "https://different.example.com"
+        try denied { _ = try next.handle(wrongOrigin,admin:true) }
+        let second = try next.handle(share,admin:true)
+        let secondURI = try field(second,"uri")
+        let secondReference = try field(next.resource(secondURI),"credentialRef")
+        let ownReference = try field(authorizedResource,"credentialRef")
+        let stored = try decode(vault.read(secondReference))
+        try require(stored["shared"] as? String == ownReference && stored["secret"] == nil,"重复保存了共享凭证")
+        _ = try next.handle(["action":"retire","uri":freeURI],admin:true)
+        let sharedCall = try next.handle(["action":"invoke","uri":secondURI,"operation":"read"],admin:false)
+        try require(sharedCall["data"] as? String == "ready","原资源退役时丢失仍被引用的凭证")
+        _ = try next.handle(["action":"retire","uri":secondURI],admin:true)
+        try denied { _ = try vault.read(ownReference) }
+        try denied { _ = try next.handle(config,admin:true) }
+        print("PASS 同端点共享凭证、跨主机阻断和最后一个引用退役清理")
+        print("PASS 名称可改、旧 URI 不可复用、日额度不可通过重新授权重置、中断事务保留旧授权")
         print("PASS 导入时一次授权、普通调用直接返回、重启可用、响应投影与桌面撤销")
         let invalid = try Engine(root:root,service:service) { _,_,_,_,_,_ in throw Failure("上游 HTTP 401") }
         try denied { _ = try invalid.handle(["action":"add","provider":"vidu","slug":"invalid","secret":secret,"localAccess":true],admin:true) }
@@ -221,6 +257,16 @@ func denied(_ body: () throws -> Void) throws {
         try require(models["models"] as? [String] == ["local-test"],"未返回自部署模型")
         let chat = try engine.handle(["action":"invoke","uri":modelURI,"operation":"chat","input":["model":"local-test","prompt":"你好"]],admin:false)
         try require(chat["text"] as? String == "测试回复","未返回模型回复")
+        var segments = [String]()
+        var streamCall: Object = ["action":"invoke","uri":modelURI,"operation":"chatStream","input":["model":"local-test","prompt":"你好"]]
+        let output = try engine.handle(streamCall,admin:false) { segments.append($0["text"] as? String ?? "") }
+        try require(segments.count >= 2 && segments.joined() == output["text"] as? String &&
+                    output["text"] as? String == "表格数据已通过受控上游传输。这是第二段回复。","流式响应缺帧或数据顺序错误")
+        segments.removeAll()
+        streamCall["input"] = ["model":"local-test","prompt":"安全检查"]
+        try denied { _ = try engine.handle(streamCall,admin:false) { segments.append($0["text"] as? String ?? "") } }
+        try require(segments.isEmpty,"分块响应泄露了合成凭证")
+        print("PASS 实际回环 SSE 分块、增量输出和跨事件凭证回显拒绝")
         try denied { _ = try engine.handle(["action":"invoke","uri":modelURI,"operation":"chat",
                                            "input":["model":"local-test","prompt":"你好","url":"http://example.com"]],admin:false) }
         let redirect = try CustomEndpoint(url + "/redirect")
@@ -307,6 +353,13 @@ func denied(_ body: () throws -> Void) throws {
             case "https://example.com/records?access_key=" + secret:
                 try require(header == nil && body == nil,"查询参数鉴权错误地附加了其他凭证")
                 return try bytes(["count":1,"refresh_token":"other-token"])
+            case "https://example.com/v2/write":
+                try require(header == "Authorization: Bearer " + secret && body?["enabled"] as? Bool == true && body?["count"] as? Int == 2,
+                            "自定义 POST 路径、鉴权或字段不正确")
+                return try bytes(["accepted":true])
+            case "https://example.com/v2/status":
+                try require(body == nil,"只读连接测试意外携带请求体")
+                return try bytes(["accepted":true])
             default: throw Failure("目录请求未绑定预期端点")
             }
         }
@@ -330,6 +383,26 @@ func denied(_ body: () throws -> Void) throws {
         let result = try e.handle(["action":"invoke","uri":uri,"operation":"read"],admin:false)
         try require(result["count"] as? Int == 1 && result["refresh_token"] == nil && paths.count == 5,"查询注入或脱敏实际链路未通过")
         print("PASS 生成目录与四种模型协议真实网关入口，合成凭证按请求注入与响应脱敏")
+        var config: Object = ["action":"add","provider":"custom","origin":"https://example.com/v2","secret":secret,"localAccess":true,
+                              "operations":[["name":"writeCount","method":"POST","path":"/write","fields":["count":"integer","enabled":"boolean"]],
+                                            ["name":"readStatus","method":"GET","path":"/status"]] as [Object]]
+        var test = config
+        test["action"] = "testConnection"
+        _ = try e.handle(test,admin:true)
+        let multi = try e.handle(config,admin:true)
+        let ref = try field(multi,"uri")
+        uris.append(ref)
+        try require((multi["operations"] as? [Object])?.first?["inputSchema"] != nil,"操作描述缺少 Schema")
+        let flags: Object = ["enabled":true,"count":2]
+        let call: Object = ["action":"invoke","uri":ref,"operation":"writeCount","input":flags]
+        try require(try e.handle(call,admin:false)["accepted"] as? Bool == true,"自定义 POST 调用未成功")
+        var disallowed = call
+        disallowed["input"] = ["enabled":true,"count":true]
+        try denied { _ = try e.handle(disallowed,admin:false) }
+        config["operations"] = [["name":"escape","method":"GET","path":"/../outside"]]
+        try denied { _ = try e.handle(config,admin:true) }
+        try require(paths.count == 7,"未批准的请求或测试连接触发了额外出站")
+        print("PASS 自定义资源同时声明 GET 与 POST，类型、路径和只读测试均由网关检查")
     }
 
     static func acceptedVideo(in root: URL, media: Data) throws {

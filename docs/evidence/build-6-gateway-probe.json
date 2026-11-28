@@ -1,0 +1,18 @@
+{
+  "resource": "keyport://api/stock-room-model",
+  "gateway": "独立 XPC 命名空间和原生网关",
+  "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+  "codexTrialToolsApproved": false,
+  "revoked": true,
+  "probe": {
+    "describes": 30,
+    "describeP95Millis": 10.68,
+    "idleGatewayMiB": 11.64,
+    "gatewayRestartMillis": 9055.47,
+    "gatewayRestartObserved": true,
+    "cliStreamEvents": 2,
+    "mcpStreamEvents": 2
+  },
+  "reports": [],
+  "businessCalls": 0
+}

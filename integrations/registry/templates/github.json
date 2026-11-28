@@ -1,0 +1,12 @@
+{
+  "$schema": "../template.schema.json",
+  "version": 1,
+  "id": "github",
+  "name": "GitHub",
+  "category": "SaaS",
+  "baseURL": "https://api.github.com",
+  "documentation": "https://docs.github.com/en/rest/users/users#get-the-authenticated-user",
+  "path": "/user",
+  "auth": { "kind": "header", "name": "Authorization", "prefix": "Bearer " },
+  "icon": "github.svg"
+}
