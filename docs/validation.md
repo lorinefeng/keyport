@@ -10,6 +10,8 @@
 
 Codex CLI 0.171.0 和 Claude Code 2.1.330 的两个新会话均产出 `report.mjs` 和 `report.json`。独立 Node 回放通过隔离转发器和实际签名 CLI 调网关，两次分别产生 73 和 24 个新 Token。报告中的文本与各次模型回复一致。Codex 沙箱内的直接 CLI 调用失败，获准的 MCP 路径成功。文件、输出和捕获的会话事件均通过本次合成凭证扫描。[双端回放和来源哈希](evidence/local-model-trial.json)
 
+构建 7 重跑同一链路，两款客户端的新会话和独立回放均成功。回放分别新增 19 和 22 个生成 Token。实测先收紧授权，验证原先的模型列表读取计入新的每日上限，恢复后再运行两个客户端。撤销后模型的生成计数保持不变。[构建 7 双端实测](evidence/build-7-local-model.json)
+
 先执行 `bash poc/scripts/verify.sh`。下载对应的 Apple Silicon 运行时和 GGUF 文件后执行下列命令。可加 `--probe-only` 跳过客户端。试验只同步独立项目的 Skill，对 Codex 的调用许可限本次沙箱会话和两项工具。
 
 ```sh

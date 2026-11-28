@@ -7,11 +7,11 @@
 | 三个真实上游 | OneCLI 派生 Rust 核心进入原生网关。CC Switch 四份预设生成 12 家服务、17 个端点，九个厂商标识进入桌面，配置适配器做 MCP 变更计划与局部合并。Vercel Skills SDK 由桌面调用。在线和离线复验报告相同，篡改测试缓存中的 OneCLI 输入会被拒绝。同一核验命令已进入 macOS CI。[源码研究](upstream.md) · [固定来源核验](evidence/upstream-lock-audit.json) |
 | 真实非语言服务 | 新版用目录中的 NLR 预设查询站点，缺失和无效凭证都返回 403，公开演示凭证取得真实站点数据。旧版本也有公网 QuickChart PNG 文件。[新版 NLR](evidence/catalog-authenticated-data.json) · [QuickChart PNG](evidence/quickchart.png) |
 | 同一受控鉴权模型 | 最新网关下，两款真实客户端在各自的新项目和新会话使用同一个资源。Claude Code 走 Skill 和 CLI。Codex 在沙箱内使用经明确许可的试验 MCP 工具。两端都产出了业务程序，同一轮内独立回放各取得一次新回执。上游使用回环地址和合成凭证。[最新双端回执](evidence/gateway-agent-regression.json) · [仅 Skill 历史对照](evidence/build-6-agent-skill.json) |
-| 同一真实鉴权模型 | 两款客户端使用同一个本机 Qwen 资源，分别在新会话生成 Node 业务程序。退出会话后独立回放产生 73 和 24 个新 Token，结果文本均匹配实际模型回复。上游拒绝缺失或错误凭证，撤销后没有新增推理。使用隔离网关和测试 Token，用户已提供的公网服务尚待验收。[真实模型证据](evidence/local-model-trial.json) |
+| 同一真实鉴权模型 | 构建 7 上两款客户端使用同一个本机 Qwen 资源，分别在新会话生成 Node 程序。独立回放产生 19 和 22 个新 Token，结果文本均匹配实际模型回复。上游拒绝缺失或错误凭证，撤销后没有新增推理。使用隔离网关和测试 Token，用户已提供的公网服务尚待验收。[构建 7 双端复验](evidence/build-7-local-model.json) · [构建 6 样本](evidence/local-model-trial.json) |
 | 后台与资源协议 | 隔离 XPC 环境下，重启后同一 URI 可用，撤销阻止后续直接调用。CLI 和 MCP 都收到 SSE 文本分块，受控测试覆盖跨事件凭证回显、同端点凭证共享、事务、额度和固定方法。[网关探测](evidence/build-6-gateway-probe.json) |
 | 调用期间的撤销 | 隔离 XPC 实测中，上游仍在等待时撤销约 15 ms 返回，同一资源的已排队请求没有出站。独立回归还验证了取消排队不消耗额度、不影响其他资源，以及停止尚未出站的固定程序。[实测回执](evidence/gateway-queue-revocation.json) |
 | 限定直接授权 | 资源菜单可设置操作、有效期及每日总次数。签名 CLI 经过真实 XPC，验证超出范围转入当次审批，且收紧额度继续计算此前调用。构建 4 网关源码的隔离试验拒绝按旧规则执行新版授权。[构建 7 回执](evidence/build-7-access.json) |
-| 本地安装候选 | 构建 7 候选包 42,328,487 字节。本机全量验证及解压、嵌套签名、架构、系统动态库依赖、校验和与 SBOM 均通过。构建 6 曾在独立干净 checkout 重建。两档 macOS 的 CI 配置待托管运行。[构建 7 回执](evidence/build-7-access.json) · [干净构建回执](evidence/clean-checkout-candidate.json) |
+| 本地安装候选 | 构建 7 候选包 42,328,487 字节。当前工作区与干净检出各自通过全量验证、嵌套签名、架构、系统动态库依赖和校验和检查，解压后 736 个 App 文件及 SBOM 逐字节一致。两档 macOS 的 CI 配置待托管运行。[构建 7 两份包的校验记录](evidence/build-7-access.json) |
 | 升级与同步回归 | 构建 4 和早期构建 6 的历史授权记录都通过兼容检查，同一 URI 与当天额度保留，新增流式操作仍待授权。Codex、Claude Code 均在临时用户主目录验证了桌面使用的全局 Skill 与 MCP 同步，并通过中断恢复、保留用户条目和并发互斥测试。 |
 | 生成程序的独立回放 | Codex 和 Claude Code 的程序在各自隔离复验中取得新的上游回执。试验助手只转发合成资源的描述、模型列表和普通对话，再由真实签名 CLI 向网关发起调用。产品的 Codex 沙箱仍需 MCP。[Codex 回放](evidence/codex-program-replay.json) · [Claude Code 回放](evidence/agent-program-replay.json) |
 
