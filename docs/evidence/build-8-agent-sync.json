@@ -53,5 +53,12 @@
     },
     "reports": [],
     "businessCalls": 1
+  },
+  "cleanBuild": {
+    "sourceCommit": "ea84c4fc8cd837d7a83c1fd4ffae2955de9971f8",
+    "sha256": "6786d58fa6dcbae56b4562467be8bf86b294fdfd134db8edd3243da45938a096",
+    "sameAppFiles": 736,
+    "differentAppFiles": [],
+    "sbomMatched": true
   }
 }

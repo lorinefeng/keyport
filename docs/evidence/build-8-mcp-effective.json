@@ -1,0 +1,133 @@
+{
+  "build": 8,
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "inference": {
+    "runtime": "llama.cpp b12830",
+    "runtimeCommit": "f16e79da8",
+    "runtimeArchiveSHA256": "9197a0fcfdd0709055dda34f1dc8269e2b8dbf0e49343ce5f36326a849ef7ccd",
+    "model": "Qwen2.5-0.5B-Instruct",
+    "file": "qwen2.5-0.5b-instruct-q4_0.gguf",
+    "fileCommit": "2e50b77b0eee3083842019e257b74854323d880a",
+    "modelSHA256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+  },
+  "syncedConfigTrial": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": true,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 12.38,
+      "idleGatewayMiB": 15.3,
+      "gatewayRestartMillis": 9068.22,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 15,
+      "mcpStreamEvents": 15,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "exampleModelText": "A warehouse with 24 items is a common sight in many warehouses around the world, where various items are stored and organized for efficient storage and retrieval.",
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true,
+          "appServer": {
+            "effectiveConfigMatchesSync": true,
+            "discoveredKeyPortTools": true,
+            "invokedKeyPortTool": true,
+            "receivedModelText": true,
+            "generatedTokens": 221
+          }
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      }
+    },
+    "reports": [
+      {
+        "client": "claude",
+        "version": "2.1.330 (Claude Code)",
+        "exit": 0,
+        "usedGeneratedMCPConfig": true,
+        "generatedMCPConfigPresent": true,
+        "skillInstalled": true,
+        "skillReadObserved": true,
+        "describeObserved": true,
+        "matchingOutputReceipt": null,
+        "sourceSHA256": "64348970e1e5c8f7e91244dfe4b9b5349938712833100bc0929e5d0cf7d66fb3",
+        "outputSHA256": "e46bed35725a592ddb0bef3f0f05ca918750ade2bda9cc6b989f610924b0b53f",
+        "credentialDetected": false,
+        "passed": true,
+        "attempts": [],
+        "diagnostics": [],
+        "generatedTokensDuringSession": 22,
+        "independentProgramRun": {
+          "sourceAvailable": true,
+          "exit": 0,
+          "outputSHA256": "e46bed35725a592ddb0bef3f0f05ca918750ade2bda9cc6b989f610924b0b53f",
+          "credentialDetected": false,
+          "newUpstreamReceipt": true,
+          "newGeneratedTokens": 22,
+          "modelReplyMatchesReport": true
+        }
+      }
+    ],
+    "chatAuthMissingAndIncorrectHTTPStatus": [
+      401,
+      401
+    ],
+    "generatedTokens": 361,
+    "tokensGeneratedAfterRevocation": 0
+  },
+  "codexAutonomousSession": {
+    "client": "codex",
+    "version": "codex-cli 0.171.0",
+    "exit": 1,
+    "usedGeneratedMCPConfig": false,
+    "generatedMCPConfigPresent": true,
+    "skillInstalled": true,
+    "skillReadObserved": true,
+    "describeObserved": true,
+    "matchingOutputReceipt": null,
+    "sourceSHA256": null,
+    "outputSHA256": null,
+    "credentialDetected": false,
+    "passed": false,
+    "attempts": [
+      {
+        "type": "command_execution",
+        "exit": 0,
+        "status": "completed",
+        "gatewayUnavailable": true,
+        "quotaExceeded": false
+      },
+      {
+        "type": "command_execution",
+        "exit": 1,
+        "status": "failed",
+        "gatewayUnavailable": true,
+        "quotaExceeded": false
+      }
+    ],
+    "diagnostics": [
+      "reconnecting",
+      "usage limit",
+      "timed out"
+    ],
+    "generatedTokensDuringSession": 0,
+    "independentProgramRun": {
+      "newUpstreamReceipt": false,
+      "sourceAvailable": false
+    }
+  }
+}

@@ -23,6 +23,10 @@ python3 poc/scripts/agent_resource_trial.py --mcp-codex \
 
 构建 8 的常规探测先在临时用户主目录用随包同步程序写入配置。随后按配置启动 MCP，完成初始化、工具列表和模型列表读取。本机两款客户端的原生 `mcp get` 也读回了两条记录。实际客户端可用时，添加 `--mcp-claude` 可与 Codex 一起验证按同步生成的配置调用。具体工具批准限在试验会话内。
 
+对 Codex 还可单独以 `--probe-only --codex-app-server` 验证同步后的生效配置。在隔离的 `CODEX_HOME` 启动本机 App Server，用协议读取生效配置、建立临时会话、列出 MCP 工具并执行只读模型查询。指定本机模型时再检查实际生成回复和上游计数。此项覆盖客户端工具链，Codex 自主会话的业务结果单独记录。[Codex App Server 协议](https://learn.chatgpt.com/docs/app-server)
+
+在同一隔离模型服务上，同步生成的配置使 Codex App Server 直接请求文本对话并新增 221 个生成 Token，Claude Code 的独立程序回放取得新增 22 个生成 Token，文件内容与模型回复匹配。另一次 Codex 自主会话在重连、额度提示和超时后退出。[构建 8 实测与未通过回执](evidence/build-8-mcp-effective.json)
+
 ## 2026-11-28 构建 5
 
 新版移除了自定义 HTTP 地址必须为私网 IPv4 的入口限制。实际调用用户提供的公网服务的 `/v1/models`，通过新版网关使用的同一 C 传输实现，连接和 HTTP 往返成功。未发送 Token 时，上游返回 401，因此此项仅能证明传输路径和鉴权响应，带凭证的真实会话另行验收。

@@ -19,6 +19,7 @@ from threading import Event, Thread
 from time import perf_counter, sleep, time
 import tomllib
 
+from codex_config_probe import probe as codex_app_server_probe
 from llama_fixture import llama_server
 
 base = Path(__file__).resolve().parents[2]
@@ -34,6 +35,7 @@ revocation_requests = []
 parser = argparse.ArgumentParser()
 parser.add_argument("--mcp-codex", action="store_true")
 parser.add_argument("--mcp-claude", action="store_true")
+parser.add_argument("--codex-app-server", action="store_true", help="使用本机 Codex App Server 探测生效配置及工具调用")
 parser.add_argument("--probe-only", action="store_true", help="验证后台和调用面，无需运行真实 Agent")
 parser.add_argument("--client", choices=("codex", "claude"), action="append", help="单独复验指定客户端")
 parser.add_argument("--llama-server", type=Path, help="可选的本地 llama-server 可执行文件")
@@ -388,7 +390,7 @@ def install_agent_config(agent, home, helper, *, project=None):
     return env, entry
 
 
-def native_config_probe(home, cli, helper):
+def native_config_probe(home, cli, helper, model=None):
     home.mkdir()
     verified = {}
     for client in ("codex", "claude"):
@@ -410,6 +412,13 @@ def native_config_probe(home, cli, helper):
         assert session[2]["structuredContent"] == {"models": ["stock-room"]} and token not in answer
         verified[client] = {"nativeConfigReadback": observed, "mcpStartedFromSyncedConfig": True,
                             "modelListReachedGateway": True}
+        if client == "codex" and args.codex_app_server:
+            before = model.tokens() if model else None
+            app_server = codex_app_server_probe(env, home, uri, cli, token, with_inference=model is not None)
+            if model:
+                app_server["generatedTokens"] = model.tokens() - before
+                assert app_server["generatedTokens"] > 0, "Codex App Server 调用没有触发实际推理"
+            verified[client]["appServer"] = app_server
     return verified
 
 
@@ -531,7 +540,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
             probe = gateway_probe(cli, model)
             probe.update(scoped_access_probe(cli, admin))
-            probe["syncedClientConfig"] = native_config_probe(root / "agent-home", cli, helper)
+            probe["syncedClientConfig"] = native_config_probe(root / "agent-home", cli, helper, model)
             if model is None:
                 probe.update(revocation_probe(cli, admin))
             reports = []
