@@ -1,0 +1,113 @@
+{
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "developmentImage": {
+    "build": 10,
+    "variant": "development",
+    "file": "KeyPort-0.1.0-macOS-arm64-development.dmg",
+    "bytes": 47426520,
+    "sha256": "282966ed90665edc4f823be05accc6549ddea4e9c5c7fb23a5f300f852f26ffb",
+    "appFilesAndLinks": 736,
+    "sourceAndCopiedAppMatched": true,
+    "readOnlyMountVerified": true,
+    "applicationsLinkVerified": true,
+    "runtimeFromCopy": {
+      "mcpTools": [
+        "keyport_describe",
+        "keyport_invoke",
+        "keyport_list",
+        "keyport_result"
+      ],
+      "bundledNodeVersion": "v24.22.3"
+    },
+    "developerIDVerified": false,
+    "notarization": "not_submitted"
+  },
+  "candidateZip": {
+    "file": "KeyPort-0.1.0-macOS-arm64.zip",
+    "sha256": "24f3244ec34f976f155c29fd1993768d7620d2a75879db683560300d71d32a63",
+    "bytes": 42363967
+  },
+  "verification": {
+    "verifyShellExitCode": 0,
+    "rustUnitChecks": 12,
+    "passMarkers": 32,
+    "offlineUpstreamLockVerified": true,
+    "existingCredentialAndAccessBindingPreserved": true,
+    "otherSignedExecutableDeniedWithoutPrompt": true,
+    "keychainPromptOutcomesSimulated": [
+      "success",
+      "one_time_permission",
+      "cancelled",
+      "item_missing",
+      "integrity_failure"
+    ],
+    "productionUpgradeAndPersistentSystemConsentTested": false
+  },
+  "isolatedGatewayTrialFromImage": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": false,
+    "copiedAppFromDiskImage": true,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 14.12,
+      "idleGatewayMiB": 15.39,
+      "gatewayRestartMillis": 10110.38,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 15,
+      "mcpStreamEvents": 15,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "exampleModelText": "A warehouse with 24 items is a common sight in many warehouses around the world, where various items are stored and organized for efficient storage and retrieval.",
+      "keychainRecovery": {
+        "afterRestart": true,
+        "existingAuthorizationPreserved": true,
+        "silentReadVerified": true
+      },
+      "offlineStatusMatched": true,
+      "offlineCode": "gateway_unavailable",
+      "offlineRegistration": "component_missing",
+      "registrationWithBundledHelper": "not_discovered",
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true,
+          "appServer": {
+            "effectiveConfigMatchesSync": true,
+            "discoveredKeyPortTools": true,
+            "invokedKeyPortTool": true,
+            "receivedModelText": true,
+            "generatedTokens": 221
+          }
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      }
+    },
+    "reports": [],
+    "chatAuthMissingAndIncorrectHTTPStatus": [
+      401,
+      401
+    ],
+    "generatedTokens": 317,
+    "tokensGeneratedAfterRevocation": 0
+  },
+  "localInstallation": {
+    "installedBuildDuringVerification": 4,
+    "originalAppAndDraftPreserved": true,
+    "upgradePreflightBlockers": ["前台仍在运行", "后台仍在运行", "后台项仍已加载"],
+    "validSigningIdentities": 0
+  }
+}

@@ -577,6 +577,14 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                    "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True})
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
             probe = gateway_probe(cli, model)
+            before = json.loads(run([cli, "describe", uri]))
+            restored = json.loads(admin({"action": "restoreCredentialAccess", "uri": uri}))
+            after = json.loads(run([cli, "describe", uri]))
+            assert restored == {"message": "钥匙串访问已可用"} and before == after
+            assert after["access"] == "localAgents" and "hasCredential" not in after
+            assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
+            probe["keychainRecovery"] = {"afterRestart": True, "existingAuthorizationPreserved": True,
+                                         "silentReadVerified": True}
             probe.update(offline)
             probe.update(scoped_access_probe(cli, admin))
             probe["syncedClientConfig"] = native_config_probe(root / "agent-home", cli, helper, model)

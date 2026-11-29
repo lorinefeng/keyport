@@ -15,6 +15,7 @@ codesign -f -s - -i org.keyport.test.other "$out/other-identity"
 "$out/boundary" "$PWD/../tests/fixtures/controlled.mp4"
 "$out/boundary" --catalog
 "$out/boundary" --legacy-access
+"$out/boundary" --keychain-recovery
 "$out/boundary" --local-access
 "$out/boundary" --gateway-registration
 "$out/boundary" --queued-revocation

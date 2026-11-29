@@ -59,6 +59,20 @@ final class Vault {
         defer { interactive = false; SecKeychainSetUserInteractionAllowed(false) }
         return try action()
     }
+    func restoreAccess(_ verify: () throws -> Void) throws {
+        do {
+            try verify()
+            return
+        } catch let error as Failure where error.code == "keychain_access_denied" {
+            try withUserPresence(verify)
+        }
+        do {
+            try verify()
+        } catch let error as Failure where error.code == "keychain_access_denied" {
+            throw Failure("网关仍无法后台读取。若 macOS 提供「始终允许」，请重新恢复并选择该项。",
+                          code:"keychain_access_denied")
+        }
+    }
     func base(_ account: String) -> [String: Any] {
         [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:account,
          kSecAttrSynchronizable as String:false]
@@ -87,7 +101,18 @@ final class Vault {
         query[kSecUseAuthenticationContext as String] = context
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { throw Failure("钥匙串锁定或身份未获授权") }
+        guard status == errSecSuccess, let data = item as? Data else {
+            switch status {
+            case errSecInteractionNotAllowed, errSecInteractionRequired, errSecAuthFailed:
+                throw Failure("钥匙串当前无法读取，请在 KeyPort 的资源菜单恢复访问。",code:"keychain_access_denied")
+            case errSecItemNotFound:
+                throw Failure("钥匙串条目缺失，请在 KeyPort 更新凭证或重新设置授权。",code:"keychain_item_missing")
+            case errSecUserCanceled:
+                throw Failure("已取消钥匙串访问",code:"keychain_access_cancelled")
+            default:
+                throw Failure("读取钥匙串失败",code:"keychain_read_failed")
+            }
+        }
         return data
     }
     func remove(_ account: String) { SecItemDelete(base(account) as CFDictionary) }

@@ -29,6 +29,10 @@ func denied(_ body: () throws -> Void) throws {
             try localAccess()
             return
         }
+        if args.dropFirst() == ["--keychain-recovery"] {
+            try keychainRecovery()
+            return
+        }
         if args.dropFirst() == ["--gateway-registration"] {
             let statuses: [(SMAppService.Status,String)] = [
                 (.notRegistered,"not_registered"), (.requiresApproval,"approval_required"),
@@ -56,9 +60,12 @@ func denied(_ body: () throws -> Void) throws {
             return
         }
         if args.count == 4 && args[1] == "probe" {
-            let canRead = (try? Vault(service:args[2]).read(args[3])) != nil
-            print(canRead ? "其他签名可读" : "其他签名被拒绝")
-            exit(canRead ? 1 : 0)
+            let result = Result { try Vault(service:args[2]).read(args[3]) }
+            guard case .failure(let error) = result, (error as? Failure)?.code == "keychain_access_denied" else {
+                throw Failure("其他签名读取未得到预期的系统访问拒绝")
+            }
+            print("其他签名被无交互拒绝")
+            return
         }
         if args.count == 2 && args[1] == "xpc" {
             try require(try rpc(["action":"list"])["resources"] != nil,"测试进程无法连接公共 XPC")
@@ -237,6 +244,9 @@ func denied(_ body: () throws -> Void) throws {
         let stored = try decode(vault.read(secondReference))
         try require(stored["shared"] as? String == ownReference && stored["secret"] == nil,"重复保存了共享凭证")
         _ = try next.handle(["action":"retire","uri":freeURI],admin:true)
+        let recoveredShared = try next.handle(["action":"restoreCredentialAccess","uri":secondURI],admin:true)
+        try require(recoveredShared.keys.sorted() == ["message"] && bytes(decode(vault.read(secondReference))) == bytes(stored),
+                    "恢复更改了共享凭证绑定")
         let sharedCall = try next.handle(["action":"invoke","uri":secondURI,"operation":"read"],admin:false)
         try require(sharedCall["data"] as? String == "ready","原资源退役时丢失仍被引用的凭证")
         _ = try next.handle(["action":"retire","uri":secondURI],admin:true)
@@ -394,6 +404,12 @@ func denied(_ body: () throws -> Void) throws {
             return try bytes(["choices":[["message":["content":"合成升级回执"]]]])
         }
         let chat: Object = ["action":"invoke","uri":uri,"operation":"chat","input":["model":"legacy-model","prompt":"合成升级检查"]]
+        let recovery: Object = ["action":"restoreCredentialAccess","uri":uri]
+        try denied { _ = try upgraded.handle(recovery,admin:false) }
+        let receipt = try upgraded.handle(recovery,admin:true)
+        try require(receipt.keys.sorted() == ["message"],"恢复接口返回了额外字段")
+        try require(try legacy.get("access",uri)?["seal"] as? String == seal &&
+                    bytes(upgraded.resource(uri)) == bytes(r) && injected.isEmpty,"恢复修改了旧绑定或发起了上游调用")
         let info = try upgraded.handle(["action":"describe","uri":uri],admin:false)
         try require(info["uri"] as? String == uri && info["access"] as? String == "localAgents","旧引用或资源授权丢失")
         try require(try upgraded.handle(chat,admin:false)["text"] as? String == "合成升级回执","旧版普通对话未延续")
@@ -416,6 +432,49 @@ func denied(_ body: () throws -> Void) throws {
         _ = try upgraded.handle(["action":"retire","uri":uri],admin:true)
         try require(try upgraded.db.get("direct-usage",uri + "/chat")?["used"] as? Int == 3,"兼容授权或轮换重置了当天额度")
         print("PASS 构建 4 与初版构建 6 的授权兼容、旧引用和额度保留、新操作需审批、凭证可轮换")
+    }
+
+    static func keychainRecovery() throws {
+        // 用确定性回执覆盖系统弹窗分支，自动测试不打断当前桌面。
+        let vault = Vault(service:"org.keyport.test.recovery." + UUID().uuidString)
+        let deniedBySystem = Failure("合成系统拒绝",code:"keychain_access_denied")
+        for persists in [false,true] {
+            var checks = 0
+            let result = Result {
+                try vault.restoreAccess {
+                    checks += 1
+                    if checks == 1 || (checks == 3 && !persists) { throw deniedBySystem }
+                }
+            }
+            try require(checks == 3,"恢复没有在系统确认后复查后台读取")
+            switch result {
+            case .success: try require(persists,"临时许可被识别为可后台读取")
+            case .failure(let error):
+                try require(!persists && (error as? Failure)?.code == "keychain_access_denied","恢复回执不正确")
+            }
+        }
+        for code in ["keychain_item_missing","operation_failed"] {
+            var checks = 0
+            let result = Result {
+                try vault.restoreAccess {
+                    checks += 1
+                    throw Failure("合成无效数据",code:code)
+                }
+            }
+            guard case .failure(let error) = result else { throw Failure("无效数据通过恢复") }
+            try require(checks == 1 && (error as? Failure)?.code == code,"无效数据触发系统确认")
+        }
+        var checks = 0
+        let result = Result {
+            try vault.restoreAccess {
+                checks += 1
+                if checks == 1 { throw deniedBySystem }
+                throw Failure("合成取消",code:"keychain_access_cancelled")
+            }
+        }
+        guard case .failure(let error) = result else { throw Failure("取消后返回成功") }
+        try require(checks == 2 && (error as? Failure)?.code == "keychain_access_cancelled","取消后进行了额外复查")
+        print("PASS 钥匙串恢复回执覆盖持久许可、临时许可、缺失、损坏和取消")
     }
 
     static func localAccess() throws {

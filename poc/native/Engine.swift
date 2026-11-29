@@ -71,7 +71,8 @@ final class Engine {
     func info(_ r: Object, includeConfiguration: Bool = false) throws -> Object {
         var d = descriptor(r)
         let uri = try field(r,"uri")
-        let policy = try? accessPolicy(r)
+        let policyResult = Result { try accessPolicy(r) }
+        let policy = (try? policyResult.get()) ?? nil
         let authorized = policy.map(accessOperations) ?? []
         let enabled = !authorized.isEmpty && (policy?["expiresAt"] as? Int ?? Int.max) > now()
         d["access"] = uri == demoURI || enabled ? "localAgents" : "approval"
@@ -80,6 +81,10 @@ final class Engine {
         if let name = try db.get("presentation",uri)?["displayName"] { d["displayName"] = name }
         if includeConfiguration {
             d["endpointConfiguration"] = credentialScope(r)
+            d["hasCredential"] = uri != demoURI && r["credentialRef"] is String
+            if case .failure(let error) = policyResult, (error as? Failure)?.code == "keychain_access_denied" {
+                d["accessNeedsRecovery"] = true
+            }
             if let policy, !authorized.isEmpty {
                 var settings: Object = ["operations":authorized.compactMap { $0["name"] as? String }]
                 settings["expiresAt"] = policy["expiresAt"]
@@ -587,6 +592,14 @@ final class Engine {
         switch action {
         case "add","replace": return try add(m)
         case "testConnection": return try testConnection(m)
+        case "restoreCredentialAccess":
+            let r = try resource(uri)
+            try require(uri != demoURI && r["credentialRef"] is String,"该资源无需凭证")
+            try vault.restoreAccess {
+                _ = try credential(r)
+                _ = try accessPolicy(r)
+            }
+            return ["message":"钥匙串访问已可用"]
         case "access":
             let r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")

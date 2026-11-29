@@ -16,6 +16,7 @@
 | 候选磁盘映像 | 构建 9 开发 DMG 可只读挂载，包含 App 和 Applications 快捷方式。复制后的资源用于隔离网关验证，重启后取得本机 Qwen 回复，撤销后推理计数保持不变。CI 加入从映像复制后启动隔离网关的步骤。[磁盘映像实测](evidence/build-9-disk-image.json) |
 | 原位应用替换与回退 | 历史签名构建 4 与构建 9 候选包在临时目录走通安装、替换和回退。实测备份校验成功，模拟替换后校验失败能恢复旧包，数据库和媒体保留。正式路径预检仍检测到前台及已加载的后台。[原位试验及预检](evidence/in-place-upgrade.json) |
 | 升级与同步回归 | 构建 4 和早期构建 6 的历史授权通过兼容检查，同一 URI 与当天额度保留。构建 8 分别显示 Skill 与 MCP 状态。两款客户端的隔离全局配置通过原生读回、MCP 启动、更新和卸载，用户的同名 MCP 保留。[构建 8 同步回执](evidence/build-8-agent-sync.json) |
+| 钥匙串恢复 | 构建 10 提供桌面原地恢复。异签名进程仍被系统无交互拒绝。开发 DMG 复制出的原生网关在重启后读回隔离资源和原直接授权，Codex App Server 通过 MCP 得到实际 Qwen 文本。撤销后上游新增零个 Token。升级后的系统持久许可仍需在正式安装中验证。[构建 10 回执](evidence/build-10-keychain-recovery.json) |
 | 生成程序的独立回放 | Codex 和 Claude Code 的程序在各自隔离复验中取得新的上游回执。试验助手只转发合成资源的描述、模型列表和普通对话，再由真实签名 CLI 向网关发起调用。产品的 Codex 沙箱仍需 MCP。[Codex 回放](evidence/codex-program-replay.json) · [Claude Code 回放](evidence/agent-program-replay.json) |
 
 构建 9 在 macOS 26.5.1 arm64 隔离环境执行了 30 次 CLI describe，P95 为 13.39 ms，网关空闲 RSS 为 15.33 MiB。launchd 强制重启至首次成功 describe 约 10.07 秒。随包 Node 业务示例独立执行并取得新回执。[原始摘要](evidence/build-9-background.json)

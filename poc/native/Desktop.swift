@@ -51,6 +51,7 @@ final class Model: ObservableObject {
     @Published private(set) var gatewayRegistration: GatewayRegistration?
     @Published private(set) var online = false
     @Published private(set) var configuringGateway = false
+    @Published private(set) var restoringKeychain = false
     @Published var note = ""
     @Published var agents = [String:AgentStatus]()
     @Published var syncing = Set<String>()
@@ -61,7 +62,7 @@ final class Model: ObservableObject {
         return gatewayRegistration?.summary ?? "正在连接"
     }
     func refresh() {
-        guard !fetching else { return }
+        guard !fetching, !restoringKeychain else { return }
         fetching = true
         DispatchQueue.global().async {
             let result = Result { try rpc(["action":"overview"],admin:true) }
@@ -72,6 +73,7 @@ final class Model: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.fetching = false
+                guard !self.restoringKeychain else { return }
                 self.gatewayRegistration = unavailable
                 self.online = unavailable == nil
                 guard case .success(let value) = result else { return }
@@ -94,6 +96,15 @@ final class Model: ObservableObject {
             } catch {
                 DispatchQueue.main.async { self.note = failure(error)["error"] as? String ?? "操作失败"; done(false) }
             }
+        }
+    }
+    func restoreCredentialAccess(_ uri: String) {
+        guard !restoringKeychain else { return }
+        restoringKeychain = true
+        note = "正在恢复钥匙串访问。请查看 macOS 的钥匙串提示。"
+        send(["action":"restoreCredentialAccess","uri":uri]) { _ in
+            self.restoringKeychain = false
+            self.refresh()
         }
     }
     func register(repair: Bool = false) {
@@ -549,6 +560,7 @@ struct Content: View {
     func resourceRow(_ uri: String, _ resource: Object) -> some View {
         let provider = resource["provider"] as? String ?? ""
         let access = resource["access"] as? String == "localAgents"
+        let needsRecovery = resource["accessNeedsRecovery"] as? Bool == true
         let address = (resource["origin"] as? String ?? "") + (resource["basePath"] as? String ?? "")
         let name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
         return HStack(alignment:.center,spacing:12) {
@@ -560,8 +572,8 @@ struct Content: View {
                 Text(address).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength:8)
-            Label(uri == demoURI ? "演示资源" : (access ? "已授权" : "按请求批准"),
-                  systemImage:access ? "checkmark.shield" : "lock")
+            Label(uri == demoURI ? "演示资源" : (needsRecovery ? "待恢复钥匙串" : (access ? "已授权" : "按请求批准")),
+                  systemImage:needsRecovery ? "key" : (access ? "checkmark.shield" : "lock"))
                 .font(.caption).foregroundStyle(access ? accent : .secondary).lineLimit(1)
             Button {
                 NSPasteboard.general.clearContents()
@@ -573,12 +585,17 @@ struct Content: View {
             if uri != demoURI {
                 Menu {
                     Button("编辑显示名称") { displayName = name; renameURI = uri; renameVisible = true }
-                    if access {
+                    if access || needsRecovery {
                         Button("撤销本机 Agent 授权") { model.send(["action":"access","uri":uri,"enabled":false]) }
                     } else if resource["localAccessSettings"] == nil {
                         Button("授权本机 Agent") { model.send(["action":"access","uri":uri,"enabled":true]) }
                     }
                     Button("设置授权范围…") { accessEditor = CatalogEntry(uri:uri,value:resource) }
+                        .disabled(needsRecovery)
+                    if resource["hasCredential"] as? Bool == true {
+                        Button("恢复钥匙串访问") { model.restoreCredentialAccess(uri) }
+                            .disabled(model.restoringKeychain)
+                    }
                     if provider != "quickchart" { Button("更新凭证") { editCredential(resource,uri:uri) } }
                     if provider != "quickchart" && provider != "vidu" {
                         Button("复用凭证添加资源") { shareCredential(resource,uri:uri) }

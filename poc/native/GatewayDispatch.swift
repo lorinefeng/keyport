@@ -43,6 +43,10 @@ final class GatewayDispatch {
                 advance()
                 return
             }
+            if admin && message["action"] as? String == "restoreCredentialAccess" && !callerConnected() {
+                reply(.failure(Failure("桌面已断开，请重新发起钥匙串恢复",code:"caller_disconnected")))
+                return
+            }
             let result = Result { try engine.handle(message,admin:admin,progress:progress) }
             if admin, case .success(let answer) = result {
                 switch message["action"] as? String {
