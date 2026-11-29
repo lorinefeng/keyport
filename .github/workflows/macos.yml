@@ -40,6 +40,8 @@ jobs:
         run: python3 poc/scripts/agent_resource_trial.py --probe-only --evidence .build/gateway-probe.json
       - name: 打包并校验
         run: bash poc/scripts/candidate.sh
+      - name: 验证原位替换和回退
+        run: python3 poc/tests/upgrade_trial.py .build/candidate/KeyPort-0.1.0-macOS-arm64.zip --evidence .build/upgrade-probe.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: keyport-${{ matrix.os }}-arm64
@@ -47,6 +49,7 @@ jobs:
             .build/candidate/
             .build/gateway-probe.json
             .build/upstream-lock-audit.json
+            .build/upgrade-probe.json
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0

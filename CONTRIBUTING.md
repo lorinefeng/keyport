@@ -4,6 +4,8 @@
 
 在 Apple Silicon Mac 安装 Xcode Command Line Tools、Rust 1.100.1、Node 24、npm 和 Python 3.11 或更新版本。运行 `bash poc/scripts/verify.sh` 验证目录生成、Rust 与 Swift 单元边界、真实本机回环、签名和 Agent 配置合同。运行 `bash poc/scripts/candidate.sh` 验证压缩、解压及 SBOM。
 
+打包后，运行 `python3 poc/tests/upgrade_trial.py .build/candidate/KeyPort-0.1.0-macOS-arm64.zip --evidence .build/upgrade-probe.json` 验证候选包原位替换及回退。可加 `--previous-app` 指向真实历史构建。试验只复制历史应用包，在临时目录安装，并使用合成数据库与媒体。
+
 要验证隔离 XPC 生命周期和随包示例，运行 `python3 poc/scripts/agent_resource_trial.py --probe-only --evidence .build/gateway-probe.json`。已有 Codex 或 Claude Code 测试账户时，可移除 `--probe-only` 并按需给本轮 Codex MCP 工具预授权 `--mcp-codex`。试验验证程序回放是否真的取得新上游回执，原始会话与凭证不进入证据文件。
 
 需要实际推理时，可为同一脚本增加 `--llama-server /path/to/llama-server --model-file /path/to/model.gguf`。脚本临时启动回环服务，使用合成 Token，核对上游拒绝无效凭证及每次业务回放新增生成 Token。保留 `--probe-only` 可独立验证网关和随包示例。测试服务和模型不随 App 打包。

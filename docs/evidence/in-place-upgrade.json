@@ -1,0 +1,50 @@
+{
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "candidate": {
+    "file": "KeyPort-0.1.0-macOS-arm64.zip",
+    "bytes": 42360142,
+    "sha256": "067fa29c3b116e9ad847282bc33f36eaa5d6a27cdc12c3989e2ef5b6e4ed9e76"
+  },
+  "isolatedHistoricalApp": {
+    "previousBuild": 4,
+    "candidateBuild": 9,
+    "historicalAppBundle": true,
+    "freshInstall": true,
+    "checksumMismatchRejected": true,
+    "tamperedBundleRejected": true,
+    "runningAppGuard": true,
+    "restoredAfterFailedValidation": true,
+    "inPlaceUpgradeAndRollback": true,
+    "catalogSnapshotVerified": true,
+    "liveDatabaseAndMediaUnchanged": true,
+    "oneApplicationPath": true
+  },
+  "isolatedCIStyleFixture": {
+    "previousBuild": 8,
+    "candidateBuild": 9,
+    "historicalAppBundle": false,
+    "freshInstall": true,
+    "checksumMismatchRejected": true,
+    "tamperedBundleRejected": true,
+    "runningAppGuard": true,
+    "restoredAfterFailedValidation": true,
+    "inPlaceUpgradeAndRollback": true,
+    "catalogSnapshotVerified": true,
+    "liveDatabaseAndMediaUnchanged": true,
+    "oneApplicationPath": true
+  },
+  "liveReadOnlyPreflight": {
+    "action": "check",
+    "currentBuild": 4,
+    "candidateBuild": 9,
+    "blockers": [
+      "KeyPort 前台仍在运行",
+      "KeyPort 后台仍在运行",
+      "KeyPort 后台项仍已加载"
+    ],
+    "existingProcessesUnchanged": true
+  }
+}

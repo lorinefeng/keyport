@@ -18,6 +18,16 @@
 
 先保存正在编辑的资源。保留旧版本应用和 `~/Library/Application Support/KeyPort-PoC` 的本地备份，退出 KeyPort 和旧后台项，再用新文件覆盖原路径。启动后验证网关连接、资源 URI 和一项只读调用。
 
+从仓库进行候选验收时，可用 Python 3.11 及以上运行以下预检。预检校验压缩包的 SHA-256、应用签名和 bundle ID，并报告前台与后台状态。默认目标为 `~/Applications/KeyPort.app`。安装位置为 `/Applications` 时，加 `--system`。
+
+```sh
+python3 poc/scripts/upgrade.py .build/candidate/KeyPort-0.1.0-macOS-arm64.zip
+```
+
+保留表单数据并退出前台，在系统登录项设置停止后台。预检通过后，加 `--apply` 原位替换。替换前会在 `~/Library/Application Support/KeyPort-Upgrade` 保留旧应用 ZIP、校验和及现有 SQLite 快照。替换后的应用校验失败时会恢复旧包。替换成功后，手动打开同一路径的 KeyPort。
+
+需要退回旧应用时，选择对应备份中的 ZIP，用 `--apply --rollback` 执行同一原位操作。应用包回退保留当前数据库与媒体。需要恢复旧数据库时，使用备份中的 SQLite 快照，并重新核对钥匙串条目和资源授权。
+
 ad-hoc 更新会改变代码身份。macOS 可能拒绝新版网关访问旧钥匙串条目。如发生此情况，在原资源的菜单里选择「更新凭证」，保存后复验相同 URI。原有固定程序和按资源授权以原绑定为准。更新失败时回到旧应用和其数据备份，避免用旧版继续写入新版的运行状态。
 
 构建 4 和早期构建 6 的资源格式经过兼容回归。换凭证沿用原 URI，保留当天用量。新增的操作按其权限单独处理。测试使用隔离的合成钥匙串记录，正式安装仍涉及系统对新签名的确认。
