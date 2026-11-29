@@ -1,0 +1,133 @@
+{
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "image": {
+    "build": 9,
+    "variant": "development",
+    "file": "KeyPort-0.1.0-macOS-arm64-development.dmg",
+    "bytes": 47423026,
+    "sha256": "5318a50d2b51258d565818526ec818b0a450235f448f0f136ccafea2100ff4aa",
+    "appFilesAndLinks": 736,
+    "sourceAndCopiedAppMatched": true,
+    "readOnlyMountVerified": true,
+    "applicationsLinkVerified": true,
+    "runtimeFromCopy": {
+      "mcpTools": [
+        "keyport_describe",
+        "keyport_invoke",
+        "keyport_list",
+        "keyport_result"
+      ],
+      "bundledNodeVersion": "v24.22.3"
+    },
+    "developerIDVerified": false,
+    "notarization": "not_submitted"
+  },
+  "zipAppContentMatched": true,
+  "imageDetachedAfterChecks": true,
+  "developerIDPreflight": {
+    "validSigningIdentities": 0,
+    "missingIdentityRejectedBeforeOutput": true,
+    "adHocRejectedByDeveloperIDRequirement": true,
+    "notarization": "not_submitted"
+  },
+  "gatewayFromImage": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": false,
+    "copiedAppFromDiskImage": true,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 17.07,
+      "idleGatewayMiB": 15.48,
+      "gatewayRestartMillis": 10079.07,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 15,
+      "mcpStreamEvents": 15,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "exampleModelText": "A warehouse with 24 items is a common sight in many warehouses around the world, where various items are stored and organized for efficient storage and retrieval.",
+      "offlineStatusMatched": true,
+      "offlineCode": "gateway_unavailable",
+      "offlineRegistration": "component_missing",
+      "registrationWithBundledHelper": "not_discovered",
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true,
+          "appServer": {
+            "effectiveConfigMatchesSync": true,
+            "discoveredKeyPortTools": true,
+            "invokedKeyPortTool": true,
+            "receivedModelText": true,
+            "generatedTokens": 221
+          }
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      }
+    },
+    "reports": [],
+    "chatAuthMissingAndIncorrectHTTPStatus": [
+      401,
+      401
+    ],
+    "generatedTokens": 317,
+    "tokensGeneratedAfterRevocation": 0
+  },
+  "ciStyleGatewayFromImage": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": false,
+    "copiedAppFromDiskImage": true,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 14.5,
+      "idleGatewayMiB": 15.44,
+      "gatewayRestartMillis": 10075.77,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 2,
+      "mcpStreamEvents": 2,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "offlineStatusMatched": true,
+      "offlineCode": "gateway_unavailable",
+      "offlineRegistration": "component_missing",
+      "registrationWithBundledHelper": "not_discovered",
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      },
+      "revocationWhileUpstreamWasWaiting": true,
+      "queuedRequestRejected": true,
+      "queuedRequestsSentToUpstream": 0,
+      "revocationMillis": 17.53
+    },
+    "reports": [],
+    "businessCalls": 1
+  }
+}

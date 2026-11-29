@@ -20,10 +20,11 @@ from time import perf_counter, sleep, time
 import tomllib
 
 from codex_config_probe import probe as codex_app_server_probe
+from disk_image import mounted_image
 from llama_fixture import llama_server
+from upgrade import APP, inspect_bundle
 
 base = Path(__file__).resolve().parents[2]
-package = base / ".build/KeyPort.app/Contents"
 label = "org.keyport.poc.gateway.resource-trial"
 domain = f"gui/{os.getuid()}"
 uri = "keyport://api/stock-room-model"
@@ -33,6 +34,9 @@ request_entered = Event()
 request_release = Event()
 revocation_requests = []
 parser = argparse.ArgumentParser()
+source = parser.add_mutually_exclusive_group()
+source.add_argument("--app", type=Path, help="使用复制或解压后的候选应用包资源")
+source.add_argument("--dmg", type=Path, help="先从磁盘映像复制候选应用，再用其资源运行隔离试验")
 parser.add_argument("--mcp-codex", action="store_true")
 parser.add_argument("--mcp-claude", action="store_true")
 parser.add_argument("--codex-app-server", action="store_true", help="使用本机 Codex App Server 探测生效配置及工具调用")
@@ -121,7 +125,7 @@ def fixture_gateway(project, cli, model_replies=None):
     worker = Thread(target=calls, daemon=True)
     try:
         shim = (base / "poc/tests/business-cli.mjs").read_text()
-        cli.write_text(f"#!{package / 'MacOS/keyport-node'}\n" + shim)
+        cli.write_text(f"#!{cli.with_name('keyport-node')}\n" + shim)
         cli.chmod(0o700)
         worker.start()
         yield bridge
@@ -546,6 +550,15 @@ def start_upstream(root):
 
 with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
     root = Path(folder).resolve()
+    if args.dmg:
+        image = args.dmg.resolve(strict=True)
+        app = root / "Installed Copy" / APP
+        with mounted_image(image, root / "volume") as mounted:
+            run(["/usr/bin/ditto", mounted / APP, app])
+    else:
+        app = (args.app or base / ".build" / APP).resolve(strict=True)
+    inspect_bundle(app)
+    package = app / "Contents"
     mac, helper = compile_trial(root)
     plist = root / (label + ".plist")
     plist.write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": [str(mac / "keyportd"), str(root / "store")],
@@ -588,6 +601,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             evidence = {"resource": uri, "gateway": "独立 XPC 命名空间和原生网关",
                         "upstream": "回环 HTTP、合成鉴权和动态业务回执", "codexTrialToolsApproved": args.mcp_codex,
                         "claudeTrialToolsApproved": args.mcp_claude,
+                        "copiedAppFromDiskImage": args.dmg is not None,
                         "revoked": result.get("state") == "awaiting_approval", "probe": probe, "reports": reports}
             if model:
                 assert total_tokens == model.tokens(), "撤销后上游生成了新 Token"

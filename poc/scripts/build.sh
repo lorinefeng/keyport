@@ -4,6 +4,10 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 cd "$(dirname "$0")/../.."
 root="$PWD"
 signing_identity="${KEYPORT_SIGN_IDENTITY:--}"
+signing_options=(--force --sign "$signing_identity" --options runtime)
+if [ "${KEYPORT_SIGN_TIMESTAMP:-0}" = 1 ]; then
+  signing_options+=(--timestamp)
+fi
 npm ci --prefix integrations/registry --ignore-scripts --no-audit --no-fund
 node integrations/registry/generate.mjs --check
 cargo build --manifest-path integrations/onecli/Cargo.toml --locked --release --target-dir "$root/.build/onecli-core"
@@ -50,8 +54,8 @@ cp integrations/onecli/{LICENSE,NOTICE} "$resources/ThirdParty/OneCLI/"
 python3 poc/scripts/cargo_notices.py "$resources/ThirdParty/Rust"
 swift poc/scripts/prepare_logo.swift poc/assets/logo.png "$resources" "$PWD/.build/KeyPort.iconset"
 iconutil -c icns "$PWD/.build/KeyPort.iconset" -o "$resources/AppIcon.icns"
-codesign --force --sign "$signing_identity" --options runtime "$bin/keyportd" "$bin/keyport-cli" "$bin/keyport-config"
-codesign --force --sign "$signing_identity" --options runtime "$app"
+codesign "${signing_options[@]}" "$bin/keyportd" "$bin/keyport-cli" "$bin/keyport-config"
+codesign "${signing_options[@]}" "$app"
 codesign --verify --deep --strict "$app"
 if [ -d "$output" ]; then mv "$output" "$staging/previous.app"; fi
 if ! mv "$app" "$output"; then
