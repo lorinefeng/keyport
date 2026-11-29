@@ -48,22 +48,33 @@ final class Model: ObservableObject {
     @Published var pending = [Object]()
     @Published var grants = [Object]()
     @Published var audit = [Object]()
-    @Published var status = "正在连接"
-    @Published var online = false
+    @Published private(set) var gatewayRegistration: GatewayRegistration?
+    @Published private(set) var online = false
+    @Published private(set) var configuringGateway = false
     @Published var note = ""
     @Published var agents = [String:AgentStatus]()
     @Published var syncing = Set<String>()
     private var fetching = false
+    var status: String {
+        if online { return "网关已连接" }
+        if configuringGateway { return "正在设置后台服务" }
+        return gatewayRegistration?.summary ?? "正在连接"
+    }
     func refresh() {
         guard !fetching else { return }
         fetching = true
         DispatchQueue.global().async {
-            let value = try? rpc(["action":"overview"],admin:true)
+            let result = Result { try rpc(["action":"overview"],admin:true) }
+            let unavailable: GatewayRegistration?
+            switch result {
+            case .success: unavailable = nil
+            case .failure(let error): unavailable = (error as? Failure)?.registration ?? .unknown
+            }
             DispatchQueue.main.async {
                 self.fetching = false
-                self.online = value != nil
-                self.status = value == nil ? "后台未连接" : "网关已连接"
-                guard let value else { return }
+                self.gatewayRegistration = unavailable
+                self.online = unavailable == nil
+                guard case .success(let value) = result else { return }
                 self.catalog = (value["catalog"] as? Object)?["resources"] as? [Object] ?? []
                 self.pending = value["pending"] as? [Object] ?? []
                 self.grants = value["grants"] as? [Object] ?? []
@@ -85,16 +96,35 @@ final class Model: ObservableObject {
             }
         }
     }
-    func register() {
-        do {
-            let service = SMAppService.agent(plistName:label + ".plist")
-            if service.status == .requiresApproval { note = "请在系统设置的登录项中允许 KeyPort"; return }
-            if service.status == .enabled { try service.unregister() }
-            try service.register()
-            note = "已请求启用后台服务"
-            refresh()
+    func register(repair: Bool = false) {
+        guard !configuringGateway, !online else { return }
+        configuringGateway = true
+        DispatchQueue.global().async {
+            let result = Result { () -> String? in
+                let service = GatewayRegistration.service
+                switch GatewayRegistration.current {
+                case .notRegistered, .notDiscovered: break
+                case .registered where repair:
+                    if (try? rpc(["action":"overview"],admin:true)) != nil { return nil }
+                    let current = GatewayRegistration(service.status)
+                    guard current == .registered else { throw current.connectionFailure }
+                    try service.unregister()
+                case .registered: return nil
+                case let status: throw status.connectionFailure
+                }
+                try service.register()
+                return "已请求启用后台服务"
+            }
+            DispatchQueue.main.async {
+                self.configuringGateway = false
+                switch result {
+                case .success(let note): self.note = note ?? ""
+                case .failure(let error):
+                    self.note = (error as? Failure)?.message ?? "后台服务设置失败，请检查系统登录项。"
+                }
+                self.refresh()
+            }
         }
-        catch { note = "请在系统设置的登录项中检查 KeyPort 后台权限" }
     }
     func integration(_ verb: String,_ agent: String,_ mcp: Bool) {
         guard syncing.insert(agent).inserted else { return }
@@ -351,9 +381,32 @@ struct Content: View {
                     Circle().fill(model.online ? accent : .secondary).frame(width:6,height:6).accessibilityHidden(true)
                     Text(model.status).font(.caption).foregroundStyle(.secondary)
                 }
-                if !model.online { Button("启用后台服务") { model.register() }.controlSize(.small) }
+                if !model.online && !model.configuringGateway { gatewayActions }
             }.padding(.horizontal,6)
         }.padding(15).frame(width:192).background(panelColor)
+    }
+
+    @ViewBuilder private var gatewayActions: some View {
+        switch model.gatewayRegistration {
+        case .notRegistered, .notDiscovered:
+            Button("启用后台服务") { model.register() }.controlSize(.small)
+        case .requiresApproval:
+            Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small)
+        case .registered:
+            HStack(spacing:6) {
+                Button("重新连接") { model.refresh() }
+                Menu {
+                    Button("重新注册后台服务") { model.register(repair:true) }
+                } label: {
+                    ActionIcon("ellipsis",fallback:"ellipsis.circle")
+                        .foregroundStyle(Color.primary)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("后台恢复选项")
+            }.controlSize(.small)
+        case .notFound, .unknown:
+            Button("重新检查") { model.refresh() }.controlSize(.small)
+        case nil: EmptyView()
+        }
     }
 
     func navigation(_ items: [(String,String)]) -> some View {
@@ -963,7 +1016,7 @@ struct Tray: View {
     @ObservedObject var model: Model
     @Environment(\.openWindow) var openWindow
     var body: some View {
-        Text(model.status)
+        Text(model.status).onAppear { model.refresh() }
         Button("打开资源面板") { openWindow(id:"catalog") }
         Button("退出前台") { NSApplication.shared.terminate(nil) }
     }

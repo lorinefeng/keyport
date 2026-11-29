@@ -1,0 +1,74 @@
+{
+  "build": 9,
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "candidate": {
+    "file": "KeyPort-0.1.0-macOS-arm64.zip",
+    "bytes": 42360142,
+    "sha256": "067fa29c3b116e9ad847282bc33f36eaa5d6a27cdc12c3989e2ef5b6e4ed9e76"
+  },
+  "localVerification": {
+    "checksPassed": 31,
+    "strictSignatureVerificationPassed": true,
+    "sidebarStatesRenderedInLightAndDark": true
+  },
+  "installedReadOnly": {
+    "build": 4,
+    "sameApplicationIdentifier": true,
+    "installedReadSuccessful": true,
+    "gatewayProcessUnchanged": true,
+    "candidateRegistration": "registered",
+    "uncommittedImportFormOpen": true,
+    "formValuesExposed": false
+  },
+  "isolatedXPC": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和动态业务回执",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": false,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 13.39,
+      "idleGatewayMiB": 15.33,
+      "gatewayRestartMillis": 10074.64,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 2,
+      "mcpStreamEvents": 2,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "offlineStatusMatched": true,
+      "offlineCode": "gateway_unavailable",
+      "offlineRegistration": "component_missing",
+      "registrationWithBundledHelper": "not_discovered",
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true,
+          "appServer": {
+            "effectiveConfigMatchesSync": true,
+            "discoveredKeyPortTools": true,
+            "invokedKeyPortTool": true
+          }
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      },
+      "revocationWhileUpstreamWasWaiting": true,
+      "queuedRequestRejected": true,
+      "queuedRequestsSentToUpstream": 0,
+      "revocationMillis": 16.33
+    },
+    "reports": [],
+    "businessCalls": 1
+  }
+}

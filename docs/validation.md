@@ -27,6 +27,12 @@ python3 poc/scripts/agent_resource_trial.py --mcp-codex \
 
 在同一隔离模型服务上，同步生成的配置使 Codex App Server 直接请求文本对话并新增 221 个生成 Token，Claude Code 的独立程序回放取得新增 22 个生成 Token，文件内容与模型回复匹配。另一次 Codex 自主会话在重连、额度提示和超时后退出。[构建 8 实测与未通过回执](evidence/build-8-mcp-effective.json)
 
+## 后台首次启用和恢复
+
+构建 9 区分 macOS 的后台注册状态与网关的 XPC 连通状态。隔离测试先验证缺失后台清单时，CLI、桌面通信层及 MCP 返回相同诊断。放入清单和可执行组件后，系统可能仍未识别该服务，此时界面提供首次启用入口。只有用户明确选择重新注册，且后台已启用但仍连不上时，桌面才会尝试注销并重建后台项。[Apple 后台注册状态](https://developer.apple.com/documentation/servicemanagement/smappservice/status-swift.enum)
+
+本机原版构建 4 的签名 CLI 仍能读取资源。构建 9 候选 CLI 对该后台执行只读连接时返回已注册、暂不可达，原进程持续运行。隔离试验另走过启动、强制重启、工具读回和撤销。正式安装后的系统禁用和注销重登仍待验收。[构建 9 记录](evidence/build-9-background.json)
+
 ## 2026-11-28 构建 5
 
 新版移除了自定义 HTTP 地址必须为私网 IPv4 的入口限制。实际调用用户提供的公网服务的 `/v1/models`，通过新版网关使用的同一 C 传输实现，连接和 HTTP 往返成功。未发送 Token 时，上游返回 401，因此此项仅能证明传输路径和鉴权响应，带凭证的真实会话另行验收。

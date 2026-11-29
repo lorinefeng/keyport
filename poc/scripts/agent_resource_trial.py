@@ -256,6 +256,30 @@ def gateway_pid():
     return re.search(r"^\s*pid = (\d+)\s*$", service, flags=re.MULTILINE)[1]
 
 
+def offline_gateway_probe(cli, admin_cli):
+    unavailable = {"code": "gateway_unavailable", "registration": "component_missing"}
+    direct = subprocess.run([cli, "list"], capture_output=True, text=True, timeout=10)
+    admin = subprocess.run([admin_cli], input='{"action":"overview"}', capture_output=True, text=True, timeout=10)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "keyport_describe", "arguments": {"uri": uri}}}
+    mcp = json.loads(run([cli, "mcp"], input=json.dumps(call) + "\n", timeout=10))["result"]
+    assert direct.returncode != 0 and admin.returncode != 0 and mcp["isError"]
+    errors = [json.loads(direct.stderr), json.loads(admin.stderr), mcp["structuredContent"]]
+    assert all(all(error.get(key) == value for key, value in unavailable.items()) for error in errors)
+    assert errors[0] == errors[1] == errors[2]
+    launch_agents = cli.parent.parent / "Library" / "LaunchAgents"
+    launch_agents.mkdir(parents=True)
+    (launch_agents / (label + ".plist")).write_bytes(plistlib.dumps({
+        "Label": label, "BundleProgram": "Contents/MacOS/keyportd", "MachServices": {label + ".public": True},
+    }))
+    fresh = subprocess.run([cli, "list"], capture_output=True, text=True, timeout=10)
+    status = json.loads(fresh.stderr)
+    assert fresh.returncode != 0 and status.get("code") == unavailable["code"]
+    assert status.get("registration") in ("not_registered", "not_discovered")
+    return {"offlineStatusMatched": True, "offlineCode": unavailable["code"], "offlineRegistration": unavailable["registration"],
+            "registrationWithBundledHelper": status["registration"]}
+
+
 def gateway_probe(cli, model=None):
     before = gateway_pid()
     started = perf_counter()
@@ -534,11 +558,13 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
 
         try:
             auth_status = model.auth_probe() if model else None
+            offline = offline_gateway_probe(cli, mac / "KeyPort")
             run(["launchctl", "bootstrap", domain, str(plist)])
             admin({"action": "add", "slug": uri.split("/")[-1], "provider": "openai-compatible", "secret": token,
                    "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True})
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
             probe = gateway_probe(cli, model)
+            probe.update(offline)
             probe.update(scoped_access_probe(cli, admin))
             probe["syncedClientConfig"] = native_config_probe(root / "agent-home", cli, helper, model)
             if model is None:

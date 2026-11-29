@@ -16,5 +16,6 @@ codesign -f -s - -i org.keyport.test.other "$out/other-identity"
 "$out/boundary" --catalog
 "$out/boundary" --legacy-access
 "$out/boundary" --local-access
+"$out/boundary" --gateway-registration
 "$out/boundary" --queued-revocation
 python3 ../tests/private_api.py

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import ServiceManagement
 
 func denied(_ body: () throws -> Void) throws {
     do { try body() } catch { return }
@@ -26,6 +27,23 @@ func denied(_ body: () throws -> Void) throws {
         }
         if args.dropFirst() == ["--local-access"] {
             try localAccess()
+            return
+        }
+        if args.dropFirst() == ["--gateway-registration"] {
+            let statuses: [(SMAppService.Status,String)] = [
+                (.notRegistered,"not_registered"), (.requiresApproval,"approval_required"),
+                (.enabled,"registered"), (.notFound,"not_discovered")
+            ]
+            for (state, code) in statuses {
+                let registration = GatewayRegistration(state)
+                let details = failure(registration.connectionFailure)
+                try require(details["code"] as? String == "gateway_unavailable" &&
+                            details["registration"] as? String == code &&
+                            (details["error"] as? String)?.hasPrefix(registration.summary) == true,
+                            "后台注册状态转换失败")
+            }
+            try require(failure(Failure("一般操作失败"))["registration"] == nil,"普通错误增加了无关的后台状态")
+            print("PASS macOS 后台注册状态与 CLI、MCP 共用的诊断码")
             return
         }
         if args.dropFirst() == ["--queued-revocation"] {

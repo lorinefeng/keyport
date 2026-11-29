@@ -2,14 +2,17 @@ import Foundation
 import Security
 import CryptoKit
 import MachO
+import ServiceManagement
 
 typealias Object = [String: Any]
 struct Failure: Error {
     let message: String
     let code: String
-    init(_ message: String, code: String = "operation_failed") {
+    let registration: GatewayRegistration?
+    init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil) {
         self.message = message
         self.code = code
+        self.registration = registration
     }
 }
 func require(_ value: Bool, _ message: String) throws { if !value { throw Failure(message) } }
@@ -38,6 +41,53 @@ let macDir: URL = {
 let assets = macDir.deletingLastPathComponent().appendingPathComponent("Resources")
 let now: () -> Int = { Int(Date().timeIntervalSince1970) }
 
+enum GatewayRegistration: String {
+    case notRegistered = "not_registered"
+    case requiresApproval = "approval_required"
+    case registered
+    case notFound = "component_missing"
+    case notDiscovered = "not_discovered"
+    case unknown
+
+    static var service: SMAppService { .agent(plistName:label + ".plist") }
+    static var current: Self {
+        let plist = macDir.deletingLastPathComponent().appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
+        guard FileManager.default.isReadableFile(atPath:plist.path),
+              FileManager.default.isExecutableFile(atPath:macDir.appendingPathComponent("keyportd").path) else { return .notFound }
+        return Self(service.status)
+    }
+    init(_ status: SMAppService.Status) {
+        switch status {
+        case .notRegistered: self = .notRegistered
+        case .requiresApproval: self = .requiresApproval
+        case .enabled: self = .registered
+        case .notFound: self = .notDiscovered
+        @unknown default: self = .unknown
+        }
+    }
+    var summary: String {
+        switch self {
+        case .notRegistered: return "后台服务未启用"
+        case .requiresApproval: return "后台服务待系统允许"
+        case .registered: return "后台已启用，等待连接"
+        case .notFound: return "后台组件不可用"
+        case .notDiscovered: return "系统尚未识别后台服务"
+        case .unknown: return "后台服务暂不可用"
+        }
+    }
+    var connectionFailure: Failure {
+        let recovery: String
+        switch self {
+        case .notRegistered, .notDiscovered: recovery = "请在 KeyPort 中启用后台服务。"
+        case .requiresApproval: recovery = "请在系统设置的「登录项与扩展」中允许 KeyPort。"
+        case .registered: recovery = "请打开 KeyPort 并重新连接。"
+        case .notFound: recovery = "请从完整的 KeyPort 应用包运行。"
+        case .unknown: recovery = "请打开 KeyPort 检查后台服务。"
+        }
+        return Failure(summary + "。" + recovery,code:"gateway_unavailable",registration:self)
+    }
+}
+
 func signingRequirement(_ url: URL) throws -> String {
     var code: SecStaticCode?
     var info: CFDictionary?
@@ -63,12 +113,17 @@ private final class ProgressReceiver: NSObject, KPProgress {
 }
 func failure(_ error: Error) -> Object {
     let known = error as? Failure
-    return ["error":known?.message ?? "操作失败","code":known?.code ?? "operation_failed"]
+    var result: Object = ["error":known?.message ?? "操作失败","code":known?.code ?? "operation_failed"]
+    result["registration"] = known?.registration?.rawValue
+    return result
 }
 func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? = nil) throws -> Object {
+    guard let requirement = try? signingRequirement(macDir.appendingPathComponent("keyportd")) else {
+        throw GatewayRegistration.notFound.connectionFailure
+    }
     let c = NSXPCConnection(machServiceName: label + (admin ? ".admin" : ".public"))
     c.remoteObjectInterface = NSXPCInterface(with: KPChannel.self)
-    c.setCodeSigningRequirement(try signingRequirement(macDir.appendingPathComponent("keyportd")))
+    c.setCodeSigningRequirement(requirement)
     var message = message
     if let progress {
         c.exportedInterface = NSXPCInterface(with:KPProgress.self)
@@ -81,13 +136,18 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     c.resume()
     defer { c.invalidate() }
     var data: Data?
-    guard let remote = c.remoteObjectProxyWithErrorHandler({ _ in done.signal() }) as? KPChannel else { throw Failure("后台连接失败") }
+    guard let remote = c.remoteObjectProxyWithErrorHandler({ _ in done.signal() }) as? KPChannel else {
+        throw GatewayRegistration.current.connectionFailure
+    }
     remote.exchange(try bytes(message)) { data = $0; done.signal() }
     let fast = ["list","describe","result","overview"].contains(message["action"] as? String ?? "")
     guard done.wait(timeout: .now() + (fast ? 5 : 100)) == .success, let data else {
-        throw Failure("后台服务未就绪，或调用方签名未获授权",code:"gateway_unavailable")
+        throw GatewayRegistration.current.connectionFailure
     }
     let result = try decode(data)
-    if let message = result["error"] as? String { throw Failure(message,code:result["code"] as? String ?? "operation_failed") }
+    if let message = result["error"] as? String {
+        let registration = (result["registration"] as? String).flatMap(GatewayRegistration.init(rawValue:))
+        throw Failure(message,code:result["code"] as? String ?? "operation_failed",registration:registration)
+    }
     return result
 }
