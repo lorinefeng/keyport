@@ -12,7 +12,8 @@
   "localVerification": {
     "checksPassed": 31,
     "strictSignatureVerificationPassed": true,
-    "sidebarStatesRenderedInLightAndDark": true
+    "sidebarStatesRenderedInLightAndDark": true,
+    "systemResolvedBrandedAppIcon": true
   },
   "installedReadOnly": {
     "build": 4,
@@ -21,7 +22,8 @@
     "gatewayProcessUnchanged": true,
     "candidateRegistration": "registered",
     "uncommittedImportFormOpen": true,
-    "formValuesExposed": false
+    "formValuesExposed": false,
+    "dockNamedKeyPortEntries": 1
   },
   "isolatedXPC": {
     "resource": "keyport://api/stock-room-model",
@@ -70,5 +72,64 @@
     },
     "reports": [],
     "businessCalls": 1
+  },
+  "cleanBuild": {
+    "sourceCommit": "4a937f9f95d6da708c81cb2d30f25ba0b6093f3c",
+    "sha256": "798993f33b2dc3d1804ec6c0a5bbc8f189cba5c9f92da5d54a4aa40b8b7f31e3",
+    "sameAppFiles": 736,
+    "differentAppFiles": [],
+    "sbomMatched": true
+  },
+  "localInferenceRecovery": {
+    "resource": "keyport://api/stock-room-model",
+    "gateway": "独立 XPC 命名空间和原生网关",
+    "upstream": "回环 HTTP、合成鉴权和 llama.cpp 实际推理",
+    "codexTrialToolsApproved": false,
+    "claudeTrialToolsApproved": false,
+    "revoked": true,
+    "probe": {
+      "describes": 30,
+      "describeP95Millis": 18.19,
+      "idleGatewayMiB": 15.59,
+      "gatewayRestartMillis": 10092.28,
+      "gatewayRestartObserved": true,
+      "cliStreamEvents": 15,
+      "mcpStreamEvents": 15,
+      "exampleProgramProducedReceipt": true,
+      "outsideFileReadDenied": true,
+      "exampleModelText": "A warehouse with 24 items is a common sight in many warehouses around the world, where various items are stored and organized for efficient storage and retrieval.",
+      "offlineStatusMatched": true,
+      "offlineCode": "gateway_unavailable",
+      "offlineRegistration": "component_missing",
+      "registrationWithBundledHelper": "not_discovered",
+      "outOfScopeAwaitsApproval": true,
+      "earlierCallCountsTowardNewDailyLimit": true,
+      "syncedClientConfig": {
+        "codex": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true,
+          "appServer": {
+            "effectiveConfigMatchesSync": true,
+            "discoveredKeyPortTools": true,
+            "invokedKeyPortTool": true,
+            "receivedModelText": true,
+            "generatedTokens": 221
+          }
+        },
+        "claude": {
+          "nativeConfigReadback": true,
+          "mcpStartedFromSyncedConfig": true,
+          "modelListReachedGateway": true
+        }
+      }
+    },
+    "reports": [],
+    "chatAuthMissingAndIncorrectHTTPStatus": [
+      401,
+      401
+    ],
+    "generatedTokens": 317,
+    "tokensGeneratedAfterRevocation": 0
   }
 }

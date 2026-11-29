@@ -33,6 +33,8 @@ python3 poc/scripts/agent_resource_trial.py --mcp-codex \
 
 本机原版构建 4 的签名 CLI 仍能读取资源。构建 9 候选 CLI 对该后台执行只读连接时返回已注册、暂不可达，原进程持续运行。隔离试验另走过启动、强制重启、工具读回和撤销。正式安装后的系统禁用和注销重登仍待验收。[构建 9 记录](evidence/build-9-background.json)
 
+构建 9 的隔离网关重启后，Codex App Server 经同步写入的配置调用同一本机 Qwen 资源并取得实际文本。撤销后的生成计数保持不变。AppKit 从候选包解析到白底品牌图标，现有 Dock 通过无障碍列表读到一个名为 KeyPort 的条目。原位升级后再确认真实 Dock 图标。[推理及安装检查](evidence/build-9-background.json)
+
 ## 2026-11-28 构建 5
 
 新版移除了自定义 HTTP 地址必须为私网 IPv4 的入口限制。实际调用用户提供的公网服务的 `/v1/models`，通过新版网关使用的同一 C 传输实现，连接和 HTTP 往返成功。未发送 Token 时，上游返回 401，因此此项仅能证明传输路径和鉴权响应，带凭证的真实会话另行验收。

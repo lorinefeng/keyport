@@ -12,7 +12,7 @@
 | 后台与资源协议 | 构建 9 统一桌面通信层、CLI 和 MCP 的连接诊断。首次启用、待系统允许和已启用但未连通有各自入口。隔离 XPC 启动和异常重启后同一 URI 可用，两款客户端能继续从同步配置启动 MCP。对原版的只读检查确认后台进程持续运行。[构建 9 后台证据](evidence/build-9-background.json) |
 | 调用期间的撤销 | 隔离 XPC 实测中，上游仍在等待时撤销约 15 ms 返回，同一资源的已排队请求没有出站。独立回归还验证了取消排队不消耗额度、不影响其他资源，以及停止尚未出站的固定程序。[实测回执](evidence/gateway-queue-revocation.json) |
 | 限定直接授权 | 资源菜单可设置操作、有效期及每日总次数。签名 CLI 经过真实 XPC，验证超出范围转入当次审批，且收紧额度继续计算此前调用。构建 4 网关源码的隔离试验拒绝按旧规则执行新版授权。[构建 7 回执](evidence/build-7-access.json) |
-| 本地安装候选 | 构建 9 候选包通过本机全量验证、嵌套签名、架构、系统动态库依赖和校验和检查。构建 8 在干净检出复建，解压后的 736 个 App 文件及 SBOM 逐字节一致。两档 macOS 的 CI 配置待托管运行。[构建 9 校验](evidence/build-9-background.json) · [构建 8 复建](evidence/build-8-agent-sync.json) |
+| 本地安装候选 | 构建 9 候选包通过本机全量验证、嵌套签名、架构、系统动态库依赖和校验和检查。干净检出复建后，两份包内的 736 个 App 文件及 SBOM 逐字节一致。系统可从该包读取白底品牌图标。两档 macOS 的 CI 配置待托管运行。[构建 9 校验](evidence/build-9-background.json) |
 | 升级与同步回归 | 构建 4 和早期构建 6 的历史授权通过兼容检查，同一 URI 与当天额度保留。构建 8 分别显示 Skill 与 MCP 状态。两款客户端的隔离全局配置通过原生读回、MCP 启动、更新和卸载，用户的同名 MCP 保留。[构建 8 同步回执](evidence/build-8-agent-sync.json) |
 | 生成程序的独立回放 | Codex 和 Claude Code 的程序在各自隔离复验中取得新的上游回执。试验助手只转发合成资源的描述、模型列表和普通对话，再由真实签名 CLI 向网关发起调用。产品的 Codex 沙箱仍需 MCP。[Codex 回放](evidence/codex-program-replay.json) · [Claude Code 回放](evidence/agent-program-replay.json) |
 
