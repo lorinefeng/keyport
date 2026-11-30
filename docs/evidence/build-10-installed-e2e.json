@@ -1,0 +1,136 @@
+{
+  "testDate": "2026-11-30",
+  "system": {
+    "macOS": "26.5.1",
+    "architecture": "arm64"
+  },
+  "installation": {
+    "previousBuild": 4,
+    "previousBackgroundJobUnloaded": true,
+    "oldAppRemovedBeforeInstall": true,
+    "installedBuild": 10,
+    "pathsWithInstalledApp": 1,
+    "appFilesAndLinksCompared": 736,
+    "diskImageSHA256": "282966ed90665edc4f823be05accc6549ddea4e9c5c7fb23a5f300f852f26ffb",
+    "databaseSnapshotVerified": true
+  },
+  "observedStartupRecovery": {
+    "firstLaunchSucceeded": true,
+    "firstBackgroundConnectionWorked": false,
+    "launchdExit": "EX_CONFIG (78)",
+    "launchdMessage": "copy_bundle_path; could not find or execute Contents/MacOS/keyportd",
+    "workspaceCopyRemovedFromLaunchServices": true,
+    "installedBundleRegistrationRefreshed": true,
+    "backgroundReRegisteredFromDesktop": true,
+    "installedGatewayRan": true,
+    "otherBackgroundItemsReset": false
+  },
+  "dock": {
+    "visibleKeyPortItems": 1,
+    "whiteBackgroundMonogramVerified": true,
+    "croppedScreenshot": "build-10-installed-dock.png",
+    "screenshotSHA256": "6c1cd0dbae79309501c0ba6c7a7f73045e353fea66518dbe3a5d4557d4c168fe"
+  },
+  "userHostedModel": {
+    "transport": "HTTP 自部署，OpenAI 兼容 Bearer",
+    "configuredAndAuthorizedInDesktop": true,
+    "gatewayModelCount": 1,
+    "stream": {
+      "success": true,
+      "sseEvents": 1,
+      "textSHA256": "0269696a8cc2423c8825b27e4aedd40a9b482721380d59d5db8cba1e472797ef",
+      "expectedTextMatched": true,
+      "textLength": 6
+    },
+    "bundledNodeProgramAfterWindowClose": {
+      "windowClosedVerified": true,
+      "match": true,
+      "sha256": "4248312ea36c46eead5148f82d024e4c4cec08d9e4b785cc4e329552f58f7a37"
+    },
+    "gatewayRestart": {
+      "gatewayProcessChanged": true,
+      "savedCredentialReadAfterRestart": true,
+      "modelListRead": true,
+      "restartAndFirstCallSeconds": 0.21
+    },
+    "successfulAuditRecordsByOperation": {
+      "chat": 8,
+      "chatStream": 1,
+      "models": 9
+    },
+    "pendingApprovals": 0
+  },
+  "agents": {
+    "bothSkillsAndMCPInstalledFromDesktop": true,
+    "bothNativeMCPGetPointToInstalledCLI": true,
+    "codex": {
+      "version": "codex-cli 0.171.0",
+      "installedFixtureSessionPassed": true,
+      "installedModelAppServerProbe": {
+        "effectiveConfigMatchesSync": true,
+        "discoveredKeyPortTools": true,
+        "invokedKeyPortTool": true,
+        "receivedModelText": true
+      },
+      "firstLiveSessionCaptureParserFailed": true,
+      "generatedProgramSHA256": "37c49a5c90da7071af721a7bb1473231ecfe10a3edc634b227703bbfc3d4b02d",
+      "generatedReportSHA256": "38a8eb0d93611211a6b601854be041b28c0611b2e09e86f4e1baeb9ca724c144",
+      "standaloneProgramReplay": {
+        "successful": true,
+        "programUnmodified": true,
+        "matchedExpectedText": true,
+        "reportSHA256": "38a8eb0d93611211a6b601854be041b28c0611b2e09e86f4e1baeb9ca724c144"
+      },
+      "freshSessionReadback": {
+        "exit": 0,
+        "describeObserved": true,
+        "invokeObserved": true,
+        "modelReplyInToolResult": true,
+        "elapsedSeconds": 182.8,
+        "diagnostics": [
+          "reconnecting",
+          "timed out",
+          "gateway_unavailable"
+        ]
+      }
+    },
+    "claudeCode": {
+      "version": "2.1.330 (Claude Code)",
+      "installedFixtureSessionPassed": true,
+      "liveModelSession": {
+        "client": "claude",
+        "channel": "MCP",
+        "configuredFromInstalledApp": true,
+        "exit": 0,
+        "describeObserved": true,
+        "invokeObserved": true,
+        "modelReplyInToolResult": true,
+        "reportMatchedExpectedText": true,
+        "reportSHA256": "7cd07335b6a321e33ca487e2464cf62acb31ac576bc8407301254b6f7da2e827",
+        "programSHA256": "19830859445552f48d665183277454c78d735ab26ce58125f94198ca5a36d4e9",
+        "elapsedSeconds": 86.98,
+        "diagnostics": [
+          "gateway_unavailable"
+        ]
+      },
+      "standaloneProgramReplay": {
+        "successful": true,
+        "programUnmodified": true,
+        "matchedExpectedText": true,
+        "reportSHA256": "7cd07335b6a321e33ca487e2464cf62acb31ac576bc8407301254b6f7da2e827"
+      }
+    }
+  },
+  "remaining": {
+    "oldKeychainItemsAcrossSigningTested": false,
+    "userModelGrantRevokedForTest": false,
+    "productionNotarizationTested": false
+  },
+  "revocation": {
+    "sharedCredentialWorkedBeforeRevocation": true,
+    "requestsNeedApprovalAfterRevocation": true,
+    "noOutboundAuditAfterRevocation": true,
+    "originalResourceGrantPreserved": true,
+    "temporaryResourceRetired": true
+  }
+}

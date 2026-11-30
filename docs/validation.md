@@ -47,7 +47,17 @@ python3 poc/scripts/agent_resource_trial.py --mcp-codex \
 
 两个不同签名的进程验证旧式钥匙串条目的无交互访问边界。受控测试验证公共接口拒绝恢复，管理接口保留旧格式的资源与授权摘要，共享凭证继续使用原条目，恢复过程未发送上游请求。针对系统确认结果，自动测试使用合成返回值覆盖持久许可、仅允许一次、取消、缺失与损坏。
 
-从构建 10 的开发 DMG 复制应用后，隔离 XPC 网关在重启后重新核对合成资源的凭证及直接授权。CLI、MCP 和 Codex App Server 取得真实本机模型结果，撤销后生成计数无增量。本机仍使用构建 4，真实账户跨签名后的系统确认和后台读取待正式升级验收。[试验与安装包校验](evidence/build-10-keychain-recovery.json)
+从构建 10 的开发 DMG 复制应用后，隔离 XPC 网关在重启后重新核对合成资源的凭证及直接授权。CLI、MCP 和 Codex App Server 取得真实本机模型结果，撤销后生成计数无增量。该轮试验期间本机仍使用构建 4。[试验与安装包校验](evidence/build-10-keychain-recovery.json)
+
+## 构建 10 本机卸载、DMG 重装及用户模型
+
+2026-11-30 卸载本机构建 4 应用与运行中的后台服务，保留本地数据和钥匙串。核验 DMG 哈希后，从只读挂载复制构建 10 到原路径，逐一校验包内 736 个文件和链接及签名。Dock 只显示一个 KeyPort，现场截图可见白底 KP 图标。新版网关读取到旧版保存的资源记录。
+
+重装后首次连接失败。实际的 launchd 日志记录 `EX_CONFIG` 和 `copy_bundle_path` 失败，文件校验确认 `Contents/MacOS/keyportd` 可执行。将仓库构建副本从 Launch Services 注销、刷新原安装路径的登记后，在 KeyPort 内重新注册后台服务。此后后台启动，CLI 和桌面均连通。该次重装需要恢复操作，自动恢复与跨签名读回旧凭证仍待验证。[Apple 对此类启动错误的解释](https://developer.apple.com/forums/thread/799910)
+
+用户在桌面保存自部署 HTTP 模型并授予本机调用权限。正式安装 CLI 从该服务读到一项模型，流式返回预期测试文本。关闭 KeyPort 窗口后，随包 Node 程序使用相同资源取得新的文本结果。两款客户端在真实桌面同步 Skill 和 MCP，原生命令回读均指向本次安装的 CLI。
+
+Codex 和 Claude Code 分别在新的 CLI 会话通过 MCP 调用该模型，生成的两个 Node 程序均可在独立目录重跑。首轮 Codex 的测试记录解析遇到格式差异，随后在短会话重新观察到工具调用和上游文本；独立 App Server 调用也通过。强制重启网关后，正式 CLI 继续读到相同模型列表。另用临时共享凭证资源实测撤销，调用转入待批且无新的出站记录。试验提案已拒绝，临时资源已清理，原资源的授权继续生效。[本机验收](evidence/build-10-installed-e2e.json) · [Dock 截图](evidence/build-10-installed-dock.png)
 
 ## 2026-11-28 构建 5
 
