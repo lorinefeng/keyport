@@ -30,6 +30,8 @@ bash poc/scripts/release.sh
 
 发布脚本用本机钥匙串中的 `org.keyport.release` 签署 ZIP 和 Appcast，核对签名公钥与应用内置公钥一致。明文私钥不会写入仓库。将输出目录的 DMG、ZIP、Appcast、SBOM 和校验和同时附到对应 GitHub Release。版本号与构建号递增，发布后核对 `releases/latest/download/appcast.xml` 和资产校验和。维护者应按组织约定备份更新签名身份。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
 
+ad-hoc 开发预览的桌面进程使用单独的库加载权利以载入随包的 Sparkle。网关、CLI 和 Developer ID 应用继续启用库校验。开发包重签后，macOS 可能要求恢复此前钥匙串授权。[Apple 库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
+
 ## Developer ID 签名
 
 准备有效的 Developer ID Application 签名身份和保存在本机钥匙串的 Notary Profile。将 `KEYPORT_SIGN_IDENTITY` 设置为本机证书的完整名称或 SHA-1，再执行以下命令。应用、网关、CLI、配置器与 Node 都启用 Hardened Runtime 并取得安全时间戳。生成签名 DMG 前会检查 Apple 证书链、同一 Team、时间戳和调试授权。签名 DMG 位于 `.build/disk-image/signed/`，状态为待公证。[Apple 的签名与打包要求](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) · [时间戳和权限](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)

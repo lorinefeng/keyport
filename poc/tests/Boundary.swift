@@ -304,6 +304,17 @@ func denied(_ body: () throws -> Void) throws {
         var runningResult: Result<Object,Error>?, deniedResult: Result<Object,Error>?, otherResult: Result<Object,Error>?
         gateway.submit(call(resource,"阻塞中的请求"),admin:false) { runningResult = $0; live.signal() }
         try require(started.wait(timeout:.now() + .seconds(2)) == .success,"请求未到达上游")
+        func control(_ message: Object, admin: Bool) throws -> Result<Object,Error> {
+            let signal = DispatchSemaphore(value:0)
+            var result: Result<Object,Error>?
+            gateway.submit(message,admin:admin) { result = $0; signal.signal() }
+            try require(signal.wait(timeout:.now() + .seconds(2)) == .success,"更新测试控制请求超时")
+            guard let result else { throw Failure("缺少更新测试回执") }
+            return result
+        }
+        let prepare: Object = ["action":"prepareForUpdate"]
+        guard case .failure(let busy) = try control(prepare,admin:true),
+              (busy as? Failure)?.code == "gateway_busy" else { throw Failure("安装准备中断了活动调用") }
         gateway.submit(call(resource,"应被撤销的排队请求"),admin:false) { deniedResult = $0; cancelled.signal() }
         gateway.submit(call(unrelated,"另一资源的排队请求"),admin:false) { otherResult = $0; outside.signal() }
         engine.queue.sync {}
@@ -328,6 +339,15 @@ func denied(_ body: () throws -> Void) throws {
             try require(try engine.db.get("direct-usage",resource + "/chat")?["used"] as? Int == 1,"排队取消消耗了调用额度")
         }
         try require(sent == ["阻塞中的请求","另一资源的排队请求"],"撤销后的请求到达了上游")
+        try denied { _ = try control(prepare,admin:false).get() }
+        try require(try control(prepare,admin:true).get()["state"] as? String == "ready_for_update","空闲网关无法准备更新")
+        guard case .failure(let updating) = try control(call(unrelated,"更新期间不应出站"),admin:false),
+              (updating as? Failure)?.code == "gateway_updating" else { throw Failure("准备更新后仍然接受上游调用") }
+        try require(try control(["action":"list"],admin:false).get()["resources"] != nil,"更新准备阻塞了只读列表")
+        try require(try control(["action":"cancelUpdatePreparation"],admin:true).get()["state"] as? String == "resumed",
+                    "取消更新无法恢复网关")
+        try require(sent.count == 2,"更新准备期间有新请求出站")
+        print("PASS 更新准备等待活跃调用、阻止新出站并支持取消恢复")
         print("PASS 上游仍在等待时已撤销；排队请求未出站、未占用额度，其他资源正常")
     }
 

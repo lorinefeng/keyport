@@ -91,7 +91,8 @@ def make_app(path, framework, executable, build, key, feed, identifier):
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    run("codesign", "--force", "--sign", "-", "--options", "runtime", path)
+    run("codesign", "--force", "--sign", "-", "--options", "runtime",
+        "--entitlements", ROOT / "poc/release/development-entitlements.plist", path)
     run("codesign", "--verify", "--strict", "--deep", path)
 
 
@@ -146,6 +147,8 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
             try:
                 deadline = time.monotonic() + (22 if tamper else 65)
                 while time.monotonic() < deadline:
+                    if process.poll() not in (None,0):
+                        break
                     if (root / "pid-2").exists():
                         break
                     if tamper and (root / "status").exists() and (root / "status").read_text() == "暂时无法检查更新":
