@@ -40,6 +40,10 @@ final class GatewayDispatch {
                 reply(.success(["state":"ready_for_update"]))
                 return
             }
+            if admin && action == "updateReadiness" {
+                reply(.success(["idle":!active && waiting.isEmpty]))
+                return
+            }
             if admin && action == "cancelUpdatePreparation" {
                 updateUntil = nil
                 reply(.success(["state":"resumed"]))

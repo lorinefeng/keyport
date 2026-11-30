@@ -117,6 +117,13 @@ func failure(_ error: Error) -> Object {
     result["registration"] = known?.registration?.rawValue
     return result
 }
+func upstreamHTTPFailure(_ status: Int) -> Failure {
+    switch status {
+    case 401,403: return Failure("上游拒绝凭证，请核对 API Key 和服务站点（HTTP \(status)）",code:"upstream_auth")
+    case 429: return Failure("上游暂时限制调用，请稍后重试（HTTP 429）",code:"upstream_rate_limit")
+    default: return Failure("上游 HTTP " + String(status),code:"upstream_http")
+    }
+}
 func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? = nil) throws -> Object {
     guard let requirement = try? signingRequirement(macDir.appendingPathComponent("keyportd")) else {
         throw GatewayRegistration.notFound.connectionFailure

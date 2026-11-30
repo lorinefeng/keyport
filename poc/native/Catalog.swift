@@ -18,7 +18,7 @@ struct ProviderPreset: Decodable, Identifiable {
     let id: String
     let name: String
     let icon: String?
-    let category: String
+    let aliases: [String]?
     let endpoints: [PresetEndpoint]
 
     func endpoint(_ id: String?) -> PresetEndpoint? {
@@ -45,6 +45,9 @@ struct ProviderPreset: Decodable, Identifiable {
 }
 
 struct PresetEndpoint: Decodable, Identifiable {
+    struct Source: Decodable {
+        let entry: String
+    }
     struct Authentication: Decodable {
         let kind: String
         let name: String?
@@ -60,8 +63,9 @@ struct PresetEndpoint: Decodable, Identifiable {
     let models: Bool?
     let fixedPath: String?
     let tokenField: String?
+    let provenance: [Source]?
     enum CodingKeys: String, CodingKey {
-        case id, label, baseURL, documentation, auth, headers, models, fixedPath, tokenField
+        case id, label, baseURL, documentation, auth, headers, models, fixedPath, tokenField, provenance
         case wireProtocol = "protocol"
     }
 }
@@ -73,12 +77,14 @@ enum ModelWire: String {
     case gemini
 
     static func forResource(_ resource: Object) -> Self? {
-        if resource["provider"] as? String == modelProvider { return .chat }
+        if resource["provider"] as? String == modelProvider || resource["discoverModels"] as? Bool == true { return .chat }
         return (resource["protocol"] as? String).flatMap(Self.init(rawValue:))
     }
 
     func pathBase(_ resource: Object) -> String {
-        if resource["provider"] as? String == modelProvider { return String(modelPath(resource,"").dropLast()) }
+        if resource["provider"] as? String == modelProvider || resource["discoverModels"] as? Bool == true {
+            return String(modelPath(resource,"").dropLast())
+        }
         let path = resource["path"] as? String ?? "/"
         return path.hasSuffix("/") ? String(path.dropLast()) : path
     }

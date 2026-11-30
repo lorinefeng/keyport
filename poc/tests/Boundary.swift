@@ -37,6 +37,10 @@ func denied(_ body: () throws -> Void) throws {
             try resourceEditor()
             return
         }
+        if args.dropFirst() == ["--resource-workflow"] {
+            try resourceWorkflow()
+            return
+        }
         if args.dropFirst() == ["--gateway-registration"] {
             let statuses: [(SMAppService.Status,String)] = [
                 (.notRegistered,"not_registered"), (.requiresApproval,"approval_required"),
@@ -567,6 +571,68 @@ func denied(_ body: () throws -> Void) throws {
         print("PASS 已保存凭证预览、模型去重与分页、换地址需要 Token、URI 保留、授权失效和用量过滤")
     }
 
+    static func resourceWorkflow() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = "org.keyport.test.workflow." + UUID().uuidString
+        let uri = "keyport://api/workflow", publicURI = "keyport://api/workflow-public"
+        let token = UUID().uuidString
+        var requests = [String]()
+        let engine = try Engine(root:root,service:service) { url,header,body,_,_,_ in
+            requests.append(url)
+            if url == "http://127.0.0.1:18080/status" {
+                try require(header == nil && body == nil,"无鉴权服务收到请求头")
+                return try bytes(["available":true])
+            }
+            try require(header == "Authorization: Bearer " + token,"未使用注册端点的凭证")
+            if url == "http://127.0.0.1:18080/v1/models" {
+                try require(body == nil,"模型发现应为只读")
+                return try bytes(["data":[["id":"workflow-model"]]])
+            }
+            try require(url == "http://127.0.0.1:18080/v1/chat/completions" && body != nil,"意外的上游请求")
+            return try bytes(["choices":[["message":["content":"workflow-ok"]]]])
+        }
+        defer {
+            for id in [uri,publicURI] { _ = try? engine.handle(["action":"retire","uri":id],admin:true) }
+            try? engine.finalizeRetiredResources()
+            try? FileManager.default.removeItem(at:root)
+        }
+        let add: Object = ["action":"add","provider":"custom","slug":"workflow","discoverModels":true,
+                           "origin":"http://127.0.0.1:18080/v1","secret":token,"localAccess":true]
+        let configuration = try engine.handle(add,admin:true)
+        try require(configuration["discoveryStatus"] as? String == "pending" && requests.isEmpty,"保存依赖上游测试")
+        let chat: Object = ["action":"invoke","uri":uri,"operation":"chat","input":["model":"workflow-model","prompt":"hello"]]
+        try denied { _ = try engine.handle(chat,admin:false) }
+        try require(requests.isEmpty,"未发现模型便发送了生成请求")
+        _ = try engine.handle(["action":"invoke","uri":uri,"operation":"models"],admin:false)
+        try require(try engine.handle(chat,admin:false)["text"] as? String == "workflow-ok","首次发现后未按已有授权调用")
+        let credential = try field(engine.resource(uri),"credentialRef")
+        let removal: Object = ["action":"retire","uri":uri,"undoable":true]
+        _ = try engine.handle(removal,admin:true)
+        try denied { _ = try engine.handle(chat,admin:false) }
+        try denied { _ = try engine.handle(["action":"restoreRetiredResource","uri":uri],admin:false) }
+        let restored = try engine.handle(["action":"restoreRetiredResource","uri":uri],admin:true)
+        try require(restored["state"] as? String == "restored" && engine.info(engine.resource(uri))["access"] as? String == "localAgents","撤销未保存原授权")
+        _ = try engine.handle(removal,admin:true)
+        try engine.db.put("retired-undo",uri,["uri":uri,"until":now() - 1])
+        let restarted = try Engine(root:root,service:service)
+        try restarted.finalizeRetiredResources()
+        try denied { _ = try restarted.handle(["action":"restoreRetiredResource","uri":uri],admin:true) }
+        try denied { _ = try restarted.vault.read(credential) }
+        try denied { _ = try restarted.handle(add,admin:true) }
+
+        let spec: Object = ["openapi":"3.1.0","servers":[["url":"http://127.0.0.1:18080"]],
+                            "paths":["/status":["get":["operationId":"getStatus"]],"/outside":["post":["$ref":"https://example.com/operation"]]]]
+        let imported = try ImportedOperationList(bytes(spec),address:"http://127.0.0.1:18080")
+        try require(imported.operations.count == 1 && imported.skipped.count == 1,"OpenAPI 导入未隔离外部引用")
+        try denied { _ = try ImportedOperationList(bytes(spec),address:"https://example.com") }
+        _ = try engine.handle(["action":"add","provider":"custom","slug":"workflow-public",
+                               "origin":"http://127.0.0.1:18080","noAuthentication":true,
+                               "operations":imported.operations,"localAccess":true],admin:true)
+        try require(try engine.handle(["action":"invoke","uri":publicURI,"operation":"getStatus"],admin:false)["available"] as? Bool == true,
+                    "导入后不能调用无鉴权 API")
+        print("PASS URL 与 Key 可独立保存、首调发现、批后拒绝未知模型、删除撤销、重启清理及 OpenAPI 导入")
+    }
+
     static func localAccess() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let service = "org.keyport.test.local-access." + UUID().uuidString
@@ -718,9 +784,10 @@ func denied(_ body: () throws -> Void) throws {
             do {
                 _ = try e.fetch(origin + path,header:header)
                 throw Failure("上游接受了缺失或无效的凭证")
-            } catch let error as Failure where error.message == "上游 HTTP 403" { }
+            } catch let error as Failure where error.code == "upstream_auth" { }
         }
-        _ = try e.handle(["action":"add","provider":"nlr","slug":"fuel-station",
+        _ = try e.handle(["action":"add","provider":"custom","slug":"fuel-station",
+                          "origin":origin + path,"header":"X-Api-Key","bearer":false,
                           "secret":"DEMO_KEY","localAccess":true],admin:true)
         let query: Object = ["action":"invoke","uri":uri,"operation":"read","input":Object()]
         let caller = try Engine(root:root,service:service)
@@ -741,6 +808,13 @@ func denied(_ body: () throws -> Void) throws {
     static func catalogContract() throws {
         guard let providers = ProviderCatalog.bundled?.providers else { throw Failure("应用未打包生成的 Provider Registry") }
         try require(providers.count >= 12 && providers.flatMap(\.endpoints).count >= 17,"应用目录未覆盖已核准的选项")
+        try require(Set(providers.map(\.id)).isDisjoint(with:["quickchart","vidu","nlr"]),"候选目录仍包含内部验收服务")
+        let currentPresets = [
+            ("volcengine","cn","https://ark.cn-beijing.volces.com/api/v3","/chat/completions"),
+            ("tencent-cloud","cn","https://tokenhub.tencentmaas.com/v1","/chat/completions"),
+            ("tencent-cloud","global","https://tokenhub-intl.tencentmaas.com/v1","/chat/completions"),
+            ("xai","global","https://api.x.ai/v1","/responses"),
+        ]
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let service = "org.keyport.test.catalog." + UUID().uuidString
         let secret = UUID().uuidString + UUID().uuidString
@@ -771,7 +845,20 @@ func denied(_ body: () throws -> Void) throws {
             case "https://example.com/v2/status":
                 try require(body == nil,"只读连接测试意外携带请求体")
                 return try bytes(["accepted":true])
-            default: throw Failure("目录请求未绑定预期端点")
+            default:
+                if currentPresets.contains(where:{ url == $0.2 + "/models" }) {
+                    try require(body == nil && header == "Authorization: Bearer " + secret,"新增预设的只读发现使用了错误的鉴权")
+                    return try bytes(["data":[["id":"controlled-model"]]])
+                }
+                guard let preset = currentPresets.first(where:{ url == $0.2 + $0.3 }) else {
+                    throw Failure("目录请求未绑定预期端点")
+                }
+                try require(header == "Authorization: Bearer " + secret && body?["model"] as? String == "controlled-model",
+                            "新增预设的模型请求格式错误")
+                if preset.3 == "/responses" {
+                    return try bytes(["output":[["type":"message","content":[["type":"output_text","text":"provider-ok"]]]]])
+                }
+                return try bytes(["choices":[["message":["content":"provider-ok"]]]])
             }
         }
         var uris: [String] = []
@@ -814,6 +901,16 @@ func denied(_ body: () throws -> Void) throws {
         try denied { _ = try e.handle(config,admin:true) }
         try require(paths.count == 7,"未批准的请求或测试连接触发了额外出站")
         print("PASS 自定义资源同时声明 GET 与 POST，类型、路径和只读测试均由网关检查")
+        for (provider,region,origin,_) in currentPresets {
+            let saved = try e.handle(["action":"add","provider":provider,"endpoint":region,"secret":secret,"localAccess":true],admin:true)
+            let ref = try field(saved,"uri")
+            uris.append(ref)
+            try require(try e.handle(["action":"testConnection","uri":ref],admin:true)["models"] as? [String] == ["controlled-model"]
+                        && paths.last == origin + "/models","新增预设没有向正确站点读取模型")
+            let reply = try e.handle(["action":"invoke","uri":ref,"operation":"chat","input":["model":"controlled-model","prompt":"测试"]],admin:false)
+            try require(reply["text"] as? String == "provider-ok","新增预设返回格式未适配")
+        }
+        print("PASS 火山引擎、腾讯云两站点与 xAI 的地址、Bearer 鉴权、模型列表和文本协议")
     }
 
     static func acceptedVideo(in root: URL, media: Data) throws {

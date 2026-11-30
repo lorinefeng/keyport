@@ -41,15 +41,21 @@ import Foundation
             guard let self, let version else { return }
             try? version.write(to:self.root.appendingPathComponent("offered"),atomically:true,encoding:.utf8)
         }
+        updates.setEditingFinished(false)
         updates.start()
         Task { @MainActor in
+            var requested = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds:100_000_000)
-                if updates.availableVersion != nil && !updates.checking && !updates.installing {
+                if FileManager.default.fileExists(atPath:root.appendingPathComponent("editing-finished").path) {
+                    updates.setEditingFinished(true)
+                    return
+                }
+                if !requested && updates.availableVersion != nil && !updates.checking && !updates.installing {
                     // 等待信息请求释放 Sparkle 的检查会话，再模拟用户点击一次。
                     try? await Task.sleep(nanoseconds:350_000_000)
                     updates.install()
-                    if updates.installing { return }
+                    requested = updates.installing
                 }
             }
         }
@@ -146,6 +152,7 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
             process = subprocess.Popen([app / "Contents/MacOS/KeyPortUpdateTrial"], stdout=log, stderr=log)
             try:
                 deadline = time.monotonic() + (22 if tamper else 65)
+                waitedForEditing = False
                 while time.monotonic() < deadline:
                     if process.poll() not in (None,0):
                         break
@@ -153,6 +160,11 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                         break
                     if tamper and (root / "status").exists() and (root / "status").read_text() == "暂时无法检查更新":
                         break
+                    if not tamper and not waitedForEditing and (root / "status").exists() and (root / "status").read_text() == "更新已下载，编辑结束后重启":
+                        assert "/update.zip" in requests and process.poll() is None
+                        assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"] == "1"
+                        waitedForEditing = True
+                        (root / "editing-finished").touch()
                     time.sleep(0.15)
                 installed = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"]
                 if tamper:
@@ -163,9 +175,10 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                 if not (root / "pid-2").exists():
                     log.flush()
                     raise RuntimeError((root / "process.log").read_text(errors="replace")[-2500:])
-                assert (root / "offered").read_text() == "0.0.2" and "/update.zip" in requests
+                assert (root / "offered").read_text() == "0.0.2" and "/update.zip" in requests and waitedForEditing
                 assert installed == "2" and (root / "pid-1").read_text() != (root / "pid-2").read_text()
-                return {"signedFeedRead": True, "archiveDownloaded": True, "installedInPlace": True, "relaunched": True}
+                return {"signedFeedRead": True, "archiveDownloaded": True, "installedInPlace": True, "relaunched": True,
+                        "waitedForEditingAfterDownload": True}
             finally:
                 if process.poll() is None:
                     process.terminate()

@@ -148,6 +148,7 @@ extension Engine {
         }
     }
     func tick() throws {
+        try finalizeRetiredResources()
         for p in try db.all("pending") where now() - (p["created"] as? Int ?? 0) >= 86400 {
             try db.remove("pending",field(p,"id"))
         }

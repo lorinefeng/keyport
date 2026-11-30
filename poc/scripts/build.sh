@@ -31,8 +31,8 @@ python3 - "$app" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","12")
-version=os.environ.get("KEYPORT_VERSION","0.2.0")
+build=os.environ.get("KEYPORT_BUILD","13")
+version=os.environ.get("KEYPORT_VERSION","0.3.0")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
@@ -52,7 +52,7 @@ swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Streaming.swift S
 swiftc -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
 swiftc "${common[@]}" "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Release.swift Desktop.swift -o "$bin/KeyPort"
 cd ../..
-cp poc/registry/*.json poc/registry/LICENSE-CC-Switch poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
+cp poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
 integrations/agent/package.sh "$resources" "$bin"
 cp integrations/registry/catalog.generated.json "$resources/ProviderRegistry.json"

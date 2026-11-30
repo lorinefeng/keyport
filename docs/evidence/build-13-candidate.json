@@ -1,0 +1,98 @@
+{
+  "build": 13,
+  "version": "0.3.0",
+  "macOS": "26.5.1",
+  "package": {
+    "file": "KeyPort-0.3.0-macOS-arm64-development.dmg",
+    "sha256": "af778fe1827199da351ac3af24a00b5acb1c1a0d16cd1cba671fe783a57baa27",
+    "bytes": 50478863,
+    "developmentPreview": true
+  },
+  "providerRegistry": {
+    "providers": 12,
+    "endpoints": 17,
+    "newProviders": [
+      "volcengine",
+      "tencent-cloud",
+      "xai"
+    ],
+    "controlledModelAndAuthChecks": true
+  },
+  "icon": {
+    "horizontalOffsetAt32Pixels": 0,
+    "horizontalOffsetAt64Pixels": 0
+  },
+  "desktop": {
+    "providerChooser": true,
+    "uniqueMiniMaxCandidate": true,
+    "customURLAndKeyFormVisible": true,
+    "editorCloseAndReopen": true,
+    "deleteAndUndo": true,
+    "lightAndDarkSettings": true,
+    "narrowWindow": true,
+    "windowWidth": 800.0,
+    "escapeDismissed": false,
+    "closedWindowWithLiveGateway": true,
+    "separateVisualBundleAndSyntheticCredential": true
+  },
+  "backgroundTextEntry": "安全输入文本由网关测试覆盖。桌面后台权限未允许实际键盘输入。",
+  "regressionsPassed": 36,
+  "packagedGateway": {
+    "copiedFromDMG": true,
+    "customURLDiscovery": true,
+    "tokensGeneratedAfterRevocation": 0
+  },
+  "agentTrials": {
+    "explicitTestSessionMCPToolApproval": true,
+    "codex": {
+      "version": "codex-cli 0.171.0",
+      "passed": true,
+      "mcpInvocation": true,
+      "described": true,
+      "generatedTokens": 24,
+      "independentProgramRun": true,
+      "independentProgramTokens": 24,
+      "credentialDetected": false
+    },
+    "claude": {
+      "version": "2.1.330 (Claude Code)",
+      "passed": true,
+      "mcpInvocation": true,
+      "described": true,
+      "generatedTokens": 40,
+      "independentProgramRun": true,
+      "independentProgramTokens": 20,
+      "credentialDetected": false
+    }
+  },
+  "upgradeWithPreviousApp": {
+    "previousBuild": 12,
+    "candidateBuild": 13,
+    "historicalAppBundle": true,
+    "freshInstall": true,
+    "checksumMismatchRejected": true,
+    "tamperedBundleRejected": true,
+    "runningAppGuard": true,
+    "restoredAfterFailedValidation": true,
+    "inPlaceUpgradeAndRollback": true,
+    "catalogSnapshotVerified": true,
+    "liveDatabaseAndMediaUnchanged": true,
+    "oneApplicationPath": true
+  },
+  "sparkleTrial": {
+    "signedFeedRead": true,
+    "archiveDownloaded": true,
+    "installedInPlace": true,
+    "relaunched": true,
+    "waitedForEditingAfterDownload": true,
+    "tamperedFeedRejected": true,
+    "isolatedAppAndTestSigningKey": true
+  },
+  "releasePackage": {
+    "file": "KeyPort-0.3.0-macOS-arm64-development.dmg",
+    "sha256": "2ec1571f29051af48e91849574fde5d8c6bf2ffae23b441f3584cb20d1c8264c",
+    "bytes": 50474946,
+    "tag": "v0.3.0"
+  },
+  "releaseRegressionChecks": 36
+}

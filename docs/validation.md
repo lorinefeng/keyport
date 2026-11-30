@@ -4,6 +4,16 @@
 
 **按负责人最新决定，改用其他真实 API 验证。** NLR 的带鉴权站点查询成功。QuickChart 的双 Agent 公网调用成功，PNG 经系统 Vision 解码得到 `keyport://api/studio-demo`。原定付费视频未交付，Vidu 查询返回 401，当前暂停。
 
+## v0.3.0 候选验收
+
+从候选 DMG 挂载复制，并校验整个应用包签名。三张新增厂商卡片在实际「新建资源」窗口可见。火山方舟、腾讯云 TokenHub 的两个站点及 xAI 使用官方地址，受控上游验证了 Bearer 注入、只读模型列表和各自的文本请求格式。[火山方舟](https://docs.volcengine.com/docs/ark/base-url-and-authentication) · [腾讯云 TokenHub](https://cloud.tencent.com/document/product/1823/130078) · [xAI Responses](https://docs.x.ai/developers/rest-api-reference/inference/responses)
+
+在隔离 macOS 窗口中验证了服务商入口、自定义表单、编辑栏收起后重开、删除后撤销、主题选择以及关闭窗口后网关可访问。在 800 点宽的窗口复查了界面。后台无障碍自动化未能完成文本输入和 Esc 收起的验收，表单提交与首次发现另由独立网关使用合成 Key 复验。应用图标在 32、64 像素渲染中均测得外圈水平偏差为 0 像素。
+
+Codex、Claude Code 在两次独立的实测中经仅该次会话允许的 KeyPort MCP 工具，调用本机带认证的 Qwen 服务。两端生成的程序均收到新的模型结果，并可在独立进程重跑。Codex 首轮未进入 MCP，复验使用从已同步配置中读回的同一 MCP 入口。最终候选 DMG 跑通了仅由网关和客户端配置组成的复验，撤销后生成量没有增长。
+
+复制实际 v0.2.0 应用包，在临时目录完成原位替换和回退，核对数据库及产物。另用隔离签名源验证了下载完成后等待编辑结束、原位安装、重新启动和篡改拒绝。[构建 13 验收摘要](evidence/build-13-candidate.json)
+
 ## 本机真实模型
 
 在隔离的 XPC 命名空间内，将 `keyport://api/stock-room-model` 接入带 Bearer 认证的 Qwen2.5-0.5B-Instruct 实际推理服务。模型按官方发布的 Q4_0 文件校验，运行时使用 llama.cpp b12830，均仅用于本地验收。缺失和错误的 Bearer 对文本生成均返回 HTTP 401。网关经 Keychain 取用合成 Token，启动后恢复访问，CLI 与 MCP 均交付 SSE 文本，随包示例返回实际生成的回复。撤销后生成计数保持不变。此测试在本机回环完成，用户提供的公网自部署地址仍待端到端测试。[模型发布](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) · [运行时发布](https://github.com/ggml-org/llama.cpp/releases/tag/b12830)

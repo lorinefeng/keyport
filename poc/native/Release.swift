@@ -5,12 +5,43 @@ import SwiftUI
 import Sparkle
 #endif
 
+struct ResourceActionStyle: ButtonStyle {
+    let accent: Color
+    var selected = false
+    var outline = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        Surface(label:configuration.label,accent:accent,selected:selected,outline:outline,pressed:configuration.isPressed)
+    }
+
+    private struct Surface<Label: View>: View {
+        let label: Label
+        let accent: Color
+        let selected: Bool
+        let outline: Bool
+        let pressed: Bool
+        @State private var hovered = false
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius:8)
+            label.padding(.horizontal,10).padding(.vertical,7)
+                .contentShape(shape)
+                .background(accent.opacity(!enabled ? 0 : pressed ? 0.19 : selected ? 0.12 : hovered ? 0.08 : 0),in:shape)
+                .overlay(shape.strokeBorder(selected ? accent : .primary.opacity(outline ? 0.12 : 0)))
+                .opacity(enabled ? 1 : 0.58)
+                .animation(reduceMotion ? nil : .easeOut(duration:0.13),value:hovered)
+                .onHover { hovered = $0 }
+        }
+    }
+}
+
 enum ReleaseInfo {
     static let repository = URL(string:"https://github.com/lorinefeng/keyport")!
     static let releases = repository.appendingPathComponent("releases")
     static let changelog = repository.appendingPathComponent("blob/main/CHANGELOG.md")
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.0"
-    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "12"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.0"
+    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "13"
 }
 
 enum DesktopAppearance: String, CaseIterable {
@@ -82,6 +113,9 @@ enum DesktopAppearance: String, CaseIterable {
     private(set) var terminatingForUpdate = false
     private var started = false
     private var foundNone = false
+    private var editingFinished = true
+    private var pendingRelaunch: (() -> Void)?
+    private var readinessTask: Task<Void,Never>?
 
     #if canImport(Sparkle)
     private var updater: SPUUpdater?
@@ -142,6 +176,38 @@ enum DesktopAppearance: String, CaseIterable {
         #endif
     }
 
+    func setEditingFinished(_ finished: Bool) {
+        editingFinished = finished
+        if !finished && pendingRelaunch != nil { message = "更新已下载，编辑结束后重启" }
+        checkRelaunchReadiness()
+    }
+
+    private func checkRelaunchReadiness() {
+        guard editingFinished, pendingRelaunch != nil, readinessTask == nil else { return }
+        readinessTask = Task {
+            defer { readinessTask = nil }
+            while editingFinished && pendingRelaunch != nil && !Task.isCancelled {
+                let idle = await withCheckedContinuation { (result: CheckedContinuation<Bool,Never>) in
+                    DispatchQueue.global(qos:.utility).async {
+                        let registration = GatewayRegistration.current
+                        let idle = registration != .registered ||
+                            ((try? rpc(["action":"updateReadiness"],admin:true))?["idle"] as? Bool == true)
+                        result.resume(returning:idle)
+                    }
+                }
+                guard editingFinished, let install = pendingRelaunch, !Task.isCancelled else { return }
+                if idle {
+                    pendingRelaunch = nil
+                    beginRelaunch()
+                    install()
+                    return
+                }
+                message = "更新已下载，调用完成后重启"
+                try? await Task.sleep(nanoseconds:1_000_000_000)
+            }
+        }
+    }
+
     func prepareGatewayAndTerminate(_ application: NSApplication) -> NSApplication.TerminateReply {
         guard terminatingForUpdate, GatewayRegistration.current == .registered else { return .terminateNow }
         DispatchQueue.global(qos:.userInitiated).async {
@@ -174,19 +240,25 @@ enum DesktopAppearance: String, CaseIterable {
             case .notRegistered, .notDiscovered:
                 do { try GatewayRegistration.service.register() }
                 catch { return }
-            case .registered, .requiresApproval: break
+            case .registered:
+                guard (try? rpc(["action":"overview"],admin:true)) != nil else { return }
+            case .requiresApproval: return
             case .notFound, .unknown: return
             }
             UserDefaults.standard.removeObject(forKey:Self.resumeGatewayKey)
         }
     }
 
-    #if canImport(Sparkle)
     fileprivate func beginRelaunch() {
         terminatingForUpdate = true
         message = "正在重新启动"
     }
-    #endif
+
+    fileprivate func waitToRelaunch(_ install: @escaping () -> Void) {
+        pendingRelaunch = install
+        if !editingFinished { message = "更新已下载，编辑结束后重启" }
+        checkRelaunchReadiness()
+    }
 }
 
 #if canImport(Sparkle)
@@ -205,6 +277,8 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
         if error != nil && !foundNone {
             message = installing ? "更新未完成，可重试" : "暂时无法检查更新"
             terminatingForUpdate = false
+            readinessTask?.cancel()
+            pendingRelaunch = nil
             resumeGatewayIfNeeded()
         }
         if !terminatingForUpdate { installing = false }
@@ -219,8 +293,8 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     }
     @objc(showReadyToInstallAndRelaunch:)
     func readyToInstall(_ reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        owner?.beginRelaunch()
-        reply(.install)
+        guard let owner else { reply(.dismiss); return }
+        owner.waitToRelaunch { reply(.install) }
     }
 }
 #endif
@@ -229,18 +303,25 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     @ObservedObject var preferences: DesktopSettings
     @ObservedObject var updates: KeyPortUpdates
     let accent: Color
-    let canInstall: Bool
 
     var body: some View {
         VStack(alignment:.leading,spacing:23) {
             group("外观") {
-                row("应用主题") {
-                    Picker("应用主题",selection:$preferences.appearance) {
-                        ForEach(DesktopAppearance.allCases,id:\.self) { appearance in
-                            Text(appearance.title).tag(appearance)
+                HStack(spacing:10) {
+                    ForEach([DesktopAppearance.light,.dark,.system],id:\.self) { appearance in
+                        let selected = preferences.appearance == appearance
+                        Button {
+                            preferences.appearance = appearance
+                        } label: {
+                            VStack(alignment:.leading,spacing:9) {
+                                themePreview(appearance)
+                                Text(appearance.title).font(.callout.weight(.medium))
+                            }.frame(maxWidth:.infinity,alignment:.leading)
                         }
-                    }.labelsHidden().frame(width:124)
-                }
+                        .buttonStyle(ResourceActionStyle(accent:accent,selected:selected))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }.padding(12).accessibilityElement(children:.contain).accessibilityLabel("应用主题")
             }
             group("窗口与启动") {
                 row("登录时启动",detail:"打开 KeyPort 窗口。后台网关由独立的登录项管理。") {
@@ -273,7 +354,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                 row(updates.message.isEmpty ? "检查版本" : updates.message) {
                     if let version = updates.availableVersion {
                         Button("更新至 " + version,action:updates.install)
-                            .disabled(updates.installing || updates.checking || !canInstall)
+                            .disabled(updates.installing || updates.checking)
                     } else {
                         Button("检查更新",action:updates.check)
                             .disabled(!updates.enabled || updates.checking || updates.installing)
@@ -291,6 +372,31 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             }
         }.tint(accent).frame(maxWidth:640,alignment:.leading)
             .task { preferences.refreshLogin() }
+    }
+
+    private func themePreview(_ appearance: DesktopAppearance) -> some View {
+        HStack(spacing:0) {
+            switch appearance {
+            case .light: themeSample(dark:false)
+            case .dark: themeSample(dark:true)
+            case .system: themeSample(dark:false); themeSample(dark:true)
+            }
+        }.frame(height:32)
+            .clipShape(RoundedRectangle(cornerRadius:5))
+            .overlay(RoundedRectangle(cornerRadius:5).strokeBorder(.primary.opacity(0.18)))
+            .accessibilityHidden(true)
+    }
+
+    private func themeSample(dark: Bool) -> some View {
+        HStack(alignment:.top,spacing:5) {
+            RoundedRectangle(cornerRadius:2).fill(dark ? .white.opacity(0.16) : .black.opacity(0.12))
+                .frame(width:11)
+            VStack(alignment:.leading,spacing:4) {
+                Capsule().fill(dark ? .white.opacity(0.58) : .black.opacity(0.48)).frame(width:20,height:3)
+                Capsule().fill(accent.opacity(0.54)).frame(height:3)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }.padding(6).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .background(dark ? Color(white:0.14) : Color(white:0.95))
     }
 
     private func group<V:View>(_ title: String,@ViewBuilder content: () -> V) -> some View {

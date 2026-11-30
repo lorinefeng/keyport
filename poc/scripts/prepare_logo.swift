@@ -43,8 +43,11 @@ for points in [16,32,128,256,512] {
         context.addPath(CGPath(roundedRect:plate,cornerWidth:edge*0.18,cornerHeight:edge*0.18,transform:nil))
         context.fillPath()
         let width = edge * 0.61
+        // 以外圈左右轮廓的中点对齐白底，而非按含门影的方形裁片对齐。
+        let ringCenter = 332.5
+        let offset = (Double(mark.width) / 2 - ringCenter) * width / Double(mark.width)
         context.interpolationQuality = .high
-        context.draw(mark,in:CGRect(x:(edge-width)/2,y:(edge-width)/2,width:width,height:width))
+        context.draw(mark,in:CGRect(x:(edge-width)/2 + offset,y:(edge-width)/2,width:width,height:width))
         let suffix = scale == 2 ? "@2x" : ""
         writePNG(context.makeImage()!,to:iconset.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
     }

@@ -392,79 +392,96 @@
       ]
     },
     {
-      "id": "quickchart",
-      "name": "QuickChart",
-      "category": "图像",
-      "icon": null,
+      "id": "volcengine",
+      "name": "火山引擎",
+      "aliases": [
+        "Volcengine",
+        "火山方舟",
+        "豆包",
+        "Doubao"
+      ],
+      "icon": "doubao.svg",
       "endpoints": [
         {
-          "id": "default",
-          "label": "默认",
-          "protocol": "quickchart",
-          "baseURL": "https://quickchart.io",
-          "documentation": "https://quickchart.io/documentation/qr-codes/",
+          "id": "cn",
+          "label": "中国大陆 · 北京",
+          "protocol": "openai-chat",
+          "documentation": "https://docs.volcengine.com/docs/ark/base-url-and-authentication",
+          "models": true,
           "auth": {
-            "kind": "none"
+            "kind": "header",
+            "name": "Authorization",
+            "prefix": "Bearer "
           },
+          "baseURL": "https://ark.cn-beijing.volces.com/api/v3",
           "originKind": "official-documentation",
           "provenance": []
         }
       ]
     },
     {
-      "id": "vidu",
-      "name": "Vidu",
-      "category": "视频",
-      "icon": null,
+      "id": "tencent-cloud",
+      "name": "腾讯云",
+      "aliases": [
+        "Tencent Cloud",
+        "TokenHub",
+        "混元",
+        "Hunyuan"
+      ],
+      "icon": "tencent.svg",
       "endpoints": [
         {
-          "id": "global",
-          "label": "国际站",
-          "protocol": "vidu",
-          "baseURL": "https://api.vidu.com",
-          "documentation": "https://platform.vidu.com/docs/text-to-video",
+          "id": "cn",
+          "label": "中国大陆 · 广州",
+          "protocol": "openai-chat",
+          "documentation": "https://cloud.tencent.com/document/product/1823/130078",
+          "models": true,
           "auth": {
             "kind": "header",
             "name": "Authorization",
-            "prefix": "Token "
+            "prefix": "Bearer "
           },
+          "baseURL": "https://tokenhub.tencentmaas.com/v1",
           "originKind": "official-documentation",
           "provenance": []
         },
         {
-          "id": "cn",
-          "label": "中国大陆",
-          "protocol": "vidu",
-          "baseURL": "https://api.vidu.cn",
-          "documentation": "https://platform.vidu.cn/docs/api-reference/video-models/vidu-q1/text-to-video",
+          "id": "global",
+          "label": "国际站 · 新加坡",
+          "protocol": "openai-chat",
+          "documentation": "https://cloud.tencent.com/document/product/1823/130078",
+          "models": true,
           "auth": {
             "kind": "header",
             "name": "Authorization",
-            "prefix": "Token "
+            "prefix": "Bearer "
           },
+          "baseURL": "https://tokenhub-intl.tencentmaas.com/v1",
           "originKind": "official-documentation",
           "provenance": []
         }
       ]
     },
     {
-      "id": "nlr",
-      "name": "替代燃料站数据",
-      "category": "搜索与公开数据",
-      "icon": null,
+      "id": "xai",
+      "name": "xAI",
+      "aliases": [
+        "Grok"
+      ],
+      "icon": "xai.svg",
       "endpoints": [
         {
-          "id": "default",
-          "label": "默认",
-          "protocol": "json-read",
-          "baseURL": "https://developer.nlr.gov",
-          "documentation": "https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/",
+          "id": "global",
+          "label": "国际站",
+          "protocol": "openai-responses",
+          "documentation": "https://docs.x.ai/developers/rest-api-reference/inference/responses",
+          "models": true,
           "auth": {
             "kind": "header",
-            "name": "X-Api-Key",
-            "prefix": ""
+            "name": "Authorization",
+            "prefix": "Bearer "
           },
-          "fixedPath": "/api/alt-fuel-stations/v1/17",
+          "baseURL": "https://api.x.ai/v1",
           "originKind": "official-documentation",
           "provenance": []
         }

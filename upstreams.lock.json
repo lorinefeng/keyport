@@ -29,21 +29,24 @@
       "license": "MIT",
       "files": {
         "LICENSE": "912b6a597d10c43b40a0909349ed95b052b17efb6502b4898e1b35dafb896755",
+        "src-tauri/src/mcp/claude.rs": "c3c4e522913131c60a80ee19bc71245efd450c4f610b7e2a5ea4b3b3c91a512e",
+        "src-tauri/src/mcp/codex.rs": "c1bf776e0e10a20776356797f0c3fe74ea9a1ed18b8eb5d2dd883d7161c4441b",
         "src/config/claudeDesktopProviderPresets.ts": "181eb7a3442d7da3a25dc4df54c16518fb1a83db7d17dac6fd14ed1c8c34db44",
         "src/config/claudeProviderPresets.ts": "bc028252e667d185ac58df34b707c524caedf7cba7f17977e2a4ef1c69c4aa8c",
         "src/config/codexProviderPresets.ts": "74043da55aa6c2429ba57a9c693421468ad3de37c2a0d314625a9dfd8288d66e",
         "src/config/geminiProviderPresets.ts": "d4b68d604ee7ebea9b5bcdf846be91b4d3c27e4950aa9cb6c46373c42078772d",
         "src/icons/extracted/anthropic.svg": "e833fdfa7e7187a86a05b870925067556a506dcd4239089aed73e1e58c9366a3",
         "src/icons/extracted/deepseek.svg": "deba5f98a5c1796e20fcac3149bcd7eb8a32f0bdd04d048819400b1f28bd1439",
+        "src/icons/extracted/doubao.svg": "3cd31ba03ae44b8c29561597a3b863809efecb13fcdfd08407a086df86a69b55",
         "src/icons/extracted/gemini.svg": "d7161ea5a85c51d996bb7611c665e9b531db5a4092d4978ed4d6ddf6c043257d",
         "src/icons/extracted/github.svg": "1bd763b5d53ab1618e0afce72aacffc7e93d1249c395f713b3b055c087526625",
         "src/icons/extracted/kimi.svg": "952b010de7104acdb62ac2238453bef628ca72b3753151ca05d74c7815c70647",
         "src/icons/extracted/minimax.svg": "553256ae1bb6ea442649b8229a4a2e6e5a7e2008404ebd8788b06343fb5c7c1c",
         "src/icons/extracted/openai.svg": "f3cf560e84bd85915e32b887cb2abd323529be62d8b4001d2f778669b77eda35",
         "src/icons/extracted/qwen.svg": "0aa9e2cc95b36f0243cbf384043ae80a2e32542e9260ded335dd59de5e625cb5",
-        "src/icons/extracted/zhipu.svg": "8174e65ff71647d5c705c920c953a82bd723d9e3e42887bdd4ffc9dfe51207a0",
-        "src-tauri/src/mcp/codex.rs": "c1bf776e0e10a20776356797f0c3fe74ea9a1ed18b8eb5d2dd883d7161c4441b",
-        "src-tauri/src/mcp/claude.rs": "c3c4e522913131c60a80ee19bc71245efd450c4f610b7e2a5ea4b3b3c91a512e"
+        "src/icons/extracted/tencent.svg": "7c370ad4b75e3f30d0fa7da71f90466a0ee95a887189479aa9df414079b50eb6",
+        "src/icons/extracted/xai.svg": "89eb7de9f0d02a41cfecd9109e253d7fd3529e27467dee4254faa67f3ac21451",
+        "src/icons/extracted/zhipu.svg": "8174e65ff71647d5c705c920c953a82bd723d9e3e42887bdd4ffc9dfe51207a0"
       }
     },
     "skills": {

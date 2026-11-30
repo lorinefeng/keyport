@@ -15,7 +15,7 @@ private final class ChatStream {
         self.secret = secret
         var values = [secret, Data(secret.utf8).base64EncodedString()]
         if let encoded = secret.addingPercentEncoding(withAllowedCharacters:.alphanumerics) { values.append(encoded) }
-        credentialPatterns = values.map { Data($0.utf8) }
+        credentialPatterns = values.filter { !$0.isEmpty }.map { Data($0.utf8) }
         self.emit = emit
     }
 
@@ -73,7 +73,7 @@ func modelStream(_ resource: Object, _ request: (path:String,body:Object), secre
     let endpoint = try CustomEndpoint(base)
     let query = resource["authKind"] as? String == "query"
     let url = try query ? authURL(base,field(resource,"header"),secret) : base
-    let header = try query ? nil : authHeader(resource,secret)
+    let header = try query || resource["authKind"] as? String == "none" ? nil : authHeader(resource,secret)
     var body = request.body
     body["stream"] = true
     let payload = String(decoding:try bytes(body),as:UTF8.self)
@@ -91,6 +91,6 @@ func modelStream(_ resource: Object, _ request: (path:String,body:Object), secre
     }
     if let error = stream.error { throw error }
     guard outcome == 0 else { throw Failure("上游流式传输失败",code:"upstream_transport") }
-    guard (200..<300).contains(status) else { throw Failure("上游 HTTP " + String(status),code:"upstream_http") }
+    guard (200..<300).contains(status) else { throw upstreamHTTPFailure(status) }
     return try stream.result()
 }

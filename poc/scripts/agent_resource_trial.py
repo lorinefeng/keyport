@@ -41,6 +41,7 @@ parser.add_argument("--mcp-codex", action="store_true")
 parser.add_argument("--mcp-claude", action="store_true")
 parser.add_argument("--codex-app-server", action="store_true", help="使用本机 Codex App Server 探测生效配置及工具调用")
 parser.add_argument("--probe-only", action="store_true", help="验证后台和调用面，无需运行真实 Agent")
+parser.add_argument("--custom-discovery", action="store_true", help="通过普通自定义 URL 和 Key 验证首次模型发现")
 parser.add_argument("--client", choices=("codex", "claude"), action="append", help="单独复验指定客户端")
 parser.add_argument("--llama-server", type=Path, help="可选的本地 llama-server 可执行文件")
 parser.add_argument("--model-file", type=Path, help="与 --llama-server 一起使用的本地 GGUF 模型")
@@ -476,6 +477,13 @@ def agent_run(agent, project, cli, helper, model=None):
                 file.write('\nenabled_tools = ["keyport_describe", "keyport_invoke"]\n')
                 for tool in ["keyport_describe", "keyport_invoke"]:
                     file.write(f'\n[mcp_servers.keyport.tools.{tool}]\napproval_mode = "approve"\n')
+            # 非交互进程也以已读回的同步条目作为本次试验的显式配置。
+            command += ["-c", "mcp_servers.keyport.command=" + json.dumps(entry["command"]),
+                        "-c", "mcp_servers.keyport.args=" + json.dumps(entry["args"]),
+                        "-c", "mcp_servers.keyport.tool_timeout_sec=18",
+                        "-c", 'mcp_servers.keyport.enabled_tools=["keyport_describe","keyport_invoke"]']
+            for tool in ["keyport_describe", "keyport_invoke"]:
+                command += ["-c", f'mcp_servers.keyport.tools.{tool}.approval_mode="approve"']
         command.append(prompt)
     else:
         servers = {"keyport": entry} if with_mcp else {}
@@ -573,9 +581,14 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             auth_status = model.auth_probe() if model else None
             offline = offline_gateway_probe(cli, mac / "KeyPort")
             run(["launchctl", "bootstrap", domain, str(plist)])
-            admin({"action": "add", "slug": uri.split("/")[-1], "provider": "openai-compatible", "secret": token,
-                   "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True})
+            resource_type = {"provider": "custom", "discoverModels": True} if args.custom_discovery else {"provider": "openai-compatible"}
+            created = json.loads(admin({"action": "add", "slug": uri.split("/")[-1], **resource_type, "secret": token,
+                                        "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True}))
+            if args.custom_discovery:
+                assert created["discoveryStatus"] == "pending"
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
+            if args.custom_discovery:
+                assert json.loads(run([cli, "describe", uri]))["discoveryStatus"] == "confirmed"
             preview = json.loads(admin({"action":"testConnection", "uri":uri}))
             assert preview["models"] == ["stock-room"]
             probe = gateway_probe(cli, model)
@@ -589,6 +602,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             assert any(item["operation"] == "models" and item["count"] >= 2 for item in usage["summary"])
             assert all(item["uri"] == uri for item in usage["audit"])
             probe["resourceInspector"] = {"savedConnectionReturnedModelIDs":True, "usageIsScopedToResource":True}
+            probe["customURLDiscoveryVerified"] = args.custom_discovery
             probe["keychainRecovery"] = {"afterRestart": True, "existingAuthorizationPreserved": True,
                                          "silentReadVerified": True}
             probe.update(offline)

@@ -1,9 +1,39 @@
 import SwiftUI
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
 private let lightBrand = NSImage(contentsOf:assets.appendingPathComponent("BrandLight.png"))
 private let darkBrand = NSImage(contentsOf:assets.appendingPathComponent("BrandDark.png"))
+
+private func readOpenAPI(_ url: URL,address: String) throws -> ImportedOperationList {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    let file = try FileHandle(forReadingFrom:url)
+    defer { try? file.close() }
+    return try ImportedOperationList(file.read(upToCount:1_048_577) ?? Data(),address:address)
+}
+
+private struct OpenAPIPreview: View {
+    let value: ImportedOperationList
+    var body: some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text("可导入 \(value.operations.count) 项操作").font(.callout.weight(.medium))
+            ForEach(value.operations.indices,id:\.self) { index in
+                let operation = value.operations[index]
+                Text((operation["method"] as? String ?? "") + " " + (operation["path"] as? String ?? ""))
+                    .font(.system(.caption,design:.monospaced))
+            }
+            if !value.skipped.isEmpty {
+                DisclosureGroup("查看跳过的 \(value.skipped.count) 项") {
+                    ForEach(value.skipped.indices,id:\.self) { index in
+                        Text(value.skipped[index]).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+}
 
 private func operationTitle(_ name: String) -> String {
     let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
@@ -61,6 +91,7 @@ final class Model: ObservableObject {
     @Published private(set) var restoringKeychain = false
     @Published var note = ""
     @Published var agents = [String:AgentStatus]()
+    @Published var agentNotes = [String:String]()
     @Published var syncing = Set<String>()
     private var fetching = false
     var status: String {
@@ -152,6 +183,7 @@ final class Model: ObservableObject {
     }
     func integration(_ verb: String,_ agent: String,_ mcp: Bool) {
         guard syncing.insert(agent).inserted else { return }
+        if verb != "detect" { agentNotes[agent] = nil }
         DispatchQueue.global().async {
             let p = Process(), output = Pipe()
             p.executableURL = macDir.appendingPathComponent("keyport-node")
@@ -164,7 +196,7 @@ final class Model: ObservableObject {
                 DispatchQueue.main.async {
                     self.syncing.remove(agent)
                     guard p.terminationStatus == 0, let data = try? decode(value) else {
-                        self.note = p.terminationStatus == 0 ? "无法读取同步结果" : String(decoding:value,as:UTF8.self)
+                        self.agentNotes[agent] = p.terminationStatus == 0 ? "无法读取同步结果" : "同步失败，请核对客户端配置后重试"
                         return
                     }
                     if verb == "detect" {
@@ -172,13 +204,13 @@ final class Model: ObservableObject {
                                                          skill:data["skill"] as? String ?? "missing",mcp:data["mcp"] as? String ?? "missing")
                     } else {
                         if verb == "remove" {
-                            self.note = data["mcp"] as? String == "conflict" ? "已卸载 KeyPort 接入，保留用户的同名 MCP 配置" : "已卸载 KeyPort 接入"
+                            self.agentNotes[agent] = data["mcp"] as? String == "conflict" ? "已卸载 KeyPort 接入，保留用户的同名 MCP 配置" : "已卸载 KeyPort 接入"
                         } else {
                             switch data["mcp"] as? String {
-                            case "conflict": self.note = "Skill 已同步，保留现有同名 MCP 配置。请重新打开 Agent 会话。"
-                            case "unavailable": self.note = "Skill 已同步，客户端的 MCP 配置暂时无法读取。"
-                            case "disabled": self.note = "Skill 已同步。MCP 仍在客户端停用。"
-                            default: self.note = "已同步 KeyPort 接入。请重新打开 Agent 会话。"
+                            case "conflict": self.agentNotes[agent] = "Skill 已同步，保留现有同名 MCP 配置。请在新会话中使用。"
+                            case "unavailable": self.agentNotes[agent] = "Skill 已同步，客户端的 MCP 配置暂时无法读取。"
+                            case "disabled": self.agentNotes[agent] = "Skill 已同步。MCP 仍在客户端停用。"
+                            default: self.agentNotes[agent] = "已同步 KeyPort 接入。请在新会话中使用。"
                             }
                         }
                         self.integration("detect",agent,false)
@@ -186,7 +218,7 @@ final class Model: ObservableObject {
                 }
             } catch { DispatchQueue.main.async {
                 self.syncing.remove(agent)
-                self.note = "客户端同步程序启动失败"
+                self.agentNotes[agent] = "客户端同步程序启动失败"
             } }
         }
     }
@@ -311,7 +343,7 @@ private struct ResourceInspector: View {
     let uri: String
     let resource: Object
     let accent: Color
-    let close: () -> Void
+    let close: (Bool) -> Void
     let share: () -> Void
     @State private var name: String
     @State private var baseURL: String
@@ -323,9 +355,13 @@ private struct ResourceInspector: View {
     @State private var connectionEpoch = 0
     @State private var probeID = UUID()
     @State private var editingAccess = false
+    @State private var authorizeReplacement = false
+    @State private var importingOpenAPI = false
+    @State private var importedOpenAPI: ImportedOperationList?
+    @FocusState private var credentialFocused: Bool
 
     init(model: Model,uri: String,resource: Object,accent: Color,
-         close: @escaping () -> Void,share: @escaping () -> Void) {
+         close: @escaping (Bool) -> Void,share: @escaping () -> Void) {
         self.model = model
         self.uri = uri
         self.resource = resource
@@ -338,15 +374,18 @@ private struct ResourceInspector: View {
     private var saved: Object { model.catalog.first { $0["uri"] as? String == uri } ?? resource }
     private var addressChanged: Bool { trimmed(baseURL) != (resource["connectionURL"] as? String ?? "") }
     private var hasCredential: Bool { resource["hasCredential"] as? Bool == true }
+    private var acceptsOptionalKey: Bool { usesCustomURL(resource["provider"] as? String ?? "") }
+    private var replacesAuthority: Bool { addressChanged || (!hasCredential && !trimmed(token).isEmpty) }
     private var editableAddress: Bool { resource["allowsAddressEdit"] as? Bool == true }
     private var supportsModels: Bool {
         (resource["operations"] as? [Object])?.contains { $0["name"] as? String == "models" } == true
     }
     private var hasChanges: Bool {
-        addressChanged || !trimmed(token).isEmpty || trimmed(name) != (resource["displayName"] as? String ?? "")
+        addressChanged || !trimmed(token).isEmpty || trimmed(name) != (resource["displayName"] as? String ?? "") ||
+            importedOpenAPI?.operations.isEmpty == false
     }
     private var validConnection: Bool {
-        (!editableAddress || !trimmed(baseURL).isEmpty) && (!addressChanged || !trimmed(token).isEmpty)
+        (!editableAddress || !trimmed(baseURL).isEmpty) && (!addressChanged || !hasCredential || !trimmed(token).isEmpty)
     }
     private var slug: String { String(uri.dropFirst("keyport://api/".count)) }
     var body: some View {
@@ -365,7 +404,7 @@ private struct ResourceInspector: View {
                         .textSelection(.enabled)
                 }
                 Spacer()
-                Button(action:close) { ActionIcon("x",fallback:"xmark") }
+                Button { close(false) } label: { ActionIcon("x",fallback:"xmark") }
                     .help("取消编辑").accessibilityLabel("关闭编辑栏").disabled(saving)
             }.padding(22)
             Divider()
@@ -377,17 +416,26 @@ private struct ResourceInspector: View {
                         entry("Base URL") {
                             TextField("Base URL",text:$baseURL).labelsHidden().disabled(!editableAddress)
                         }
-                        if hasCredential {
+                        if hasCredential || acceptsOptionalKey {
                             entry("API Token") {
-                                SecureField(addressChanged ? "填入新地址的 Token" : "留空保留已保存的 Token",text:$token)
+                                SecureField(addressChanged && hasCredential ? "填入新地址的 Token" :
+                                                hasCredential ? "留空保留已保存的 Token" : "填入 API Key（可选）",text:$token)
                                     .accessibilityLabel("API Token")
+                                    .focused($credentialFocused)
                             }
                         }
-                        if addressChanged {
-                            Text("地址更新后，需要为新地址设置授权范围。")
-                                .font(.caption).foregroundStyle(.secondary)
+                        if replacesAuthority || importedOpenAPI?.operations.isEmpty == false {
+                            if (importedOpenAPI?.operations ?? (saved["operations"] as? [Object] ?? [])).isEmpty == false {
+                                Toggle("保存并授权此 Mac 当前账户",isOn:$authorizeReplacement)
+                                Text((importedOpenAPI?.operations ?? (saved["operations"] as? [Object] ?? [])).compactMap { ($0["name"] as? String).map(operationTitle) }.joined(separator:"、"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }.textFieldStyle(.roundedBorder).disabled(saving)
+                    if resource["provider"] as? String == "custom" {
+                        Button("导入 OpenAPI") { importingOpenAPI = true }.disabled(!validConnection)
+                        if let importedOpenAPI { OpenAPIPreview(value:importedOpenAPI) }
+                    }
                     if supportsModels {
                         Divider()
                         VStack(alignment:.leading,spacing:9) {
@@ -414,14 +462,18 @@ private struct ResourceInspector: View {
                 }
                 HStack {
                     Spacer()
-                    Button("取消",action:close).keyboardShortcut(.cancelAction).disabled(saving)
+                    Button("取消") { close(false) }.keyboardShortcut(.cancelAction).disabled(saving)
                     Button(saving ? "正在保存…" : "保存",action:save)
                         .buttonStyle(.borderedProminent).tint(accent)
                         .disabled(saving || testing || !validConnection || !hasChanges || !model.online)
                 }
             }.padding(.horizontal,22).padding(.vertical,14)
         }
-        .onChange(of:baseURL) { _ in connectionChanged() }
+        .fileImporter(isPresented:$importingOpenAPI,allowedContentTypes:[.json]) { choice in
+            do { importedOpenAPI = try readOpenAPI(choice.get(),address:baseURL); connectionChanged() }
+            catch { problem = failure(error)["error"] as? String ?? "无法读取 OpenAPI" }
+        }
+        .onChange(of:baseURL) { _ in importedOpenAPI = nil; connectionChanged() }
         .onChange(of:token) { _ in connectionChanged() }
         .task(id:connectionEpoch) {
             guard supportsModels,validConnection,model.online else { return }
@@ -447,7 +499,7 @@ private struct ResourceInspector: View {
                 Button("设置授权范围") { editingAccess = true }.disabled(needsRecovery || hasChanges)
             }
             HStack {
-                if hasCredential || needsRecovery {
+                if needsRecovery {
                     Button("恢复钥匙串访问") {
                         model.restoreCredentialAccess(uri) { ok in
                             if ok {
@@ -485,6 +537,7 @@ private struct ResourceInspector: View {
     private func connectionMessage(_ action: String) -> Object {
         var message: Object = ["action":action,"uri":uri,"secret":token]
         if editableAddress { message["origin"] = baseURL }
+        if let importedOpenAPI, !importedOpenAPI.operations.isEmpty { message["operations"] = importedOpenAPI.operations }
         message["configurationRevision"] = resource["configurationRevision"]
         return message
     }
@@ -499,7 +552,9 @@ private struct ResourceInspector: View {
             testing = false
             switch result {
             case .success(let answer): models = answer["models"] as? [String]
-            case .failure(let error): problem = failure(error)["error"] as? String ?? "无法读取模型列表"
+            case .failure(let error):
+                problem = failure(error)["error"] as? String ?? "无法读取模型列表"
+                if (error as? Failure)?.code == "upstream_auth" { credentialFocused = true }
             }
         }
     }
@@ -508,11 +563,12 @@ private struct ResourceInspector: View {
         message["provider"] = resource["provider"]
         message["slug"] = slug
         message["displayName"] = name
+        if replacesAuthority || importedOpenAPI?.operations.isEmpty == false { message["localAccess"] = authorizeReplacement }
         saving = true
         problem = ""
         model.send(message) { ok in
             saving = false
-            if ok { close() }
+            if ok { close(true) }
             else { problem = model.note }
         }
     }
@@ -522,14 +578,18 @@ private struct ResourceInspector: View {
     @ObservedObject var model: Model
     @ObservedObject private var settings = DesktopSettings.shared
     @ObservedObject private var updates = KeyPortUpdates.shared
-    @State var tab = "资源"
-    @State var provider = modelProvider
+    @AppStorage("keyportPage") private var tab = "资源"
+    @AppStorage("keyportSelectedResource") private var selectedResource = ""
+    @State var provider = "custom"
     @State var slug = ""
+    @State private var displayName = ""
     @State var secret = ""
     @State var sharesCredentialFrom = ""
     @State var origin = ""
     @State var path = ""
     @State var customOperations = ""
+    @State private var openAPIPreview: ImportedOperationList?
+    @State private var importingOpenAPI = false
     @State var docs = ""
     @State var header = "Authorization"
     @State var authMode = "bearer"
@@ -540,12 +600,19 @@ private struct ResourceInspector: View {
     @State var region = "global"
     @State var endpointID = ""
     @State var quote = false
+    @State private var importQuote = false
     @State var includeMCP = true
     let timer = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
     @State private var catalogQuery = ""
-    @State private var catalogCategory = "全部"
+    @State private var creatingResource = false
+    @State private var choosingProvider = true
+    @State private var testEpoch = UUID()
+    @State private var rowTest = [String:String]()
+    @State private var resourceEditorVisible = false
+    @State private var undoRemoval: (uri:String, until:Date)?
+    @State private var scrollToResource = ""
     @State private var resourceAccess = "全部"
     @State private var copiedURI = ""
     @State private var retiringURI = ""
@@ -557,8 +624,10 @@ private struct ResourceInspector: View {
     @State private var resourceUsage: Result<Object,Error>?
     @State private var testFeedback: (text: String, success: Bool)?
     @State private var testModels: [String]?
+    @FocusState private var connectionFocus: ConnectionField?
+    private enum ConnectionField { case address, key }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let libraryPages = [("资源","square.stack"), ("服务目录","square.grid.2x2")]
+    private let libraryPages = [("资源","square.stack")]
     private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle"), ("设置","gearshape")]
     var accent: Color { appearance == .dark ? Color(red:0.35,green:0.75,blue:0.65) : Color(red:0.06,green:0.38,blue:0.31) }
     var lineColor: Color { .primary.opacity(appearance == .dark ? 0.12 : 0.09) }
@@ -566,64 +635,82 @@ private struct ResourceInspector: View {
 
     var body: some View {
         HStack(spacing:0) {
-            sidebar.disabled(resourceEditor != nil)
+            sidebar
             Rectangle().fill(lineColor).frame(width:1)
             VStack(spacing:0) {
                 pageHeader
                 Rectangle().fill(lineColor).frame(height:1)
-                ScrollView {
-                    VStack(alignment:.leading,spacing:16) {
-                        if !model.note.isEmpty { feedback(model.note,success:nil) }
-                        switch tab {
-                        case "资源": resources
-                        case "服务目录": providerLibrary
-                        case "添加资源": form
-                        case "授权": approvals
-                        case "调用记录": history
-                        case "设置":
-                            ReleaseSettingsView(preferences:settings,updates:updates,accent:accent,canInstall:updateCanInstall)
-                        default: integrations
-                        }
-                    }.frame(maxWidth:820,alignment:.leading)
-                     .padding(.horizontal,28).padding(.vertical,22)
-                     .frame(maxWidth:.infinity,alignment:.leading)
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:16) {
+                            if !model.note.isEmpty { feedback(model.note,success:nil) }
+                            switch tab {
+                            case "资源": resources
+                            case "授权": approvals
+                            case "调用记录": history
+                            case "设置":
+                                ReleaseSettingsView(preferences:settings,updates:updates,accent:accent)
+                            default: integrations
+                            }
+                        }.frame(maxWidth:820,alignment:.leading)
+                         .padding(.horizontal,28).padding(.vertical,22)
+                         .frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    .onChange(of:model.catalog.compactMap { $0["uri"] as? String }) { uris in
+                        guard !scrollToResource.isEmpty, uris.contains(scrollToResource) else { return }
+                        scroll.scrollTo(scrollToResource,anchor:.center)
+                        scrollToResource = ""
+                    }
                 }
             }
             .background(Color(nsColor:.windowBackgroundColor))
-            .disabled(resourceEditor != nil)
+            .disabled(panelOpen)
             .overlay {
                 GeometryReader { geometry in
                     if let item = resourceEditor {
-                        ResourceInspector(model:model,uri:item.uri,resource:item.value,accent:accent) {
+                        ResourceInspector(model:model,uri:item.uri,resource:item.value,accent:accent) { saved in
                             setResourceEditor(nil)
+                            if saved { resourceEditor = nil }
                         } share: {
                             setResourceEditor(nil)
                             shareCredential(item.value,uri:item.uri)
                         }
                         .id(item.uri)
-                        .frame(width:geometry.size.width < 700 ? geometry.size.width : 500)
+                        .frame(width:min(geometry.size.width,500))
                         .frame(maxHeight:.infinity)
                         .background(Color(nsColor:.windowBackgroundColor))
                         .overlay(alignment:.leading) { Rectangle().fill(lineColor).frame(width:1) }
                         .shadow(color:.black.opacity(0.18),radius:22,x:-8)
                         .frame(maxWidth:.infinity,alignment:.trailing)
-                        .transition(reduceMotion ? .opacity : .move(edge:.trailing).combined(with:.opacity))
+                        .offset(x:resourceEditorVisible || reduceMotion ? 0 : min(geometry.size.width,500))
+                        .opacity(resourceEditorVisible ? 1 : 0)
+                        .allowsHitTesting(resourceEditorVisible)
+                        .accessibilityHidden(!resourceEditorVisible)
                         .accessibilityElement(children:.contain)
                         .accessibilityLabel("编辑资源")
+                    }
+                    if creatingResource {
+                        createPanel
+                            .frame(width:min(geometry.size.width,560))
+                            .background(Color(nsColor:.windowBackgroundColor))
+                            .overlay(alignment:.leading) { Rectangle().fill(lineColor).frame(width:1) }
+                            .shadow(color:.black.opacity(0.18),radius:22,x:-8)
+                            .frame(maxWidth:.infinity,alignment:.trailing)
+                            .transition(reduceMotion ? .opacity : .move(edge:.trailing).combined(with:.opacity))
                     }
                 }
             }
             .clipped()
         }
         .frame(minWidth:800,minHeight:530)
-        .disabled(updates.installing)
         .onReceive(timer) { _ in model.refresh() }
         .onAppear {
+            if !["资源","Agent 接入","授权","调用记录","设置"].contains(tab) { tab = "资源" }
             model.refresh()
             for agent in ["codex","claude"] { model.integration("detect",agent,false) }
         }
         .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
-            Button("删除",role:.destructive) { model.send(["action":"retire","uri":retiringURI]) }
+            Button("删除",role:.destructive,action:removeResource)
             Button("取消",role:.cancel) {}
         } message: {
             Text("删除后，引用此资源的 Agent 将无法继续调用。")
@@ -633,11 +720,18 @@ private struct ResourceInspector: View {
                   let slug = url.path.split(separator:"/").first, "keyport://api/" + slug == url.absoluteString,
                   matches(String(slug),#"[a-z][a-z0-9-]{0,47}"#) else { return }
             tab = "资源"
+            selectedResource = url.absoluteString
             query = url.absoluteString
             resourceAccess = "全部"
             model.refresh()
         }
+        .onExitCommand {
+            if creatingResource && !saving { showCreate(false) }
+            else if resourceEditorVisible { setResourceEditor(nil) }
+        }
+        .onChange(of:updateCanInstall) { updates.setEditingFinished($0) }
     }
+    private var panelOpen: Bool { resourceEditorVisible || creatingResource }
 
     var sidebar: some View {
         VStack(alignment:.leading,spacing:18) {
@@ -649,10 +743,11 @@ private struct ResourceInspector: View {
                     Text("KeyPort").font(.system(size:18,weight:.semibold))
                 }
             }.padding(.leading,6)
-            navigation(libraryPages)
+                .padding(.top,28)
+            navigation(libraryPages).disabled(panelOpen)
             Spacer()
             Rectangle().fill(lineColor).frame(height:1)
-            navigation(managementPages)
+            navigation(managementPages).disabled(panelOpen)
             VStack(alignment:.leading,spacing:8) {
                 Rectangle().fill(lineColor).frame(height:1)
                 HStack(alignment:.center,spacing:8) {
@@ -669,15 +764,18 @@ private struct ResourceInspector: View {
                             Image(systemName:"arrow.down.to.line").font(.system(size:12,weight:.semibold))
                                 .frame(width:26,height:26)
                                 .background(accent,in:Circle()).foregroundStyle(appearance == .dark ? .black : .white)
-                        }.buttonStyle(.plain).disabled(!updateCanInstall || updates.checking || updates.installing)
+                        }.buttonStyle(.plain).disabled(updates.checking || updates.installing)
                             .help("下载并安装 " + version).accessibilityLabel("下载并安装更新")
                     }
                 }
                 if !model.online && !model.configuringGateway { gatewayActions }
+                if updates.installing {
+                    Text(updates.message).font(.caption).foregroundStyle(.secondary)
+                }
             }.padding(.horizontal,6)
         }.padding(15).frame(width:192).background(panelColor)
     }
-    private var updateCanInstall: Bool { resourceEditor == nil && trimmed(secret).isEmpty && !saving && !testing }
+    private var updateCanInstall: Bool { !panelOpen && !saving && !testing }
 
     @ViewBuilder private var gatewayActions: some View {
         switch model.gatewayRegistration {
@@ -688,13 +786,7 @@ private struct ResourceInspector: View {
         case .registered:
             HStack(spacing:6) {
                 Button("重新连接") { model.refresh() }
-                Menu {
-                    Button("重新注册后台服务") { model.register(repair:true) }
-                } label: {
-                    ActionIcon("ellipsis",fallback:"ellipsis.circle")
-                        .foregroundStyle(Color.primary)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("后台恢复选项")
+                Button("修复") { model.register(repair:true) }.accessibilityLabel("重新注册后台服务")
             }.controlSize(.small)
         case .notFound, .unknown:
             Button("重新检查") { model.refresh() }.controlSize(.small)
@@ -724,8 +816,8 @@ private struct ResourceInspector: View {
                 .font(.system(size:25,weight:.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if tab == "资源" || tab == "服务目录" {
-                Button { navigate("添加资源") } label: {
+            if tab == "资源" {
+                Button { showCreate(true) } label: {
                     HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text("新建资源") }
                 }.buttonStyle(.borderedProminent).tint(accent).accessibilityLabel("新建 API 资源")
             }
@@ -745,6 +837,17 @@ private struct ResourceInspector: View {
             })
         }
         return VStack(alignment:.leading,spacing:12) {
+            if let undoRemoval, undoRemoval.until > Date() {
+                HStack {
+                    Label("已删除资源",systemImage:"checkmark.circle")
+                    Spacer()
+                    Button("撤销") {
+                        model.send(["action":"restoreRetiredResource","uri":undoRemoval.uri]) { ok in
+                            if ok { self.undoRemoval = nil; selectedResource = undoRemoval.uri }
+                        }
+                    }.buttonStyle(ResourceActionStyle(accent:accent))
+                }.font(.callout)
+            }
             HStack {
                 Picker("授权筛选",selection:$resourceAccess) {
                     ForEach(["全部","已授权","待批准"],id:\.self) { Text($0).tag($0) }
@@ -759,7 +862,7 @@ private struct ResourceInspector: View {
                 VStack(spacing:0) {
                     ForEach(visible.compactMap { item in (item["uri"] as? String).map { CatalogEntry(uri:$0,value:item) } }) { row in
                         if row.id != visible.first?["uri"] as? String { Rectangle().fill(lineColor).frame(height:1) }
-                        resourceRow(row.id,row.value)
+                        resourceRow(row.id,row.value).id(row.id)
                     }
                 }.background(panelColor,in:RoundedRectangle(cornerRadius:12))
                  .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(lineColor))
@@ -781,44 +884,101 @@ private struct ResourceInspector: View {
     }
 
     var providerLibrary: some View {
-        let entries = ProviderCatalog.bundled?.providers ?? []
-        let categories = ["全部"] + Array(Set(entries.map(\.category))).sorted()
         let filter = trimmed(catalogQuery)
+        let entries = ProviderCatalog.bundled?.providers ?? []
+        let pastedEndpoint = try? CustomEndpoint(filter)
         let visible = entries.filter { preset in
-            (catalogCategory == "全部" || preset.category == catalogCategory) &&
-            (filter.isEmpty || [preset.name,preset.id].contains(where:{ $0.localizedCaseInsensitiveContains(filter) }))
+            let aliases = (preset.aliases ?? []) + preset.endpoints.flatMap { ($0.provenance ?? []).map(\.entry) }
+            return filter.isEmpty || ([preset.name,preset.id] + preset.endpoints.map(\.baseURL) + aliases)
+                .contains { $0.localizedCaseInsensitiveContains(filter) } ||
+                preset.endpoints.contains { target in
+                    guard let pastedEndpoint, let endpoint = try? CustomEndpoint(target.baseURL) else { return false }
+                    return endpoint.origin == pastedEndpoint.origin
+                }
         }
-        return VStack(alignment:.leading,spacing:13) {
-            HStack {
-                Picker("服务类别",selection:$catalogCategory) {
-                    ForEach(categories,id:\.self) { Text($0).tag($0) }
-                }.labelsHidden().fixedSize()
-                Spacer()
-                searchField("搜索服务商",text:$catalogQuery).frame(maxWidth:235)
-            }
-            if visible.isEmpty { emptyState("暂无匹配服务","可以清空筛选或新建自定义资源。") }
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:222),spacing:10)],spacing:10) {
+        return VStack(alignment:.leading,spacing:15) {
+            searchField("搜索品牌或 API 域名",text:$catalogQuery)
+            providerChoice("自定义 API",icon:nil,id:"custom")
+            if visible.isEmpty { Text("暂无匹配服务商").foregroundStyle(.secondary).font(.callout) }
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:160),spacing:8)],spacing:8) {
                 ForEach(visible) { preset in
-                    panel {
-                        HStack(spacing:10) {
-                            providerIcon(preset.icon,fallback:"link")
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(preset.name).font(.headline).lineLimit(1).minimumScaleFactor(0.82)
-                                Text(preset.category).font(.caption).foregroundStyle(.secondary)
-                            }.frame(maxWidth:.infinity,alignment:.leading)
-                            Button {
-                                navigate("添加资源")
-                                selectProvider(preset.id)
-                            } label: {
-                                ActionIcon("plus",fallback:"plus").frame(width:26,height:26)
-                            }
-                            .buttonStyle(.borderless).foregroundStyle(accent)
-                            .help("使用 " + preset.name).accessibilityLabel("使用 " + preset.name)
-                        }
-                    }
+                    providerChoice(preset.name,icon:preset.icon,id:preset.id)
                 }
             }
         }
+    }
+
+    private func providerChoice(_ name: String,icon: String?,id: String) -> some View {
+        Button {
+            selectProvider(id)
+            if let pasted = try? CustomEndpoint(catalogQuery) {
+                if id == "custom" {
+                    origin = trimmed(catalogQuery)
+                } else if let matches = ProviderCatalog.provider(id)?.endpoints.filter({ target in
+                    guard let endpoint = try? CustomEndpoint(target.baseURL) else { return false }
+                    return endpoint.origin == pasted.origin && (endpoint.path == "/" || pasted.path == endpoint.path || pasted.path.hasPrefix(endpoint.path + "/"))
+                }), matches.count == 1 {
+                    endpointID = matches[0].id
+                }
+            }
+            choosingProvider = false
+        } label: {
+            HStack(spacing:9) {
+                providerIcon(icon,fallback:"link")
+                Text(name).font(.callout.weight(.medium)).lineLimit(2).minimumScaleFactor(0.90)
+                Spacer(minLength:0)
+                Image(systemName:"chevron.right").font(.caption2)
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }.padding(.vertical,3).frame(maxWidth:.infinity,alignment:.leading)
+        }.buttonStyle(ResourceActionStyle(accent:accent))
+    }
+
+    private var createPanel: some View {
+        VStack(alignment:.leading,spacing:0) {
+            HStack(spacing:10) {
+                if !choosingProvider {
+                    Button {
+                        choosingProvider = true
+                        clearTest()
+                    } label: { Image(systemName:"chevron.left") }
+                        .buttonStyle(ResourceActionStyle(accent:accent,outline:false))
+                        .accessibilityLabel("选择服务商")
+                }
+                Text("新建资源").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { showCreate(false) } label: { ActionIcon("x",fallback:"xmark") }
+                    .buttonStyle(ResourceActionStyle(accent:accent,outline:false))
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("关闭新建资源").disabled(saving)
+            }.padding(.horizontal,22).padding(.vertical,17)
+            Divider()
+            ScrollView {
+                Group {
+                    if choosingProvider { providerLibrary }
+                    else { form }
+                }.padding(22).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            if !choosingProvider {
+                Divider()
+                HStack(spacing:9) {
+                    Button("取消") { showCreate(false) }.disabled(saving)
+                    Spacer(minLength:4)
+                    if offersTest {
+                        Button(testing ? "测试中…" : "测试连接",action:testResource)
+                            .disabled(!canSave || testing)
+                    }
+                    Button(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源"),action:saveResource)
+                        .buttonStyle(.borderedProminent).tint(accent).disabled(!canSave)
+                }.padding(.horizontal,22).padding(.vertical,14)
+            }
+        }
+    }
+
+    private func showCreate(_ show: Bool) {
+        guard !saving else { return }
+        if show { tab = "资源"; setResourceEditor(nil) }
+        else { clearTest() }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) { creatingResource = show }
     }
 
     func providerIcon(_ icon: String?,fallback: String) -> some View {
@@ -852,6 +1012,9 @@ private struct ResourceInspector: View {
                 Text(name).font(.headline).lineLimit(1)
                 Text(uri).font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
                 Text(address).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                if let result = rowTest[uri] {
+                    Text(result).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength:8)
             Label(uri == demoURI ? "演示资源" : (needsRecovery ? "待恢复钥匙串" : (access ? "已授权" : "按请求批准")),
@@ -862,30 +1025,73 @@ private struct ResourceInspector: View {
                 NSPasteboard.general.setString(uri,forType:.string)
                 copiedURI = uri
             } label: {
-                ActionIcon(copiedURI == uri ? "check" : "copy",fallback:copiedURI == uri ? "checkmark" : "doc.on.doc")
-            }.controlSize(.small).help(copiedURI == uri ? "已复制" : "复制资源引用").accessibilityLabel("复制资源引用")
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:5) {
+                        copyIcon(uri)
+                        Text(copiedURI == uri ? "已复制" : "复制引用").font(.caption.weight(.medium))
+                    }
+                    copyIcon(uri)
+                }
+            }.buttonStyle(ResourceActionStyle(accent:accent,selected:copiedURI == uri))
+                .help(copiedURI == uri ? "已复制" : "复制资源引用").accessibilityLabel("复制资源引用")
             if uri != demoURI {
                 Button { setResourceEditor(CatalogEntry(uri:uri,value:resource)) } label: {
                     ActionIcon("pencil",fallback:"pencil")
-                }.controlSize(.small).help("编辑资源").accessibilityLabel("编辑 " + name)
+                }.buttonStyle(ResourceActionStyle(accent:accent,outline:false)).help("编辑资源").accessibilityLabel("编辑 " + name)
                 Button { actionMenuURI = uri } label: {
                     ActionIcon("ellipsis",fallback:"ellipsis.circle")
-                }.controlSize(.small).help("更多操作").accessibilityLabel("资源选项 " + name)
+                }.buttonStyle(ResourceActionStyle(accent:accent,outline:false)).help("更多操作").accessibilityLabel("资源选项 " + name)
                     .popover(isPresented:Binding(get:{ actionMenuURI == uri },set:{ if !$0 { actionMenuURI = "" } }),
                              arrowEdge:.bottom) {
                         resourceActions(uri,name:name)
                     }
             }
         }.padding(.horizontal,14).padding(.vertical,13)
+            .background(selectedResource == uri ? accent.opacity(0.08) : .clear)
+    }
+
+    private func copyIcon(_ uri: String) -> some View {
+        ActionIcon(copiedURI == uri ? "check" : "copy",fallback:copiedURI == uri ? "checkmark" : "doc.on.doc")
     }
 
     func setResourceEditor(_ item: CatalogEntry?) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) { resourceEditor = item }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) {
+            if let item {
+                selectedResource = item.uri
+                if resourceEditor?.uri == item.uri {
+                    resourceEditorVisible.toggle()
+                } else {
+                    resourceEditor = item
+                    resourceEditorVisible = true
+                }
+            } else { resourceEditorVisible = false }
+        }
+    }
+    private func removeResource() {
+        let uri = retiringURI
+        model.request(["action":"retire","uri":uri,"undoable":true]) { result in
+            switch result {
+            case .success(let answer):
+                if let deadline = answer["undoUntil"] as? Int {
+                    undoRemoval = (uri,Date(timeIntervalSince1970:Double(deadline)))
+                }
+                if resourceEditor?.uri == uri { resourceEditor = nil }
+                model.refresh()
+            case .failure(let error):
+                model.note = failure(error)["error"] as? String ?? "删除失败"
+            }
+        }
     }
     func resourceActions(_ uri: String,name: String) -> some View {
         VStack(alignment:.leading,spacing:1) {
             quickAction("测试连接",symbol:"bolt.horizontal.circle") {
-                model.send(["action":"testConnection","uri":uri])
+                rowTest[uri] = "正在测试连接…"
+                model.request(["action":"testConnection","uri":uri]) { result in
+                    switch result {
+                    case .success(let answer): rowTest[uri] = answer["message"] as? String ?? "连接成功"
+                    case .failure(let error): rowTest[uri] = failure(error)["error"] as? String ?? "连接失败"
+                    }
+                }
             }
             quickAction("查询用量",symbol:"chart.bar") { showUsage(uri,name:name) }
             Divider().padding(.vertical,3)
@@ -902,7 +1108,7 @@ private struct ResourceInspector: View {
                 .frame(maxWidth:.infinity,alignment:.leading)
                 .padding(.horizontal,8).padding(.vertical,6)
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
     }
     func showUsage(_ uri: String,name: String) {
         navigate("调用记录")
@@ -914,7 +1120,8 @@ private struct ResourceInspector: View {
         }
     }
     func shareCredential(_ resource: Object, uri: String) {
-        navigate("添加资源")
+        showCreate(true)
+        choosingProvider = false
         selectProvider(resource["provider"] as? String ?? "custom")
         secret = ""
         slug = ""
@@ -935,15 +1142,11 @@ private struct ResourceInspector: View {
         VStack(alignment:.leading,spacing:15) {
             panel {
                 VStack(alignment:.leading,spacing:16) {
-                    formField("服务类型") {
-                        Picker("服务类型",selection:Binding(get:{provider},set:selectProvider)) {
-                            Text("自部署模型（OpenAI 兼容）").tag(modelProvider)
-                            Text("自定义 API").tag("custom")
-                            Divider()
-                            ForEach(ProviderCatalog.bundled?.providers ?? []) { item in
-                                Text(item.name).tag(item.id)
-                            }
-                        }.labelsHidden().disabled(saving || testing)
+                    if let preset = ProviderCatalog.provider(provider) {
+                        HStack(spacing:9) {
+                            providerIcon(preset.icon,fallback:"link")
+                            Text(preset.name).font(.headline)
+                        }
                     }
                     if usesCustomURL(provider) {
                         customFields.disabled(saving || testing)
@@ -951,14 +1154,17 @@ private struct ResourceInspector: View {
                         if let preset = ProviderCatalog.provider(provider) {
                             if preset.endpoints.count > 1 {
                                 formField("服务区域") {
-                                    Picker("服务区域",selection:$endpointID) {
-                                        ForEach(preset.endpoints) { target in Text(target.label).tag(target.id) }
-                                    }.labelsHidden().disabled(saving || testing)
+                                    HStack(spacing:8) {
+                                        ForEach(preset.endpoints) { target in
+                                            Button(target.label) { endpointID = target.id; secret = "" }
+                                                .buttonStyle(ResourceActionStyle(accent:accent,selected:endpointID == target.id))
+                                                .accessibilityAddTraits(endpointID == target.id ? .isSelected : [])
+                                        }
+                                    }.accessibilityElement(children:.contain).disabled(saving)
                                 }
                             }
                             if let endpoint = selectedEndpoint {
                                 HStack(spacing:9) {
-                                    providerIcon(preset.icon,fallback:"link")
                                     Text(endpoint.baseURL).font(.system(size:12,design:.monospaced))
                                         .foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1)
                                     Spacer(minLength:0)
@@ -982,22 +1188,14 @@ private struct ResourceInspector: View {
             }
             panel {
                 VStack(alignment:.leading,spacing:5) {
-                    Toggle("允许本机 Agent 直接调用",isOn:$localAccess)
+                    Toggle("允许此 Mac 当前账户的 Agent 直接调用",isOn:$localAccess)
                         .font(.system(size:13,weight:.semibold))
                     Text(importScope).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    if provider == "vidu" && localAccess {
+                        Toggle("已核价，允许提交一次不超过 1 美元的视频",isOn:$importQuote)
+                    }
                 }
             }
-            HStack(spacing:9) {
-                Button(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源")) {
-                    saveResource()
-                }.buttonStyle(.borderedProminent).tint(accent).disabled(!canSave)
-                if offersTest {
-                    Button(testing ? "测试中…" : "测试连接") {
-                        testResource()
-                    }.disabled(!canSave)
-                }
-                Spacer(minLength:0)
-            }.controlSize(.large)
             if let testFeedback { feedback(testFeedback.text,success:testFeedback.success) }
             if let testModels {
                 VStack(alignment:.leading,spacing:8) {
@@ -1006,41 +1204,76 @@ private struct ResourceInspector: View {
                 }
             }
         }.frame(maxWidth:540,alignment:.leading)
-        .onChange(of:origin) { _ in clearTest() }
+        .fileImporter(isPresented:$importingOpenAPI,allowedContentTypes:[.json]) { choice in
+            do {
+                openAPIPreview = try readOpenAPI(choice.get(),address:origin)
+                customOperations = ""
+                clearTest()
+            } catch { testFeedback = (failure(error)["error"] as? String ?? "无法读取 OpenAPI",false) }
+        }
+        .onChange(of:origin) { _ in openAPIPreview = nil; clearTest() }
         .onChange(of:secret) { _ in clearTest() }
         .onChange(of:endpointID) { _ in clearTest() }
+        .onChange(of:authMode) { _ in clearTest() }
+        .onChange(of:header) { _ in clearTest() }
+        .onChange(of:path) { _ in openAPIPreview = nil; clearTest() }
+        .onChange(of:customOperations) { _ in clearTest() }
     }
-    func clearTest() { testFeedback = nil; testModels = nil }
+    func clearTest() {
+        testEpoch = UUID()
+        testing = false
+        testFeedback = nil
+        testModels = nil
+    }
 
     func saveResource() {
         guard let message = formMessage("add") else { return }
         saving = true
-        testFeedback = nil
-        model.send(message) { ok in
+        clearTest()
+        model.request(message) { result in
             saving = false
-            if ok {
+            switch result {
+            case .success(let answer):
                 secret = ""
                 sharesCredentialFrom = ""
                 customOperations = ""
-                tab = "资源"
+                openAPIPreview = nil
+                origin = ""
+                localAccess = false
+                importQuote = false
+                displayName = ""
+                let uri = answer["uri"] as? String ?? ""
+                selectedResource = uri
+                scrollToResource = uri
                 query = ""
+                resourceAccess = "全部"
+                choosingProvider = true
+                showCreate(false)
+                model.refresh()
+            case .failure(let error):
+                testFeedback = (failure(error)["error"] as? String ?? "保存失败",false)
             }
         }
     }
 
     func testResource() {
         guard let message = formMessage("testConnection") else { return }
+        let id = UUID()
+        testEpoch = id
         testing = true
         testFeedback = nil
         model.request(message) { result in
+            guard testEpoch == id else { return }
             testing = false
             switch result {
             case .success(let answer):
-                testFeedback = (answer["message"] as? String ?? "连接成功",true)
+                testFeedback = (answer["message"] as? String ?? "连接成功",answer["verified"] as? Bool != false)
                 testModels = answer["models"] as? [String]
             case .failure(let error):
                 testFeedback = (failure(error)["error"] as? String ?? "连接失败",false)
                 testModels = nil
+                if (error as? Failure)?.code == "upstream_auth" { connectionFocus = .key }
+                if (error as? Failure)?.code == "upstream_transport" && usesCustomURL(provider) { connectionFocus = .address }
             }
         }
     }
@@ -1153,9 +1386,9 @@ private struct ResourceInspector: View {
                 panel {
                     VStack(alignment:.leading,spacing:5) {
                         HStack {
-                            Text(entry["operation"] as? String ?? "调用").font(.headline)
+                            Text(operationTitle(entry["operation"] as? String ?? "调用")).font(.headline)
                             Spacer()
-                            Text(entry["status"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                            Text(callStatus(entry)).font(.caption).foregroundStyle(.secondary)
                             if let time = entry["at"] as? Double {
                                 Text(Date(timeIntervalSince1970:time),format:.dateTime.month().day().hour().minute())
                                     .font(.caption).foregroundStyle(.secondary)
@@ -1163,18 +1396,65 @@ private struct ResourceInspector: View {
                         }
                         Text(entry["uri"] as? String ?? "").font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary)
                         if let reason = entry["reason"] as? String { Text(reason).font(.caption) }
+                        HStack(spacing:10) {
+                            if let credits = entry["credits"] as? Int { Text("\(credits) 积分").font(.caption) }
+                            if let task = entry["task"] as? String { Text("任务 " + task).font(.caption.monospaced()) }
+                            Spacer()
+                            if let file = entry["file"] as? String {
+                                Button("打开产物") { NSWorkspace.shared.open(URL(fileURLWithPath:file)) }
+                            }
+                            if let id = originalGrant(for:entry) {
+                                Button("查询原任务") {
+                                    model.send(["action":"recover","id":id]) { ok in
+                                        if ok, !usageURI.isEmpty { showUsage(usageURI,name:usageTitle) }
+                                    }
+                                }
+                            }
+                            Button("复制诊断") { copyDiagnostics(entry) }
+                        }
                     }
                 }
             }
         }
     }
 
+    private func callStatus(_ entry: Object) -> String {
+        switch entry["taskState"] as? String {
+        case "submitted": return "已提交"
+        case "created","queueing","processing": return "处理中"
+        case "success": return "已完成"
+        case "failed": return "失败"
+        default: return entry["status"] as? String ?? ""
+        }
+    }
+
+    private func originalGrant(for entry: Object) -> String? {
+        guard ["createVideo","getVideo"].contains(entry["operation"] as? String ?? ""),
+              entry["taskState"] as? String != "success" else { return nil }
+        let uri = entry["uri"] as? String
+        return model.grants.first { $0["operation"] as? String == "createVideo" && $0["uri"] as? String == uri }?["id"] as? String
+    }
+
+    private func copyDiagnostics(_ entry: Object) {
+        let exported = entry.filter { ["operation","status","taskState","code","at","task"].contains($0.key) }
+        guard let content = try? bytes(exported) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(String(decoding:content,as:UTF8.self),forType:.string)
+    }
+
     var integrations: some View {
         VStack(alignment:.leading,spacing:12) {
-            Toggle("同时同步 MCP 配置",isOn:$includeMCP).font(.subheadline)
+            if model.agents.values.contains(where:{ $0.detected }) {
+                Toggle("同时同步 MCP 配置",isOn:$includeMCP).font(.subheadline)
+            }
+            if model.agents.count == 2 && !model.agents.values.contains(where:{ $0.detected || $0.canRemove }) {
+                emptyState("未检测到 Codex 或 Claude Code","安装客户端后重新检测。")
+                Button("重新检测") { for agent in ["codex","claude"] { model.integration("detect",agent,false) } }
+            }
             ForEach([("codex","Codex"),("claude","Claude Code")],id:\.0) { agent, name in
                 let status = model.agents[agent]
                 let busy = model.syncing.contains(agent)
+                if status?.detected == true || status?.canRemove == true || busy || model.agentNotes[agent] != nil {
                 panel {
                     HStack {
                         VStack(alignment:.leading,spacing:4) {
@@ -1186,20 +1466,37 @@ private struct ResourceInspector: View {
                                 Text(status.skillLabel).font(.caption).foregroundStyle(.secondary)
                                 Text(status.mcpLabel).font(.caption).foregroundStyle(.secondary)
                             }
+                            if let note = model.agentNotes[agent] {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         Spacer()
-                        Button(status?.installed == true ? "更新" : "同步") {
+                        if status?.skill == "conflict" || status?.mcp == "conflict" || status?.mcp == "disabled" {
+                            Button("查看配置") { revealAgentConfig(agent) }.disabled(busy)
+                        } else if status?.skill != "synced" || (includeMCP && status?.mcp != "configured") {
+                            Button(status?.skill == "outdated" ? "更新" : status?.installed == true ? "修复配置" : "同步") {
                             let mcpAvailable = !["conflict","unavailable"].contains(status?.mcp ?? "")
                             model.integration("install",agent,includeMCP && mcpAvailable)
+                            }.disabled(busy || status?.detected != true)
                         }
-                            .disabled(busy || status?.detected != true)
-                        Button("卸载") { model.integration("remove",agent,true) }
-                            .disabled(busy || status?.canRemove != true)
+                        if status?.canRemove == true {
+                            Button("卸载") { model.integration("remove",agent,true) }.disabled(busy)
+                        }
                     }
+                }
                 }
             }
         }.frame(maxWidth:600,alignment:.leading)
             .onAppear { for agent in ["codex","claude"] { model.integration("detect",agent,false) } }
+    }
+    private func revealAgentConfig(_ agent: String) {
+        let environment = ProcessInfo.processInfo.environment
+        let location = FileManager.default.homeDirectoryForCurrentUser
+        let folder = agent == "codex" ? environment["CODEX_HOME"] ?? location.appendingPathComponent(".codex").path :
+            environment["CLAUDE_CONFIG_DIR"] ?? location.appendingPathComponent(".claude").path
+        let config = URL(fileURLWithPath:folder).appendingPathComponent(agent == "codex" ? "config.toml" : ".claude.json")
+        let target = FileManager.default.fileExists(atPath:config.path) ? config : config.deletingLastPathComponent()
+        NSWorkspace.shared.activateFileViewerSelecting([target])
     }
     func selectProvider(_ selection: String) {
         guard selection != provider else { return }
@@ -1207,17 +1504,20 @@ private struct ResourceInspector: View {
         sharesCredentialFrom = ""
         provider = selection
         slug = ""
+        displayName = ""
+        importQuote = false
+        openAPIPreview = nil
         endpointID = ProviderCatalog.provider(selection)?.endpoints.first?.id ?? ""
-        testFeedback = nil
+        clearTest()
         model.note = ""
     }
     var selectedEndpoint: PresetEndpoint? { ProviderCatalog.provider(provider)?.endpoint(endpointID) }
     var offersTest: Bool {
-        usesCustomURL(provider) || selectedEndpoint?.models == true || selectedEndpoint?.wireProtocol == "json-read"
+        usesCustomURL(provider) || provider == "vidu" || selectedEndpoint?.models == true || selectedEndpoint?.wireProtocol == "json-read"
     }
     var canSave: Bool {
-        guard model.online && !saving && !testing else { return false }
-        if usesCustomURL(provider) { return !trimmed(origin).isEmpty && (!trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty) }
+        guard model.online && !saving else { return false }
+        if usesCustomURL(provider) { return (try? CustomEndpoint(origin,pathSuffix:path)) != nil }
         return provider == "quickchart" || selectedEndpoint?.auth.kind == "none" || !trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty
     }
     func formMessage(_ action: String) -> Object? {
@@ -1226,7 +1526,13 @@ private struct ResourceInspector: View {
          "secret":secret,"origin":origin,"path":path,"header":authMode == "bearer" ? "Authorization" : header,
          "docs":docs,"bearer":authMode == "bearer","authLocation":authMode == "query" ? "query" : "header"]
         message["localAccess"] = localAccess
-        message["quoteConfirmed"] = provider == "vidu" && localAccess
+        message["deferConnectionTest"] = true
+        message["quoteConfirmed"] = provider == "vidu" && localAccess && importQuote
+        message["displayName"] = trimmed(displayName).isEmpty ?
+            ProviderCatalog.provider(provider)?.name ?? (try? CustomEndpoint(origin).host) ?? "" : displayName
+        if usesCustomURL(provider) {
+            message["noAuthentication"] = trimmed(secret).isEmpty && sharesCredentialFrom.isEmpty
+        }
         if !sharesCredentialFrom.isEmpty { message["shareCredentialFrom"] = sharesCredentialFrom }
         if provider == "custom" && !trimmed(customOperations).isEmpty {
             guard let operations = (try? JSONSerialization.jsonObject(with:Data(customOperations.utf8))) as? [Object] else {
@@ -1234,31 +1540,41 @@ private struct ResourceInspector: View {
                 return nil
             }
             message["operations"] = operations
+        } else if let openAPIPreview, !openAPIPreview.operations.isEmpty {
+            message["operations"] = openAPIPreview.operations
+        } else if provider == "custom" {
+            message["discoverModels"] = true
         }
         return message
     }
     var customFields: some View {
         VStack(alignment:.leading,spacing:12) {
             formField("API URL") {
-                TextField("API URL",text:$origin,prompt:Text(provider == modelProvider ? "http://host:port/v1" : "https://api.example.com/status"))
-                    .textFieldStyle(.roundedBorder).accessibilityIdentifier("custom-url")
+                TextField("API URL",text:$origin,prompt:Text("https://api.example.com/v1"))
+                    .textFieldStyle(.roundedBorder).accessibilityIdentifier("custom-url").focused($connectionFocus,equals:.address)
             }
             credentialField
             DisclosureGroup("高级设置",isExpanded:$advanced) {
                 VStack(alignment:.leading,spacing:10) {
+                    TextField("显示名称（可选）",text:$displayName,prompt:Text((try? CustomEndpoint(origin).host) ?? "按域名生成"))
                     TextField("资源标识（留空自动生成）",text:$slug)
                     if provider == "custom" {
                         TextField("附加路径（可选）",text:$path)
+                        Button("导入 OpenAPI") { importingOpenAPI = true }
+                            .disabled((try? CustomEndpoint(origin)) == nil || !path.isEmpty)
+                        if let openAPIPreview { OpenAPIPreview(value:openAPIPreview) }
                         formField("操作定义（可选 JSON）") {
                             TextEditor(text:$customOperations).font(.system(.caption,design:.monospaced))
                                 .frame(minHeight:52).accessibilityLabel("操作定义 JSON")
                         }
                     }
                     TextField("API 文档链接（可选）",text:$docs)
-                    Picker("鉴权方式",selection:$authMode) {
-                        Text("Bearer Token").tag("bearer")
-                        Text("自定义请求头").tag("header")
-                        Text("查询参数").tag("query")
+                    HStack(spacing:8) {
+                        ForEach([("bearer","Bearer Token"),("header","自定义请求头"),("query","查询参数")],id:\.0) { mode, label in
+                            Button(label) { authMode = mode }
+                                .buttonStyle(ResourceActionStyle(accent:accent,selected:authMode == mode))
+                                .accessibilityAddTraits(authMode == mode ? .isSelected : [])
+                        }
                     }
                     if authMode != "bearer" {
                         TextField(authMode == "query" ? "参数名称" : "请求头名称",text:$header,
@@ -1271,8 +1587,9 @@ private struct ResourceInspector: View {
     var credentialField: some View {
         Group {
             if sharesCredentialFrom.isEmpty {
-                formField("API Token") {
-                    SecureField("粘贴 Token",text:$secret).textFieldStyle(.roundedBorder)
+                formField(usesCustomURL(provider) ? "API Key（可选）" : "API Key") {
+                    SecureField("粘贴 API Key",text:$secret).textFieldStyle(.roundedBorder)
+                        .focused($connectionFocus,equals:.key)
                 }
             } else {
                 formField("凭证来源") {
@@ -1288,7 +1605,17 @@ private struct ResourceInspector: View {
     var importScope: String {
         guard localAccess else { return "调用时在「授权」页批准。" }
         if provider == "vidu" {
-            return "允许查询视频，并提交一次 5 秒静音 Q1 视频。保存前请核对地区价格及余额，含税总价上限 1 美元。"
+            return "允许查询视频任务。生成视频需单独核价，限一次 5 秒静音 Q1 视频。"
+        }
+        if provider == "custom" {
+            if let openAPIPreview, !openAPIPreview.operations.isEmpty {
+                return openAPIPreview.operations.compactMap { $0["name"] as? String }.joined(separator:"、") + " · 每天最多 120 次"
+            }
+            if !trimmed(customOperations).isEmpty,
+               let definitions = (try? JSONSerialization.jsonObject(with:Data(customOperations.utf8))) as? [Object] {
+                return definitions.compactMap { $0["name"] as? String }.joined(separator:"、") + " · 每天最多 120 次"
+            }
+            return "允许读取模型列表。识别为兼容端点后，允许文本对话和流式输出，每天最多 30 次。"
         }
         if provider == modelProvider || selectedEndpoint.map({ ModelWire(rawValue:$0.wireProtocol) != nil }) == true {
             return "允许调用文本对话，每天最多 30 次。可随时撤销。"
@@ -1350,6 +1677,8 @@ private struct ResourceInspector: View {
         guard catalogWindow !== window else { return }
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         catalogWindow = window
+        window.titlebarSeparatorStyle = .none
+        window.isMovableByWindowBackground = true
         closeObserver = NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:window,queue:.main) { _ in
             Task { @MainActor in
                 if DesktopSettings.shared.closeToMenuBar { NSApp.setActivationPolicy(.accessory) }
@@ -1385,9 +1714,12 @@ private struct CatalogWindowReader: NSViewRepresentable {
     var body: some Scene {
         Window("KeyPort",id:"catalog") {
             Content(model:model)
+                .ignoresSafeArea(.container,edges:.top)
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .background(CatalogWindowReader(track:lifecycle.trackWindow))
-        }.defaultSize(width:990,height:625)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width:990,height:625)
         MenuBarExtra { Tray(model:model) } label: { menuLogo.accessibilityLabel("KeyPort") }
     }
 }

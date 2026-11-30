@@ -15,12 +15,12 @@ const docs = {
   zai: 'https://docs.z.ai/devpack/tool/codex',
   minimax: 'https://platform.minimax.cn/docs/api-reference/text-openai-api',
   minimaxGlobal: 'https://platform.minimax.io/docs/api-reference/text-openai-api',
+  ark: 'https://docs.volcengine.com/docs/ark/base-url-and-authentication',
+  tokenhub: 'https://cloud.tencent.com/document/product/1823/130078',
+  xai: 'https://docs.x.ai/developers/rest-api-reference/inference/responses',
 };
 const chat = (documentation, models = true, extra = {}) => ({ documentation, models, auth: bearer, ...extra });
 const vendor = (id, name, endpoints) => ({ id, name, icon: id + '.svg', category: '语言模型', endpoints });
-const simple = (id, name, category, baseURL, documentation, protocol, auth, icon, extra = {}) =>
-  ({ id, name, icon, category, endpoints: [pick('default', '默认', protocol,
-    { baseURL, documentation, auth, ...extra }, [])] });
 
 export const sources = [
   vendor('openai', 'OpenAI', [pick('global', '全球', 'openai-chat', chat(docs.openai, true, { tokenField: 'max_completion_tokens' }), [
@@ -74,12 +74,22 @@ export const sources = [
       from('codex', 'MiniMax en', 'configArgument', 'https://api.minimax.io/v1'),
     ]),
   ]),
-  simple('quickchart', 'QuickChart', '图像', 'https://quickchart.io', 'https://quickchart.io/documentation/qr-codes/',
-    'quickchart', { kind: 'none' }, null),
-  { id: 'vidu', name: 'Vidu', icon: null, category: '视频', endpoints: [
-    pick('global', '国际站', 'vidu', { baseURL: 'https://api.vidu.com', documentation: 'https://platform.vidu.com/docs/text-to-video', auth: read('Authorization', 'Token ') }, []),
-    pick('cn', '中国大陆', 'vidu', { baseURL: 'https://api.vidu.cn', documentation: 'https://platform.vidu.cn/docs/api-reference/video-models/vidu-q1/text-to-video', auth: read('Authorization', 'Token ') }, []),
+  { id: 'volcengine', name: '火山引擎', icon: 'doubao.svg', aliases: ['Volcengine', '火山方舟', '豆包', 'Doubao'], endpoints: [
+    pick('cn', '中国大陆 · 北京', 'openai-chat', chat(docs.ark, true, {
+      baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+    }), []),
   ] },
-  simple('nlr', '替代燃料站数据', '搜索与公开数据', 'https://developer.nlr.gov', 'https://developer.nlr.gov/docs/transportation/alt-fuel-stations-v1/get/',
-    'json-read', read('X-Api-Key'), null, { fixedPath: '/api/alt-fuel-stations/v1/17' }),
+  { id: 'tencent-cloud', name: '腾讯云', icon: 'tencent.svg', aliases: ['Tencent Cloud', 'TokenHub', '混元', 'Hunyuan'], endpoints: [
+    pick('cn', '中国大陆 · 广州', 'openai-chat', chat(docs.tokenhub, true, {
+      baseURL: 'https://tokenhub.tencentmaas.com/v1',
+    }), []),
+    pick('global', '国际站 · 新加坡', 'openai-chat', chat(docs.tokenhub, true, {
+      baseURL: 'https://tokenhub-intl.tencentmaas.com/v1',
+    }), []),
+  ] },
+  { id: 'xai', name: 'xAI', icon: 'xai.svg', aliases: ['Grok'], endpoints: [
+    pick('global', '国际站', 'openai-responses', chat(docs.xai, true, {
+      baseURL: 'https://api.x.ai/v1',
+    }), []),
+  ] },
 ];
