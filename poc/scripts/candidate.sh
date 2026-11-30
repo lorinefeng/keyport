@@ -21,7 +21,7 @@ for binary in "$staging/check/KeyPort.app/Contents/MacOS/"*; do
     printf '架构不符合 Apple Silicon 候选包要求：%s\n' "$(basename "$binary")" >&2
     exit 1
   fi
-  if ! otool -L "$binary" | awk 'NR>1 && $1 !~ /^\/(usr\/lib|System\/Library)\// { bad=1 } END { exit bad }'; then
+  if ! otool -L "$binary" | awk 'NR>1 && $1 !~ /^\/(usr\/lib|System\/Library)\// && $1 != "@rpath/Sparkle.framework/Versions/B/Sparkle" { bad=1 } END { exit bad }'; then
     printf '候选包二进制依赖了外部运行库：%s\n' "$(basename "$binary")" >&2
     exit 1
   fi

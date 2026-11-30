@@ -1,8 +1,8 @@
 # KeyPort
 
-在 macOS 上把外部 API 保存为可授权的本地资源。导入时选择服务、录入凭证、勾选「最大授权范围」并保存。把形如 `keyport://api/vidu` 的引用交给 Agent 后，它就能查询操作说明并直接调用。关闭窗口后，本地网关继续服务。可以随时在资源卡上撤销授权。
+在 macOS 上把外部 API 保存为可授权的本地资源。导入时选择服务、录入凭证并保存授权。把形如 `keyport://api/vidu` 的引用交给 Agent，它就能查询操作说明并在授权范围内调用。关闭窗口后，本地网关继续服务，授权可在资源编辑栏撤销。
 
-KeyPort 0.1 面向 Apple Silicon macOS。运行状态、兼容性、真实调用和待验收项可查阅[文档索引](docs/README.md)。
+KeyPort 0.2 面向 Apple Silicon macOS 13 或更新版本。首次安装或从 0.1 升级时下载开发预览 DMG，将应用放在同一个安装路径。0.2 起可以从设置管理版本检查。开发预览尚未通过 Apple 公证。[GitHub Releases](https://github.com/lorinefeng/keyport/releases) · [文档索引](docs/README.md)
 
 ## 本地运行
 
@@ -13,7 +13,7 @@ bash poc/scripts/verify.sh
 bash poc/scripts/candidate.sh
 ```
 
-在「新建资源」中勾选「允许本机 Agent 直接调用」，点击「保存并授权」一次。已同步的 Agent 和同一登录用户下的程序可以调用许可操作，资源菜单中可撤销。日额度按资源和操作计算。
+在「新建资源」中勾选「允许本机 Agent 直接调用」，点击「保存并授权」一次。已同步的 Agent 和同一登录用户下的程序可以调用许可操作。日额度按资源和操作计算。
 
 从「新建资源」选择「自定义 API」或「自部署模型（OpenAI 兼容）」，填写 API URL 和 Token 即可保存。资源标识从域名或 IP 自动生成。文档和其他鉴权方式在「高级设置」中选填。地址支持 HTTP、HTTPS、显式端口、公网、私网或本机地址。「测试连接」只查询数据，无需先保存。模型资源填基础地址，例如 `http://192.168.1.12:8080/v1`，测试会读取模型列表，保存后 Agent 可用 `models` 和 `chat`。服务目录提供厂商和地区预设。
 

@@ -17,6 +17,9 @@ final class GatewayDispatch {
     private var waiting = [Request]()
     private var active = false
     private var timerWorkDue = false
+    private var updateUntil: DispatchTime?
+
+    private var preparingUpdate: Bool { updateUntil.map { $0 > .now() } ?? false }
 
     init(_ engine: Engine) { self.engine = engine }
 
@@ -27,6 +30,25 @@ final class GatewayDispatch {
         if let revoking { engine.grantCancellation.request(revoking) }
         engine.queue.async { [self] in
             defer { if let revoking { engine.grantCancellation.acknowledge(revoking) } }
+            let action = message["action"] as? String ?? ""
+            if admin && action == "prepareForUpdate" {
+                guard callerConnected(), !active, waiting.isEmpty else {
+                    reply(.failure(Failure("网关正在处理调用，请稍后重试更新",code:"gateway_busy")))
+                    return
+                }
+                updateUntil = .now() + .seconds(30)
+                reply(.success(["state":"ready_for_update"]))
+                return
+            }
+            if admin && action == "cancelUpdatePreparation" {
+                updateUntil = nil
+                reply(.success(["state":"resumed"]))
+                return
+            }
+            if preparingUpdate && !["list","describe","overview","result"].contains(action) {
+                reply(.failure(Failure("KeyPort 正在安装更新，请稍后重试",code:"gateway_updating")))
+                return
+            }
             #if KEYPORT_RESOURCE_TRIAL
             if admin, message["action"] as? String == "testQueueCount" {
                 reply(.success(["queued":waiting.count]))
@@ -73,7 +95,7 @@ final class GatewayDispatch {
     }
 
     private func advance() {
-        guard !active else { return }
+        guard !active && !preparingUpdate else { return }
         if timerWorkDue {
             timerWorkDue = false
             try? engine.tick()

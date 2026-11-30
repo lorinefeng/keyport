@@ -36,6 +36,10 @@ for name in ("mcp", "onecli"):
 node = subprocess.check_output([bundle / "MacOS/keyport-node", "--version"], text=True).strip()
 add("generic", "node", node.removeprefix("v"), "MIT")
 add("generic", "lucide-static", "1.83.0", "ISC")
+sparkle_info = bundle / "Frameworks/Sparkle.framework/Resources/Info.plist"
+if sparkle_info.is_file():
+    sparkle = plistlib.loads(sparkle_info.read_bytes())
+    add("github", "sparkle-project/Sparkle", sparkle["CFBundleShortVersionString"], "MIT")
 origins = json.loads((root / "upstreams.lock.json").read_text())["sources"]
 for project in ("onecli", "cc-switch"):
     source = origins[project]

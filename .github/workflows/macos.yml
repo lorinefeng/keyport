@@ -42,11 +42,14 @@ jobs:
         run: python3 poc/scripts/disk_image.py
       - name: 从候选映像复制应用并验证隔离 XPC
         run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' .build/KeyPort.app/Contents/Info.plist)
           python3 poc/scripts/agent_resource_trial.py --probe-only \
-            --dmg .build/disk-image/development/KeyPort-0.1.0-macOS-arm64-development.dmg \
+            --dmg ".build/disk-image/development/KeyPort-$version-macOS-arm64-development.dmg" \
             --evidence .build/gateway-probe.json
       - name: 验证原位替换和回退
-        run: python3 poc/tests/upgrade_trial.py .build/candidate/KeyPort-0.1.0-macOS-arm64.zip --evidence .build/upgrade-probe.json
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' .build/KeyPort.app/Contents/Info.plist)
+          python3 poc/tests/upgrade_trial.py ".build/candidate/KeyPort-$version-macOS-arm64.zip" --evidence .build/upgrade-probe.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: keyport-${{ matrix.os }}-arm64

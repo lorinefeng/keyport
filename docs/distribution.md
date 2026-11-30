@@ -14,9 +14,21 @@ CI 从同一份候选映像复制应用后验证隔离的网关和 Agent 配置�
 
 ```sh
 python3 poc/scripts/agent_resource_trial.py --probe-only \
-  --dmg .build/disk-image/development/KeyPort-0.1.0-macOS-arm64-development.dmg \
+  --dmg .build/disk-image/development/KeyPort-0.2.0-macOS-arm64-development.dmg \
   --evidence .build/gateway-probe.json
 ```
+
+## GitHub 更新通道
+
+Sparkle 2.10.1 按官方归档 SHA-256 固定。应用内置发布公钥和 GitHub Appcast 地址。启动时只检查版本，点击下载图标后才开始安装。Sparkle 验证更新清单与 ZIP 签名，先校验再解包。进入重启前，网关等待已接受的调用处理完成，再停止后台进程。新应用恢复原已启用的后台项。
+
+```sh
+bash poc/scripts/verify.sh
+python3 poc/tests/update_trial.py --evidence .build/update-trial.json
+bash poc/scripts/release.sh
+```
+
+发布脚本用本机钥匙串中的 `org.keyport.release` 签署 ZIP 和 Appcast，核对签名公钥与应用内置公钥一致。明文私钥不会写入仓库。将输出目录的 DMG、ZIP、Appcast、SBOM 和校验和同时附到对应 GitHub Release。版本号与构建号递增，发布后核对 `releases/latest/download/appcast.xml` 和资产校验和。维护者应按组织约定备份更新签名身份。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
 
 ## Developer ID 签名
 

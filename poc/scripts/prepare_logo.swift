@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 
-let source = URL(fileURLWithPath:CommandLine.arguments[1])
+let source = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
 let resources = URL(fileURLWithPath:CommandLine.arguments[2])
 let iconset = URL(fileURLWithPath:CommandLine.arguments[3])
 
@@ -17,22 +17,20 @@ func writePNG(_ image: CGImage, to url: URL) {
     precondition(CGImageDestinationFinalize(output),"无法写入图标")
 }
 
-let original = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(source as CFURL,nil)!,0,nil)!
-let pixels = canvas(width:original.width,height:original.height)
-pixels.draw(original,in:CGRect(x:0,y:0,width:original.width,height:original.height))
-let rgba = pixels.data!.assumingMemoryBound(to:UInt8.self)
-var left = original.width, right = -1, top = original.height, bottom = -1
-for y in 0..<original.height {
-    for x in 0..<original.width where rgba[(y * original.width + x)*4 + 3] != 0 {
-        left = min(left,x)
-        right = max(right,x)
-        top = min(top,y)
-        bottom = max(bottom,y)
-    }
+func read(_ name: String) -> CGImage {
+    let url = source.appendingPathComponent(name + ".webp")
+    return CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(url as CFURL,nil)!,0,nil)!
 }
-let content = CGRect(x:left,y:top,width:right-left+1,height:bottom-top+1)
-let mark = original.cropping(to:content)!
-writePNG(mark,to:resources.appendingPathComponent("Logo.png"))
+
+let light = read("light")
+let dark = read("dark")
+// 用户交付的两个透明字标保留原图像素。裁剪坐标按这两张固定源图记录。
+precondition(light.width == 2134 && light.height == 737 && dark.width == 2172 && dark.height == 724)
+writePNG(light.cropping(to:CGRect(x:103,y:96,width:1882,height:606))!,
+         to:resources.appendingPathComponent("BrandLight.png"))
+writePNG(dark.cropping(to:CGRect(x:62,y:76,width:1960,height:599))!,
+         to:resources.appendingPathComponent("BrandDark.png"))
+let mark = light.cropping(to:CGRect(x:103,y:96,width:606,height:606))!
 
 try FileManager.default.createDirectory(at:iconset,withIntermediateDirectories:true)
 for points in [16,32,128,256,512] {
@@ -40,13 +38,13 @@ for points in [16,32,128,256,512] {
         let size = points * scale
         let edge = Double(size)
         let context = canvas(width:size,height:size)
-        let plate = CGRect(x:edge*0.10,y:edge*0.10,width:edge*0.80,height:edge*0.80)
+        let plate = CGRect(x:edge*0.08,y:edge*0.08,width:edge*0.84,height:edge*0.84)
         context.setFillColor(CGColor(gray:1,alpha:1))
         context.addPath(CGPath(roundedRect:plate,cornerWidth:edge*0.18,cornerHeight:edge*0.18,transform:nil))
         context.fillPath()
-        let width = edge * 0.50, height = width * Double(mark.height) / Double(mark.width)
+        let width = edge * 0.61
         context.interpolationQuality = .high
-        context.draw(mark,in:CGRect(x:(edge-width)/2,y:(edge-height)/2,width:width,height:height))
+        context.draw(mark,in:CGRect(x:(edge-width)/2,y:(edge-width)/2,width:width,height:width))
         let suffix = scale == 2 ? "@2x" : ""
         writePNG(context.makeImage()!,to:iconset.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
     }

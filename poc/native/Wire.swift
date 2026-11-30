@@ -140,7 +140,8 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
         throw GatewayRegistration.current.connectionFailure
     }
     remote.exchange(try bytes(message)) { data = $0; done.signal() }
-    let fast = ["list","describe","result","overview"].contains(message["action"] as? String ?? "")
+    let fast = ["list","describe","result","overview","prepareForUpdate","cancelUpdatePreparation"]
+        .contains(message["action"] as? String ?? "")
     guard done.wait(timeout: .now() + (fast ? 5 : 100)) == .success, let data else {
         throw GatewayRegistration.current.connectionFailure
     }

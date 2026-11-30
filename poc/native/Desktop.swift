@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 import ServiceManagement
 
-private let brandMark = NSImage(contentsOf:assets.appendingPathComponent("Logo.png"))
+private let lightBrand = NSImage(contentsOf:assets.appendingPathComponent("BrandLight.png"))
+private let darkBrand = NSImage(contentsOf:assets.appendingPathComponent("BrandDark.png"))
 
 private func operationTitle(_ name: String) -> String {
     let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
@@ -517,8 +518,10 @@ private struct ResourceInspector: View {
     }
 }
 
-struct Content: View {
+@MainActor struct Content: View {
     @ObservedObject var model: Model
+    @ObservedObject private var settings = DesktopSettings.shared
+    @ObservedObject private var updates = KeyPortUpdates.shared
     @State var tab = "资源"
     @State var provider = modelProvider
     @State var slug = ""
@@ -556,7 +559,7 @@ struct Content: View {
     @State private var testModels: [String]?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let libraryPages = [("资源","square.stack"), ("服务目录","square.grid.2x2")]
-    private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle")]
+    private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle"), ("设置","gearshape")]
     var accent: Color { appearance == .dark ? Color(red:0.35,green:0.75,blue:0.65) : Color(red:0.06,green:0.38,blue:0.31) }
     var lineColor: Color { .primary.opacity(appearance == .dark ? 0.12 : 0.09) }
     var panelColor: Color { Color(nsColor:.controlBackgroundColor) }
@@ -577,6 +580,8 @@ struct Content: View {
                         case "添加资源": form
                         case "授权": approvals
                         case "调用记录": history
+                        case "设置":
+                            ReleaseSettingsView(preferences:settings,updates:updates,accent:accent,canInstall:updateCanInstall)
                         default: integrations
                         }
                     }.frame(maxWidth:820,alignment:.leading)
@@ -611,6 +616,7 @@ struct Content: View {
             .clipped()
         }
         .frame(minWidth:800,minHeight:530)
+        .disabled(updates.installing)
         .onReceive(timer) { _ in model.refresh() }
         .onAppear {
             model.refresh()
@@ -635,29 +641,43 @@ struct Content: View {
 
     var sidebar: some View {
         VStack(alignment:.leading,spacing:18) {
-            HStack(spacing:10) {
-                if let brandMark {
-                    Image(nsImage:brandMark).resizable().scaledToFit().frame(width:24,height:22)
-                        .frame(width:36,height:36)
-                        .background(.white,in:RoundedRectangle(cornerRadius:9))
-                        .accessibilityHidden(true)
+            Group {
+                if let brand = appearance == .dark ? darkBrand : lightBrand {
+                    Image(nsImage:brand).resizable().scaledToFit().frame(width:146,height:48,alignment:.leading)
+                        .accessibilityLabel("KeyPort")
+                } else {
+                    Text("KeyPort").font(.system(size:18,weight:.semibold))
                 }
-                Text("KeyPort").font(.system(size:18,weight:.semibold))
-            }.padding(.leading,6).padding(.bottom,5)
+            }.padding(.leading,6)
             navigation(libraryPages)
             Spacer()
             Rectangle().fill(lineColor).frame(height:1)
             navigation(managementPages)
             VStack(alignment:.leading,spacing:8) {
                 Rectangle().fill(lineColor).frame(height:1)
-                HStack(spacing:7) {
-                    Circle().fill(model.online ? accent : .secondary).frame(width:6,height:6).accessibilityHidden(true)
-                    Text(model.status).font(.caption).foregroundStyle(.secondary)
+                HStack(alignment:.center,spacing:8) {
+                    VStack(alignment:.leading,spacing:5) {
+                        HStack(spacing:7) {
+                            Circle().fill(model.online ? accent : .secondary).frame(width:6,height:6).accessibilityHidden(true)
+                            Text(model.status).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("KeyPort v" + ReleaseInfo.version).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength:0)
+                    if let version = updates.availableVersion {
+                        Button(action:updates.install) {
+                            Image(systemName:"arrow.down.to.line").font(.system(size:12,weight:.semibold))
+                                .frame(width:26,height:26)
+                                .background(accent,in:Circle()).foregroundStyle(appearance == .dark ? .black : .white)
+                        }.buttonStyle(.plain).disabled(!updateCanInstall || updates.checking || updates.installing)
+                            .help("下载并安装 " + version).accessibilityLabel("下载并安装更新")
+                    }
                 }
                 if !model.online && !model.configuringGateway { gatewayActions }
             }.padding(.horizontal,6)
         }.padding(15).frame(width:192).background(panelColor)
     }
+    private var updateCanInstall: Bool { resourceEditor == nil && trimmed(secret).isEmpty && !saving && !testing }
 
     @ViewBuilder private var gatewayActions: some View {
         switch model.gatewayRegistration {
@@ -1306,24 +1326,68 @@ struct Content: View {
         }
     }
 }
-final class KeyPortLifecycle: NSObject, NSApplicationDelegate {
+@MainActor final class KeyPortLifecycle: NSObject, NSApplicationDelegate {
+    weak var catalogWindow: NSWindow?
+    private var closeObserver: NSObjectProtocol?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let icon = NSImage(contentsOf:assets.appendingPathComponent("AppIcon.icns")) else { return }
-        NSApplication.shared.applicationIconImage = icon
+        if let icon = NSImage(contentsOf:assets.appendingPathComponent("AppIcon.icns")) {
+            NSApp.applicationIconImage = icon
+        }
+        NSApp.appearance = DesktopSettings.shared.appearance.nativeAppearance
+        DesktopSettings.shared.refreshLogin()
+        KeyPortUpdates.shared.start()
+    }
+    func applicationDidBecomeActive(_ notification: Notification) { DesktopSettings.shared.refreshLogin() }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        sender.setActivationPolicy(.regular)
+        return true
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        KeyPortUpdates.shared.prepareGatewayAndTerminate(sender)
+    }
+    func trackWindow(_ window: NSWindow) {
+        guard catalogWindow !== window else { return }
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+        catalogWindow = window
+        closeObserver = NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:window,queue:.main) { _ in
+            Task { @MainActor in
+                if DesktopSettings.shared.closeToMenuBar { NSApp.setActivationPolicy(.accessory) }
+            }
+        }
+    }
+}
+
+private struct CatalogWindowReader: NSViewRepresentable {
+    let track: (NSWindow) -> Void
+    func makeNSView(context: Context) -> Reader { Reader(track:track) }
+    func updateNSView(_ view: Reader,context: Context) {}
+    final class Reader: NSView {
+        let track: (NSWindow) -> Void
+        init(track: @escaping (NSWindow) -> Void) { self.track = track; super.init(frame:.zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { track(window) }
+        }
     }
 }
 
 @main struct KeyPortApp: App {
     @NSApplicationDelegateAdaptor(KeyPortLifecycle.self) private var lifecycle
     @StateObject var model = Model()
+    @ObservedObject private var settings = DesktopSettings.shared
     private var menuLogo: Image {
-        guard let brandMark, let image = brandMark.copy() as? NSImage else { return Image(systemName:"key") }
-        image.size = NSSize(width:17,height:13)
-        image.isTemplate = true
+        guard let image = NSImage(contentsOf:assets.appendingPathComponent("AppIcon.icns")) else { return Image(systemName:"key") }
+        image.size = NSSize(width:19,height:19)
         return Image(nsImage:image)
     }
     var body: some Scene {
-        Window("KeyPort",id:"catalog") { Content(model:model) }.defaultSize(width:990,height:625)
+        Window("KeyPort",id:"catalog") {
+            Content(model:model)
+                .preferredColorScheme(settings.appearance.colorScheme)
+                .background(CatalogWindowReader(track:lifecycle.trackWindow))
+        }.defaultSize(width:990,height:625)
         MenuBarExtra { Tray(model:model) } label: { menuLogo.accessibilityLabel("KeyPort") }
     }
 }
@@ -1332,7 +1396,11 @@ struct Tray: View {
     @Environment(\.openWindow) var openWindow
     var body: some View {
         Text(model.status).onAppear { model.refresh() }
-        Button("打开资源面板") { openWindow(id:"catalog") }
+        Button("打开资源面板") {
+            NSApp.setActivationPolicy(.regular)
+            openWindow(id:"catalog")
+            NSApp.activate(ignoringOtherApps:true)
+        }
         Button("退出前台") { NSApplication.shared.terminate(nil) }
     }
 }
