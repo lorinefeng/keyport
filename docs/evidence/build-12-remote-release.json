@@ -1,0 +1,68 @@
+{
+  "release": "https://github.com/lorinefeng/keyport/releases/tag/v0.2.0",
+  "releaseCommit": "9c5d30c7562bf7f40307f749cac423d80603e41a",
+  "macOS": "26.5.1",
+  "architecture": "arm64",
+  "installation": {
+    "verifiedAt": "2026-11-30T08:05:48+00:00",
+    "source": "https://github.com/lorinefeng/keyport/releases/download/v0.2.0/KeyPort-0.2.0-macOS-arm64-development.dmg",
+    "sha256": "8835985ddc3f444872423b266733574b1a049deac7a0e5aa7849675b72d567bc",
+    "downloadedBytes": 50334286,
+    "fromBuild": 10,
+    "toBuild": 12,
+    "removedOldBundleBeforeCopy": true,
+    "installedInOriginalLocation": true,
+    "bundleInventoryMatched": true,
+    "strictSignatureVerified": true,
+    "catalogBackupCreated": true
+  },
+  "desktop": {
+    "dockEntryCount": 1,
+    "newDockIconObserved": true,
+    "versionInSettings": "0.2.0",
+    "windowClosedToMenuBar": true,
+    "publicSignedFeedResult": "已是最新版本"
+  },
+  "gateway": {
+    "osError": "EX_CONFIG (78), copy_bundle_path",
+    "recovery": "刷新原安装位置的 Launch Services 登记，在桌面重新注册后台服务",
+    "connectedAfterRecovery": true,
+    "existingResourcesFound": 4,
+    "existingCredentialRecovered": true,
+    "existingLocalAgentGrantRestored": true,
+    "systemCredentialConfirmation": "始终允许"
+  },
+  "model": {
+    "verifiedAt": "2026-11-30T08:15:04+00:00",
+    "windowClosed": true,
+    "callPath": "已安装应用的 stdio MCP → XPC → 用户预先授权的自部署 HTTP 模型",
+    "modelsDiscovered": 1,
+    "receivedText": true,
+    "progressNotifications": 1,
+    "responseMatched": true,
+    "responseSHA256": "f9259641c226719e01a6a40be4d9701fc4290092f79a4265b85fbf706dccc3eb",
+    "elapsedSeconds": 0.78
+  },
+  "agentConfigReadback": {
+    "codex": true,
+    "claudeCode": true
+  },
+  "isolatedSparkleTrial": {
+    "signedFeedRead": true,
+    "archiveDownloaded": true,
+    "installedInPlace": true,
+    "relaunched": true,
+    "tamperedFeedRejected": true,
+    "isolatedAppAndTestSigningKey": true
+  },
+  "hostedCI": {
+    "run": "https://github.com/lorinefeng/keyport/actions/runs/46378859856",
+    "macOS15": "success",
+    "macOS26": "success"
+  },
+  "openValidation": [
+    "下一公开版的一键升级",
+    "实际重新登录后的自启",
+    "Developer ID 签名与公证包"
+  ]
+}

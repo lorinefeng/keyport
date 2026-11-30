@@ -8,7 +8,13 @@
 
 后台显示「已启用，等待连接」时可先重新连接。原位更新后仍连不上时，可从后台恢复选项重新注册服务。显示「待系统允许」时，打开登录项设置处理。菜单栏里的 KeyPort 会在打开时刷新状态。
 
-本地开发机若同时留有仓库构建包，重装后可能遇到 launchd 找不到包内程序。排查时确认后台任务报 `EX_CONFIG`，且日志有 `copy_bundle_path`。本机实测通过刷新安装包的 Launch Services 登记，再从桌面重新注册后台恢复。将构建目录与实际安装目录区分开，避免注册或打开构建目录中的副本。
+开发预览原位重装后，若 launchd 报 `EX_CONFIG` 且日志有 `copy_bundle_path`，可刷新已安装应用的 Launch Services 登记，再在 KeyPort 左下角的后台恢复选项中选择「重新注册后台服务」。以下命令以用户目录安装为例，安装在 `/Applications` 时改用实际路径。[v0.2.0 实测](evidence/build-12-remote-release.json)
+
+```sh
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+"$lsregister" -u "$HOME/Applications/KeyPort.app"
+"$lsregister" -f "$HOME/Applications/KeyPort.app"
+```
 
 从「服务目录」选择服务商，或用「新建资源」输入自部署地址和 Token。「测试连接」会发一次只读请求。「保存并授权」后，在「资源」中复制 `keyport://api/…` 链接。「Agent 接入」可以按客户端同步 Skill 并选择是否配置 MCP。安装或更新后打开新的 Agent 会话。
 

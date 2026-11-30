@@ -65,6 +65,14 @@ Codex 和 Claude Code 分别在新的 CLI 会话通过 MCP 调用该模型，生
 
 回归验证了只改名称时保留授权、模型列表去重和分页、预览不修改现有资源、换地址时使用新 Token 并停用原地址授权，以及资源级用量过滤。从开发 DMG 复制应用后，隔离 XPC 使用带鉴权的真实本机 Qwen 服务读取模型列表、生成文本及查询用量，撤销后的生成计数无增量。真实用户安装与新凭证仍在构建 10 上使用。[构建 11 回执](evidence/build-11-resource-editor.json)
 
+## v0.2.0 公开发布与远端 DMG 重装
+
+在 Apple Silicon、macOS 26.5.1 上从 GitHub Releases 下载公开的 v0.2.0 DMG。核验 SHA-256 后，卸载构建 10 并从只读挂载安装构建 12 到原路径。核对包内文件、应用签名和本地配置备份。Dock 现场只显示一个 KeyPort，图标为白底深色钥匙门。新版设置可读到版本、主题、登录启动、关窗进入菜单栏及更新选项，实际联网检查显示「已是最新版本」。[公开发布](https://github.com/lorinefeng/keyport/releases/tag/v0.2.0)
+
+重装后系统登记了网关，首次启动仍出现 `EX_CONFIG` 和 `copy_bundle_path`。刷新该安装路径的 Launch Services 登记，再从 KeyPort 重新注册后恢复。原资源和授权在库中保留，用户在 macOS 对旧钥匙串条目选择「始终允许」后，新网关恢复了原授权。关闭窗口后，经同一安装包的 MCP 读取到 1 个模型，流式返回 `KEYPORT_REMOTE_OK`。Codex 和 Claude Code 的原生配置回读均指向该安装的 MCP 入口。[远端安装和调用回执](evidence/build-12-remote-release.json)
+
+实际下载、原位替换、退出重启与篡改拒绝在使用隔离更新签名的 Sparkle 试验中通过。公开版 v0.2.0 验证了真实版本检查。下一公开版的一键升级、重新登录后的自启和 Developer ID 公证包仍待实测。安装链回归通过 GitHub 的 macOS 15 和 macOS 26 作业。[CI 记录](https://github.com/lorinefeng/keyport/actions/runs/46378859856)
+
 ## 2026-11-28 构建 5
 
 新版移除了自定义 HTTP 地址必须为私网 IPv4 的入口限制。实际调用用户提供的公网服务的 `/v1/models`，通过新版网关使用的同一 C 传输实现，连接和 HTTP 往返成功。未发送 Token 时，上游返回 401，因此此项仅能证明传输路径和鉴权响应，带凭证的真实会话另行验收。
