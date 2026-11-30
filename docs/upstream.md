@@ -34,6 +34,12 @@
 
 [Provider 文件](https://github.com/farion1231/cc-switch/blob/1963028ee162ac467e1b1a641e6be876e9a191ad/src/config/claudeProviderPresets.ts) · [同步测试](https://github.com/farion1231/cc-switch/blob/1963028ee162ac467e1b1a641e6be876e9a191ad/src-tauri/tests/integration/skill_sync.rs) · [DeepSeek 官方端点](https://api-docs.deepseek.com/api/list-models/)
 
+### 资源编辑和模型发现
+
+另读了提交 `700ff619d950afd01e1c7e7231b13a37d63dbb4f` 的编辑流程。CC Switch 将编辑会话、提交状态、左右过渡和页脚分开，并按当前表单的请求序号处理模型结果。KeyPort 采用会话内草稿、固定页脚、右滑和旧回执隔离。连接输入和模型列表相邻，授权范围在同一侧栏内编辑。[编辑会话](https://github.com/farion1231/cc-switch/blob/700ff619d950afd01e1c7e7231b13a37d63dbb4f/src/components/providers/EditProviderDialog.tsx) · [过渡与滚动区](https://github.com/farion1231/cc-switch/blob/700ff619d950afd01e1c7e7231b13a37d63dbb4f/src/components/common/FullScreenPanel.tsx) · [模型结果](https://github.com/farion1231/cc-switch/blob/700ff619d950afd01e1c7e7231b13a37d63dbb4f/src/components/providers/forms/CodexFormFields.tsx)
+
+CC Switch 支持模型列表地址覆盖和路径候选。KeyPort 的列表请求复用网关已声明的协议和出站规则。自部署 OpenAI 兼容资源使用 Base URL 加 `/models`，无路径时补 `/v1/models`。模型结果直接展示、支持搜索，调用使用资源原生的模型 ID。用量页面显示本机调用记录。[CC Switch 模型列表接口](https://github.com/farion1231/cc-switch/blob/700ff619d950afd01e1c7e7231b13a37d63dbb4f/src/lib/api/model-fetch.ts)
+
 ## Vercel Skills
 
 提交 `e7fd0e9e52f029fe87729d8185cb8caf7049f678`，MIT。npm 的 `skills@1.9.1` 的 gitHead 与该提交一致。本机实际安装 npm 包，用本地技能目录、关闭遥测的配置，分别执行复制、链接、更新和卸载。测试结束后直接读取磁盘核对。[源码入口](https://github.com/vercel-labs/skills/blob/e7fd0e9e52f029fe87729d8185cb8caf7049f678/src/index.ts) · [复制试验](evidence/vercel-copy.json) · [链接试验](evidence/vercel-symlink.json)

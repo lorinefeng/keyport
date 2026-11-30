@@ -25,7 +25,7 @@ python3 - "$app" <<'PY'
 import pathlib,plistlib,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion="10",CFBundleShortVersionString="0.1.0",LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
+info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion="11",CFBundleShortVersionString="0.1.0",LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
 (app/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
 agent=dict(Label=label,BundleProgram="Contents/MacOS/keyportd",MachServices={label+".public":True,label+".admin":True},RunAtLoad=True,KeepAlive=True,ProcessType="Background")

@@ -48,6 +48,14 @@ final class Store {
         }
     }
     func remove(_ kind: String, _ id: String) throws { _ = try query("DELETE FROM entries WHERE kind=? AND id=?", [kind,id]) }
+    func usage(_ uri: String) throws -> Object {
+        let condition = " FROM entries WHERE kind='audit' AND json_extract(json,'$.uri')=?"
+        let summaries = try query("""
+            SELECT json_object('operation',json_extract(json,'$.operation'),'status',json_extract(json,'$.status'),'count',count(*))
+            """ + condition + " GROUP BY json_extract(json,'$.operation'), json_extract(json,'$.status') ORDER BY 1", [uri])
+        let records = try query("SELECT json" + condition + " ORDER BY rowid DESC LIMIT 40", [uri])
+        return ["summary":summaries,"audit":records]
+    }
 }
 
 final class Vault {

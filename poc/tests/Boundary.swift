@@ -33,6 +33,10 @@ func denied(_ body: () throws -> Void) throws {
             try keychainRecovery()
             return
         }
+        if args.dropFirst() == ["--resource-editor"] {
+            try resourceEditor()
+            return
+        }
         if args.dropFirst() == ["--gateway-registration"] {
             let statuses: [(SMAppService.Status,String)] = [
                 (.notRegistered,"not_registered"), (.requiresApproval,"approval_required"),
@@ -475,6 +479,72 @@ func denied(_ body: () throws -> Void) throws {
         guard case .failure(let error) = result else { throw Failure("取消后返回成功") }
         try require(checks == 2 && (error as? Failure)?.code == "keychain_access_cancelled","取消后进行了额外复查")
         print("PASS 钥匙串恢复回执覆盖持久许可、临时许可、缺失、损坏和取消")
+    }
+
+    static func resourceEditor() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let uri = "keyport://api/editor-model"
+        let geminiURI = "keyport://api/editor-gemini"
+        let oldToken = UUID().uuidString, newToken = UUID().uuidString
+        var requests = [String]()
+        let engine = try Engine(root:root,service:"org.keyport.test.editor." + UUID().uuidString) { url,header,body,_,_,_ in
+            if url.hasPrefix("https://generativelanguage.googleapis.com/") {
+                try require(body == nil && header == "x-goog-api-key: " + oldToken,"分页预览改变了鉴权或方法")
+                if url == "https://generativelanguage.googleapis.com/v1beta/models" {
+                    return try bytes(["models":[["name":"models/first"]],"nextPageToken":"page-two"])
+                }
+                try require(url == "https://generativelanguage.googleapis.com/v1beta/models?pageToken=page-two","分页未沿用原地址")
+                return try bytes(["models":[["name":"models/second"]]])
+            }
+            try require(body == nil && url.hasSuffix("/v1/models"),"编辑预览发送了非模型列表请求")
+            let expected = url.hasPrefix("https://example.com/") ? oldToken : newToken
+            try require(header == "Authorization: Bearer " + expected,"预览使用了错误地址的凭证")
+            requests.append(url)
+            return try bytes(["data":[["id":"model-a"],["id":"model-b"],["id":"model-a"]]])
+        }
+        defer {
+            _ = try? engine.handle(["action":"retire","uri":uri],admin:true)
+            _ = try? engine.handle(["action":"retire","uri":geminiURI],admin:true)
+            try? FileManager.default.removeItem(at:root)
+        }
+        _ = try engine.handle(["action":"add","provider":modelProvider,"slug":"editor-model",
+                               "origin":"https://example.com/v1","secret":oldToken,"localAccess":true],admin:true)
+        let prior = try engine.resource(uri)
+        let test: Object = ["action":"testConnection","uri":uri]
+        try denied { _ = try engine.handle(test,admin:false) }
+        let discovered = try engine.handle(test,admin:true)
+        try require(discovered["models"] as? [String] == ["model-a","model-b"],"已保存的模型列表不完整")
+        var edit: Object = ["action":"editResource","provider":modelProvider,"slug":"editor-model",
+                            "origin":"https://example.com/v1","displayName":"编辑后的模型",
+                            "configurationRevision":digest(try bytes(prior))]
+        try denied { _ = try engine.handle(edit,admin:false) }
+        let renamed = try engine.handle(edit,admin:true)
+        try require(renamed["displayName"] as? String == "编辑后的模型" &&
+                    renamed["access"] as? String == "localAgents" &&
+                    bytes(engine.resource(uri)) == bytes(prior),"仅改显示名时修改了连接或授权")
+        var draft = test
+        draft["origin"] = "https://example.net/v1"
+        try denied { _ = try engine.handle(draft,admin:true) }
+        edit["origin"] = draft["origin"]
+        try denied { _ = try engine.handle(edit,admin:true) }
+        try require(requests.count == 1,"为空的凭证向新地址发送了请求")
+        draft["secret"] = newToken
+        _ = try engine.handle(draft,admin:true)
+        try require(try bytes(engine.resource(uri)) == bytes(prior),"预览修改了已保存的连接")
+        edit["secret"] = newToken
+        let updated = try engine.handle(edit,admin:true)
+        try require(updated["uri"] as? String == uri && updated["access"] as? String == "approval",
+                    "换地址后资源链接变化或自动放行了旧授权")
+        try denied { _ = try engine.handle(edit,admin:true) }
+        _ = try engine.handle(["action":"access","uri":uri,"enabled":true],admin:true)
+        _ = try engine.handle(["action":"invoke","uri":uri,"operation":"models"],admin:false)
+        let summary = try engine.handle(["action":"resourceUsage","uri":uri],admin:true)
+        try require((summary["summary"] as? [Object])?.first?["count"] as? Int == 1 &&
+                    (summary["audit"] as? [Object])?.count == 1,"预览被计为业务用量或用量未按资源过滤")
+        _ = try engine.handle(["action":"add","provider":"gemini","slug":"editor-gemini","secret":oldToken],admin:true)
+        let paged = try engine.handle(["action":"testConnection","uri":geminiURI],admin:true)
+        try require(paged["models"] as? [String] == ["models/first","models/second"],"编辑栏遗漏了后续页面的模型")
+        print("PASS 已保存凭证预览、模型去重与分页、换地址需要 Token、URI 保留、授权失效和用量过滤")
     }
 
     static func localAccess() throws {

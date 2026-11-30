@@ -1,0 +1,82 @@
+{
+  "build": 11,
+  "ccSwitchSourceReview": {
+    "commit": "700ff619d950afd01e1c7e7231b13a37d63dbb4f",
+    "files": [
+      "src/components/providers/EditProviderDialog.tsx",
+      "src/components/common/FullScreenPanel.tsx",
+      "src/components/providers/forms/CodexFormFields.tsx",
+      "src/lib/api/model-fetch.ts"
+    ]
+  },
+  "nativeVisualReview": {
+    "mode": "AppKit 离屏，示例资源",
+    "windowSizesPoints": [
+      [
+        990,
+        625
+      ],
+      [
+        800,
+        530
+      ]
+    ],
+    "appearances": [
+      "浅色",
+      "深色"
+    ],
+    "overflowItems": [
+      "测试连接",
+      "查询用量",
+      "删除"
+    ],
+    "deleteRenderedRed": true,
+    "renderSHA256": {
+      "light.png": "60184adb7db5593e8dc8c63bdc30df6d6bf157e63b87942a6c39f08dcf61b398",
+      "dark.png": "a8fa689a3607798aa4563bc781053617c14fcb2cae232f6c61b995672fefdcbd",
+      "light-compact.png": "9e85b617ad718750d3b281c38198d5cb5cd4f5f5439a9d9429de13c45fae2a65",
+      "dark-compact.png": "70b4e6a4e79ea3f7272e8760cc352ae1c3d353b8b57a60a93ad8e90760e79b54",
+      "menu.png": "fb6b3e65c4bd1abc1dc4dc2ff641887447e254d08bf97c8fca23de8156591448"
+    }
+  },
+  "boundaryRegression": {
+    "fullVerificationPassed": true,
+    "multiPageModelsVerified": true,
+    "draftDoesNotChangeSavedResource": true,
+    "oldTokenNotSentToNewAddress": true,
+    "resourceURIStableAndOldAuthorizationInvalidatedOnAddressChange": true
+  },
+  "developmentImage": {
+    "build": 11,
+    "variant": "development",
+    "file": "KeyPort-0.1.0-macOS-arm64-development.dmg",
+    "bytes": 47523343,
+    "sha256": "72c3b3127865ef11e3520d43519af9c4e75be9986dfda77cb04cf2357a1f0618",
+    "appFilesAndLinks": 737,
+    "sourceAndCopiedAppMatched": true,
+    "readOnlyMountVerified": true,
+    "applicationsLinkVerified": true,
+    "runtimeFromCopy": {
+      "mcpTools": [
+        "keyport_describe",
+        "keyport_invoke",
+        "keyport_list",
+        "keyport_result"
+      ],
+      "bundledNodeVersion": "v24.22.3"
+    },
+    "developerIDVerified": false,
+    "notarization": "not_submitted"
+  },
+  "gatewayFromMountedImage": {
+    "savedConnectionReturnedModelIDs": true,
+    "usageIsScopedToResource": true,
+    "authenticatedLocalQwenInference": true,
+    "tokensGeneratedAfterRevocation": 0
+  },
+  "currentHostInstallation": {
+    "installedBuild": 10,
+    "build11VerifiedInIsolatedGateway": true,
+    "build11UpgradeWithExistingUserCredentialVerified": false
+  }
+}

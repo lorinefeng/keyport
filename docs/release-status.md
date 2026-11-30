@@ -16,6 +16,7 @@
 | 候选磁盘映像 | 构建 9 开发 DMG 可只读挂载，包含 App 和 Applications 快捷方式。复制后的资源用于隔离网关验证，重启后取得本机 Qwen 回复，撤销后推理计数保持不变。CI 加入从映像复制后启动隔离网关的步骤。[磁盘映像实测](evidence/build-9-disk-image.json) |
 | 原位应用替换与回退 | 历史签名构建 4 与构建 9 候选包在临时目录走通安装、替换和回退。实测备份校验成功，模拟替换后校验失败能恢复旧包，数据库和媒体保留。[原位试验](evidence/in-place-upgrade.json) |
 | 本机卸载与 DMG 重装 | 原路径从构建 4 换为构建 10，保留资源目录和钥匙串。现场确认一个 Dock 条目和白底 KP 图标。首次后台连接因 launchd 包路径解析失败，刷新本机登记并重新注册后正常。实际自部署模型已通过一次桌面授权完成流式调用和关窗后的 Node 调用。[本机回执](evidence/build-10-installed-e2e.json) · [Dock 截图](evidence/build-10-installed-dock.png) |
+| 资源编辑与模型发现 | 构建 11 使用右侧编辑栏和三项快捷菜单。原生离屏复查、用量过滤、多页模型、地址重绑和隔离 DMG 推理已通过。真实账号继续使用已装的构建 10，构建 11 的正式安装和旧凭证读取单独验收。[编辑回执](evidence/build-11-resource-editor.json) |
 | 升级与同步回归 | 构建 4 和早期构建 6 的历史授权通过兼容检查，同一 URI 与当天额度保留。构建 8 分别显示 Skill 与 MCP 状态。两款客户端的隔离全局配置通过原生读回、MCP 启动、更新和卸载，用户的同名 MCP 保留。[构建 8 同步回执](evidence/build-8-agent-sync.json) |
 | 钥匙串恢复 | 构建 10 提供桌面原地恢复。异签名进程仍被系统无交互拒绝。开发 DMG 复制出的原生网关在重启后读回隔离资源和原直接授权，Codex App Server 通过 MCP 得到实际 Qwen 文本。撤销后上游新增零个 Token。升级后的系统持久许可仍需在正式安装中验证。[构建 10 回执](evidence/build-10-keychain-recovery.json) |
 | 生成程序的独立回放 | Codex 和 Claude Code 的程序在各自隔离复验中取得新的上游回执。试验助手只转发合成资源的描述、模型列表和普通对话，再由真实签名 CLI 向网关发起调用。产品的 Codex 沙箱仍需 MCP。[Codex 回放](evidence/codex-program-replay.json) · [Claude Code 回放](evidence/agent-program-replay.json) |

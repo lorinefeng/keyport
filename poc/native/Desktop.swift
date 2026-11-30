@@ -4,6 +4,12 @@ import ServiceManagement
 
 private let brandMark = NSImage(contentsOf:assets.appendingPathComponent("Logo.png"))
 
+private func operationTitle(_ name: String) -> String {
+    let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
+                  "getVideo":"查询视频任务","renderQR":"生成二维码"]
+    return titles[name] ?? name
+}
+
 private struct ActionIcon: View {
     let name: String
     let fallback: String
@@ -85,26 +91,32 @@ final class Model: ObservableObject {
         }
     }
     func send(_ message: Object, done: @escaping (Bool) -> Void = { _ in }) {
-        DispatchQueue.global().async {
-            do {
-                let result = try rpc(message,admin:true)
-                DispatchQueue.main.async {
-                    self.note = result["message"] as? String ?? (message["action"] as? String == "recover" ? "已查询原任务" : "已保存")
-                    done(true)
-                    self.refresh()
-                }
-            } catch {
-                DispatchQueue.main.async { self.note = failure(error)["error"] as? String ?? "操作失败"; done(false) }
+        request(message) { result in
+            switch result {
+            case .success(let answer):
+                self.note = answer["message"] as? String ?? (message["action"] as? String == "recover" ? "已查询原任务" : "已保存")
+                done(true)
+                self.refresh()
+            case .failure(let error):
+                self.note = failure(error)["error"] as? String ?? "操作失败"
+                done(false)
             }
         }
     }
-    func restoreCredentialAccess(_ uri: String) {
+    func request(_ message: Object, done: @escaping (Result<Object,Error>) -> Void) {
+        DispatchQueue.global().async {
+            let result = Result { try rpc(message,admin:true) }
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+    func restoreCredentialAccess(_ uri: String, done: @escaping (Bool) -> Void = { _ in }) {
         guard !restoringKeychain else { return }
         restoringKeychain = true
         note = "正在恢复钥匙串访问。请查看 macOS 的钥匙串提示。"
-        send(["action":"restoreCredentialAccess","uri":uri]) { _ in
+        send(["action":"restoreCredentialAccess","uri":uri]) { ok in
             self.restoringKeychain = false
             self.refresh()
+            done(ok)
         }
     }
     func register(repair: Bool = false) {
@@ -184,16 +196,17 @@ private struct DirectAccessEditor: View {
     let name: String
     let operations: [String]
     let currentExpiry: Int?
-    @Environment(\.dismiss) private var dismiss
+    let finish: () -> Void
     @State private var selected: Set<String>
     @State private var duration: Int
     @State private var limit: String
     @State private var saving = false
     @State private var problem = ""
 
-    init(model: Model, uri: String, resource: Object) {
+    init(model: Model, uri: String, resource: Object, finish: @escaping () -> Void) {
         self.model = model
         self.uri = uri
+        self.finish = finish
         name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
         let available = (resource["operations"] as? [Object] ?? [])
             .compactMap { $0["name"] as? String }.filter { $0 != "createVideo" }
@@ -244,17 +257,11 @@ private struct DirectAccessEditor: View {
             if !problem.isEmpty { Label(problem,systemImage:"exclamationmark.circle").foregroundStyle(.red).font(.callout) }
             HStack {
                 Spacer()
-                Button("取消",role:.cancel) { dismiss() }.disabled(saving)
+                Button("取消",role:.cancel,action:finish).keyboardShortcut(.cancelAction).disabled(saving)
                 Button(saving ? "正在保存…" : "保存授权") { save() }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canSave)
             }
-        }.padding(22).frame(width:440,height:min(600,350 + CGFloat(operations.count) * 24))
-    }
-
-    private func operationTitle(_ name: String) -> String {
-        let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
-                      "getVideo":"查询视频任务","renderQR":"生成二维码"]
-        return titles[name] ?? name
+        }.padding(22)
     }
 
     private func save() {
@@ -266,8 +273,246 @@ private struct DirectAccessEditor: View {
         problem = ""
         model.send(["action":"access","uri":uri,"enabled":true,"options":options]) { ok in
             saving = false
-            if ok { dismiss() }
+            if ok { finish() }
             else { problem = model.note; model.note = "" }
+        }
+    }
+}
+
+private struct DiscoveredModels: View {
+    let models: [String]
+    @State private var filter = ""
+    var body: some View {
+        let visible = filter.isEmpty ? models : models.filter { $0.localizedCaseInsensitiveContains(filter) }
+        VStack(alignment:.leading,spacing:8) {
+            if models.count > 8 {
+                TextField("搜索模型",text:$filter).textFieldStyle(.roundedBorder)
+            }
+            if visible.isEmpty {
+                Text(models.isEmpty ? "服务未返回模型" : "没有匹配的模型")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            LazyVStack(alignment:.leading,spacing:0) {
+                ForEach(Array(visible.enumerated()),id:\.offset) { index, id in
+                    if index > 0 { Divider() }
+                    Text(id).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(.horizontal,10).padding(.vertical,7)
+                }
+            }
+            .background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:6))
+        }
+    }
+}
+
+private struct ResourceInspector: View {
+    @ObservedObject var model: Model
+    let uri: String
+    let resource: Object
+    let accent: Color
+    let close: () -> Void
+    let share: () -> Void
+    @State private var name: String
+    @State private var baseURL: String
+    @State private var token = ""
+    @State private var models: [String]?
+    @State private var testing = false
+    @State private var saving = false
+    @State private var problem = ""
+    @State private var connectionEpoch = 0
+    @State private var probeID = UUID()
+    @State private var editingAccess = false
+
+    init(model: Model,uri: String,resource: Object,accent: Color,
+         close: @escaping () -> Void,share: @escaping () -> Void) {
+        self.model = model
+        self.uri = uri
+        self.resource = resource
+        self.accent = accent
+        self.close = close
+        self.share = share
+        _name = State(initialValue:resource["displayName"] as? String ?? "")
+        _baseURL = State(initialValue:resource["connectionURL"] as? String ?? "")
+    }
+    private var saved: Object { model.catalog.first { $0["uri"] as? String == uri } ?? resource }
+    private var addressChanged: Bool { trimmed(baseURL) != (resource["connectionURL"] as? String ?? "") }
+    private var hasCredential: Bool { resource["hasCredential"] as? Bool == true }
+    private var editableAddress: Bool { resource["allowsAddressEdit"] as? Bool == true }
+    private var supportsModels: Bool {
+        (resource["operations"] as? [Object])?.contains { $0["name"] as? String == "models" } == true
+    }
+    private var hasChanges: Bool {
+        addressChanged || !trimmed(token).isEmpty || trimmed(name) != (resource["displayName"] as? String ?? "")
+    }
+    private var validConnection: Bool {
+        (!editableAddress || !trimmed(baseURL).isEmpty) && (!addressChanged || !trimmed(token).isEmpty)
+    }
+    private var slug: String { String(uri.dropFirst("keyport://api/".count)) }
+    var body: some View {
+        if editingAccess {
+            DirectAccessEditor(model:model,uri:uri,resource:saved) { editingAccess = false }.tint(accent)
+        } else {
+            editorBody
+        }
+    }
+    private var editorBody: some View {
+        VStack(alignment:.leading,spacing:0) {
+            HStack(alignment:.top) {
+                VStack(alignment:.leading,spacing:4) {
+                    Text("编辑资源").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Text(uri).font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button(action:close) { ActionIcon("x",fallback:"xmark") }
+                    .help("取消编辑").accessibilityLabel("关闭编辑栏").disabled(saving)
+            }.padding(22)
+            Divider()
+            ScrollView {
+                VStack(alignment:.leading,spacing:22) {
+                    VStack(alignment:.leading,spacing:11) {
+                        Text("连接").font(.headline)
+                        entry("显示名称") { TextField("显示名称",text:$name,prompt:Text(slug)).labelsHidden() }
+                        entry("Base URL") {
+                            TextField("Base URL",text:$baseURL).labelsHidden().disabled(!editableAddress)
+                        }
+                        if hasCredential {
+                            entry("API Token") {
+                                SecureField(addressChanged ? "填入新地址的 Token" : "留空保留已保存的 Token",text:$token)
+                                    .accessibilityLabel("API Token")
+                            }
+                        }
+                        if addressChanged {
+                            Text("地址更新后，需要为新地址设置授权范围。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.textFieldStyle(.roundedBorder).disabled(saving)
+                    if supportsModels {
+                        Divider()
+                        VStack(alignment:.leading,spacing:9) {
+                            HStack {
+                                Text("模型列表").font(.headline)
+                                if let models { Text("\(models.count) 个").font(.caption).foregroundStyle(.secondary) }
+                                Spacer()
+                                if testing { ProgressView().controlSize(.small).accessibilityLabel("正在获取模型") }
+                                Button("获取模型列表",action:fetchModels)
+                                    .disabled(testing || saving || !validConnection || !model.online)
+                            }
+                            if let models { DiscoveredModels(models:models) }
+                        }
+                    }
+                    Divider()
+                    maintenance
+                }.padding(22)
+            }
+            Divider()
+            VStack(alignment:.leading,spacing:8) {
+                if !problem.isEmpty {
+                    Label(problem,systemImage:"exclamationmark.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer()
+                    Button("取消",action:close).keyboardShortcut(.cancelAction).disabled(saving)
+                    Button(saving ? "正在保存…" : "保存",action:save)
+                        .buttonStyle(.borderedProminent).tint(accent)
+                        .disabled(saving || testing || !validConnection || !hasChanges || !model.online)
+                }
+            }.padding(.horizontal,22).padding(.vertical,14)
+        }
+        .onChange(of:baseURL) { _ in connectionChanged() }
+        .onChange(of:token) { _ in connectionChanged() }
+        .task(id:connectionEpoch) {
+            guard supportsModels,validConnection,model.online else { return }
+            if connectionEpoch != 0 { try? await Task.sleep(nanoseconds:750_000_000) }
+            if !Task.isCancelled { fetchModels() }
+        }
+    }
+    private var maintenance: some View {
+        let authorized = saved["access"] as? String == "localAgents"
+        let needsRecovery = saved["accessNeedsRecovery"] as? Bool == true
+        return VStack(alignment:.leading,spacing:10) {
+            Text("授权").font(.headline)
+            HStack {
+                Label(needsRecovery ? "待恢复钥匙串" : authorized ? "本机 Agent 已授权" : "按请求批准",
+                      systemImage:needsRecovery ? "key" : "lock.shield")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if authorized || needsRecovery {
+                    Button("撤销授权") {
+                        model.send(["action":"access","uri":uri,"enabled":false])
+                    }
+                }
+                Button("设置授权范围") { editingAccess = true }.disabled(needsRecovery || hasChanges)
+            }
+            HStack {
+                if hasCredential || needsRecovery {
+                    Button("恢复钥匙串访问") {
+                        model.restoreCredentialAccess(uri) { ok in
+                            if ok {
+                                problem = ""
+                                if supportsModels && validConnection { fetchModels() }
+                            } else {
+                                problem = model.note
+                            }
+                        }
+                    }.disabled(model.restoringKeychain)
+                }
+                if hasCredential && resource["provider"] as? String != "vidu" {
+                    Button("复用凭证",action:share).disabled(hasChanges)
+                }
+                if let docs = resource["docs"] as? String, let url = URL(string:docs), url.scheme == "https" {
+                    Link("接口文档",destination:url)
+                }
+            }
+            if model.restoringKeychain { Text(model.note).font(.caption).foregroundStyle(.secondary) }
+        }.disabled(saving)
+    }
+    private func entry<V: View>(_ label: String,@ViewBuilder content: () -> V) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(label).font(.callout).foregroundStyle(.secondary)
+            content()
+        }
+    }
+    private func connectionChanged() {
+        probeID = UUID()
+        testing = false
+        models = nil
+        problem = ""
+        connectionEpoch += 1
+    }
+    private func connectionMessage(_ action: String) -> Object {
+        var message: Object = ["action":action,"uri":uri,"secret":token]
+        if editableAddress { message["origin"] = baseURL }
+        message["configurationRevision"] = resource["configurationRevision"]
+        return message
+    }
+    private func fetchModels() {
+        guard !testing, !saving, validConnection else { return }
+        let id = UUID()
+        probeID = id
+        testing = true
+        problem = ""
+        model.request(connectionMessage("testConnection")) { result in
+            guard probeID == id else { return }
+            testing = false
+            switch result {
+            case .success(let answer): models = answer["models"] as? [String]
+            case .failure(let error): problem = failure(error)["error"] as? String ?? "无法读取模型列表"
+            }
+        }
+    }
+    private func save() {
+        var message = connectionMessage("editResource")
+        message["provider"] = resource["provider"]
+        message["slug"] = slug
+        message["displayName"] = name
+        saving = true
+        problem = ""
+        model.send(message) { ok in
+            saving = false
+            if ok { close() }
+            else { problem = model.note }
         }
     }
 }
@@ -288,7 +533,6 @@ struct Content: View {
     @State var advanced = false
     @State var saving = false
     @State var testing = false
-    @State var editing = false
     @State var localAccess = false
     @State var region = "global"
     @State var endpointID = ""
@@ -301,13 +545,16 @@ struct Content: View {
     @State private var catalogCategory = "全部"
     @State private var resourceAccess = "全部"
     @State private var copiedURI = ""
-    @State private var renameURI = ""
-    @State private var renameVisible = false
-    @State private var displayName = ""
     @State private var retiringURI = ""
     @State private var retireVisible = false
-    @State private var accessEditor: CatalogEntry?
+    @State private var resourceEditor: CatalogEntry?
+    @State private var actionMenuURI = ""
+    @State private var usageURI = ""
+    @State private var usageTitle = ""
+    @State private var resourceUsage: Result<Object,Error>?
     @State private var testFeedback: (text: String, success: Bool)?
+    @State private var testModels: [String]?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let libraryPages = [("资源","square.stack"), ("服务目录","square.grid.2x2")]
     private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle")]
     var accent: Color { appearance == .dark ? Color(red:0.35,green:0.75,blue:0.65) : Color(red:0.06,green:0.38,blue:0.31) }
@@ -316,7 +563,7 @@ struct Content: View {
 
     var body: some View {
         HStack(spacing:0) {
-            sidebar
+            sidebar.disabled(resourceEditor != nil)
             Rectangle().fill(lineColor).frame(width:1)
             VStack(spacing:0) {
                 pageHeader
@@ -338,6 +585,30 @@ struct Content: View {
                 }
             }
             .background(Color(nsColor:.windowBackgroundColor))
+            .disabled(resourceEditor != nil)
+            .overlay {
+                GeometryReader { geometry in
+                    if let item = resourceEditor {
+                        ResourceInspector(model:model,uri:item.uri,resource:item.value,accent:accent) {
+                            setResourceEditor(nil)
+                        } share: {
+                            setResourceEditor(nil)
+                            shareCredential(item.value,uri:item.uri)
+                        }
+                        .id(item.uri)
+                        .frame(width:geometry.size.width < 700 ? geometry.size.width : 500)
+                        .frame(maxHeight:.infinity)
+                        .background(Color(nsColor:.windowBackgroundColor))
+                        .overlay(alignment:.leading) { Rectangle().fill(lineColor).frame(width:1) }
+                        .shadow(color:.black.opacity(0.18),radius:22,x:-8)
+                        .frame(maxWidth:.infinity,alignment:.trailing)
+                        .transition(reduceMotion ? .opacity : .move(edge:.trailing).combined(with:.opacity))
+                        .accessibilityElement(children:.contain)
+                        .accessibilityLabel("编辑资源")
+                    }
+                }
+            }
+            .clipped()
         }
         .frame(minWidth:800,minHeight:530)
         .onReceive(timer) { _ in model.refresh() }
@@ -345,20 +616,11 @@ struct Content: View {
             model.refresh()
             for agent in ["codex","claude"] { model.integration("detect",agent,false) }
         }
-        .alert("编辑显示名称",isPresented:$renameVisible) {
-            TextField("显示名称",text:$displayName)
-            Button("取消",role:.cancel) {}
-            Button("保存") { model.send(["action":"rename","uri":renameURI,"displayName":displayName]) }
-        }
-        .confirmationDialog("退役资源",isPresented:$retireVisible,titleVisibility:.visible) {
-            Button("退役",role:.destructive) { model.send(["action":"retire","uri":retiringURI]) }
+        .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
+            Button("删除",role:.destructive) { model.send(["action":"retire","uri":retiringURI]) }
             Button("取消",role:.cancel) {}
         } message: {
-            Text("退役后这个资源引用会停用。")
-        }
-        .sheet(item:$accessEditor) { item in
-            DirectAccessEditor(model:model,uri:item.uri,resource:item.value)
-                .tint(accent)
+            Text("删除后，引用此资源的 Agent 将无法继续调用。")
         }
         .onOpenURL { url in
             guard url.scheme == "keyport", url.host == "api",
@@ -438,7 +700,7 @@ struct Content: View {
 
     var pageHeader: some View {
         HStack(alignment:.center,spacing:14) {
-            Text(editing && tab == "添加资源" ? "更新凭证" : (tab == "资源" ? "API 资源" : tab))
+            Text(tab == "资源" ? "API 资源" : (!usageURI.isEmpty && tab == "调用记录" ? "调用用量" : tab))
                 .font(.system(size:25,weight:.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
@@ -583,47 +845,53 @@ struct Content: View {
                 ActionIcon(copiedURI == uri ? "check" : "copy",fallback:copiedURI == uri ? "checkmark" : "doc.on.doc")
             }.controlSize(.small).help(copiedURI == uri ? "已复制" : "复制资源引用").accessibilityLabel("复制资源引用")
             if uri != demoURI {
-                Menu {
-                    Button("编辑显示名称") { displayName = name; renameURI = uri; renameVisible = true }
-                    if access || needsRecovery {
-                        Button("撤销本机 Agent 授权") { model.send(["action":"access","uri":uri,"enabled":false]) }
-                    } else if resource["localAccessSettings"] == nil {
-                        Button("授权本机 Agent") { model.send(["action":"access","uri":uri,"enabled":true]) }
+                Button { setResourceEditor(CatalogEntry(uri:uri,value:resource)) } label: {
+                    ActionIcon("pencil",fallback:"pencil")
+                }.controlSize(.small).help("编辑资源").accessibilityLabel("编辑 " + name)
+                Button { actionMenuURI = uri } label: {
+                    ActionIcon("ellipsis",fallback:"ellipsis.circle")
+                }.controlSize(.small).help("更多操作").accessibilityLabel("资源选项 " + name)
+                    .popover(isPresented:Binding(get:{ actionMenuURI == uri },set:{ if !$0 { actionMenuURI = "" } }),
+                             arrowEdge:.bottom) {
+                        resourceActions(uri,name:name)
                     }
-                    Button("设置授权范围…") { accessEditor = CatalogEntry(uri:uri,value:resource) }
-                        .disabled(needsRecovery)
-                    if resource["hasCredential"] as? Bool == true {
-                        Button("恢复钥匙串访问") { model.restoreCredentialAccess(uri) }
-                            .disabled(model.restoringKeychain)
-                    }
-                    if provider != "quickchart" { Button("更新凭证") { editCredential(resource,uri:uri) } }
-                    if provider != "quickchart" && provider != "vidu" {
-                        Button("复用凭证添加资源") { shareCredential(resource,uri:uri) }
-                    }
-                    if let source = resource["docs"] as? String, let url = URL(string:source), url.scheme == "https" {
-                        Link("打开接口文档",destination:url)
-                    }
-                    Divider()
-                    Button("退役资源",role:.destructive) { retiringURI = uri; retireVisible = true }
-                } label: { ActionIcon("ellipsis",fallback:"ellipsis.circle") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("资源选项")
             }
         }.padding(.horizontal,14).padding(.vertical,13)
     }
 
-    func editCredential(_ resource: Object, uri: String) {
-        editing = true
-        secret = ""
-        sharesCredentialFrom = ""
-        slug = String(uri.dropFirst("keyport://api/".count))
-        provider = resource["provider"] as? String ?? ""
-        endpointID = resource["endpoint"] as? String ?? ""
-        localAccess = resource["access"] as? String == "localAgents"
-        region = resource["origin"] as? String == "https://api.vidu.cn" ? "cn" : "global"
-        testFeedback = nil
-        model.note = ""
-        tab = "添加资源"
+    func setResourceEditor(_ item: CatalogEntry?) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) { resourceEditor = item }
+    }
+    func resourceActions(_ uri: String,name: String) -> some View {
+        VStack(alignment:.leading,spacing:1) {
+            quickAction("测试连接",symbol:"bolt.horizontal.circle") {
+                model.send(["action":"testConnection","uri":uri])
+            }
+            quickAction("查询用量",symbol:"chart.bar") { showUsage(uri,name:name) }
+            Divider().padding(.vertical,3)
+            quickAction("删除",symbol:"trash",color:.red) { retiringURI = uri; retireVisible = true }
+        }.padding(6).frame(width:164)
+    }
+    func quickAction(_ label: String, symbol: String, color: Color = .primary, action: @escaping () -> Void) -> some View {
+        Button {
+            actionMenuURI = ""
+            action()
+        } label: {
+            Label(label,systemImage:symbol)
+                .foregroundStyle(color)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.horizontal,8).padding(.vertical,6)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    func showUsage(_ uri: String,name: String) {
+        navigate("调用记录")
+        usageURI = uri
+        usageTitle = name
+        resourceUsage = nil
+        model.request(["action":"resourceUsage","uri":uri]) { result in
+            if usageURI == uri { resourceUsage = result }
+        }
     }
     func shareCredential(_ resource: Object, uri: String) {
         navigate("添加资源")
@@ -655,12 +923,12 @@ struct Content: View {
                             ForEach(ProviderCatalog.bundled?.providers ?? []) { item in
                                 Text(item.name).tag(item.id)
                             }
-                        }.labelsHidden().disabled(editing || saving || testing)
+                        }.labelsHidden().disabled(saving || testing)
                     }
-                    if usesCustomURL(provider) && !editing {
+                    if usesCustomURL(provider) {
                         customFields.disabled(saving || testing)
                     } else {
-                        if let preset = ProviderCatalog.provider(provider), !editing {
+                        if let preset = ProviderCatalog.provider(provider) {
                             if preset.endpoints.count > 1 {
                                 formField("服务区域") {
                                     Picker("服务区域",selection:$endpointID) {
@@ -684,28 +952,26 @@ struct Content: View {
                         if selectedEndpoint?.auth.kind != "none" && provider != "quickchart" {
                             credentialField
                         }
-                        if editing || provider != "quickchart" {
+                        if provider != "quickchart" {
                             DisclosureGroup("高级设置",isExpanded:$advanced) {
-                                TextField("资源标识",text:$slug).disabled(editing).padding(.top,8)
+                                TextField("资源标识",text:$slug).padding(.top,8)
                             }.font(.subheadline)
                         }
                     }
                 }
             }
-            if !editing {
-                panel {
-                    VStack(alignment:.leading,spacing:5) {
-                        Toggle("允许本机 Agent 直接调用",isOn:$localAccess)
-                            .font(.system(size:13,weight:.semibold))
-                        Text(importScope).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    }
+            panel {
+                VStack(alignment:.leading,spacing:5) {
+                    Toggle("允许本机 Agent 直接调用",isOn:$localAccess)
+                        .font(.system(size:13,weight:.semibold))
+                    Text(importScope).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
             HStack(spacing:9) {
-                Button(saving ? "正在保存…" : (editing ? "更新凭证" : (localAccess ? "保存并授权" : "保存资源"))) {
+                Button(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源")) {
                     saveResource()
                 }.buttonStyle(.borderedProminent).tint(accent).disabled(!canSave)
-                if offersTest && !editing {
+                if offersTest {
                     Button(testing ? "测试中…" : "测试连接") {
                         testResource()
                     }.disabled(!canSave)
@@ -713,14 +979,21 @@ struct Content: View {
                 Spacer(minLength:0)
             }.controlSize(.large)
             if let testFeedback { feedback(testFeedback.text,success:testFeedback.success) }
+            if let testModels {
+                VStack(alignment:.leading,spacing:8) {
+                    Text("模型列表 · \(testModels.count) 个").font(.headline)
+                    DiscoveredModels(models:testModels)
+                }
+            }
         }.frame(maxWidth:540,alignment:.leading)
-        .onChange(of:origin) { _ in testFeedback = nil }
-        .onChange(of:secret) { _ in testFeedback = nil }
-        .onChange(of:endpointID) { _ in testFeedback = nil }
+        .onChange(of:origin) { _ in clearTest() }
+        .onChange(of:secret) { _ in clearTest() }
+        .onChange(of:endpointID) { _ in clearTest() }
     }
+    func clearTest() { testFeedback = nil; testModels = nil }
 
     func saveResource() {
-        guard let message = formMessage(editing ? "replace" : "add") else { return }
+        guard let message = formMessage("add") else { return }
         saving = true
         testFeedback = nil
         model.send(message) { ok in
@@ -729,7 +1002,6 @@ struct Content: View {
                 secret = ""
                 sharesCredentialFrom = ""
                 customOperations = ""
-                editing = false
                 tab = "资源"
                 query = ""
             }
@@ -740,10 +1012,16 @@ struct Content: View {
         guard let message = formMessage("testConnection") else { return }
         testing = true
         testFeedback = nil
-        model.send(message) { ok in
+        model.request(message) { result in
             testing = false
-            testFeedback = (model.note,ok)
-            model.note = ""
+            switch result {
+            case .success(let answer):
+                testFeedback = (answer["message"] as? String ?? "连接成功",true)
+                testModels = answer["models"] as? [String]
+            case .failure(let error):
+                testFeedback = (failure(error)["error"] as? String ?? "连接失败",false)
+                testModels = nil
+            }
         }
     }
 
@@ -820,10 +1098,38 @@ struct Content: View {
     }
 
     var history: some View {
-        VStack(alignment:.leading,spacing:8) {
-            if model.audit.isEmpty { emptyState("暂无调用记录","资源被实际调用后，结果会显示在这里。") }
-            ForEach(model.audit.indices,id:\.self) { index in
-                let entry = model.audit[index]
+        let usage = try? resourceUsage?.get()
+        let records = usageURI.isEmpty ? model.audit : usage?["audit"] as? [Object] ?? []
+        return VStack(alignment:.leading,spacing:8) {
+            if !usageURI.isEmpty {
+                HStack {
+                    Text(usageTitle).font(.headline)
+                    Spacer()
+                    Button("全部调用记录") { navigate("调用记录") }
+                }
+                if case .failure(let error)? = resourceUsage { feedback(failure(error)["error"] as? String ?? "无法读取用量",success:false) }
+                if resourceUsage == nil { ProgressView().controlSize(.small) }
+                if let summaries = usage?["summary"] as? [Object], !summaries.isEmpty {
+                    panel {
+                        VStack(alignment:.leading,spacing:6) {
+                            ForEach(summaries.indices,id:\.self) { index in
+                                let total = summaries[index]
+                                HStack {
+                                    Text(operationTitle(total["operation"] as? String ?? ""))
+                                    Text(total["status"] as? String ?? "").foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(total["count"] as? Int ?? 0) 次").monospacedDigit()
+                                }.font(.callout)
+                            }
+                        }
+                    }
+                }
+            }
+            if records.isEmpty && (usageURI.isEmpty || usage != nil) {
+                emptyState("暂无调用记录","资源被实际调用后，结果会显示在这里。")
+            }
+            ForEach(records.indices,id:\.self) { index in
+                let entry = records[index]
                 panel {
                     VStack(alignment:.leading,spacing:5) {
                         HStack {
@@ -891,8 +1197,7 @@ struct Content: View {
     }
     var canSave: Bool {
         guard model.online && !saving && !testing else { return false }
-        if usesCustomURL(provider) && !editing { return !trimmed(origin).isEmpty && (!trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty) }
-        if editing && trimmed(slug).isEmpty { return false }
+        if usesCustomURL(provider) { return !trimmed(origin).isEmpty && (!trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty) }
         return provider == "quickchart" || selectedEndpoint?.auth.kind == "none" || !trimmed(secret).isEmpty || !sharesCredentialFrom.isEmpty
     }
     func formMessage(_ action: String) -> Object? {
@@ -900,12 +1205,10 @@ struct Content: View {
          "region":region,"endpoint":endpointID,"provider":provider,"slug":slug,
          "secret":secret,"origin":origin,"path":path,"header":authMode == "bearer" ? "Authorization" : header,
          "docs":docs,"bearer":authMode == "bearer","authLocation":authMode == "query" ? "query" : "header"]
-        if !editing {
-            message["localAccess"] = localAccess
-            message["quoteConfirmed"] = provider == "vidu" && localAccess
-        }
+        message["localAccess"] = localAccess
+        message["quoteConfirmed"] = provider == "vidu" && localAccess
         if !sharesCredentialFrom.isEmpty { message["shareCredentialFrom"] = sharesCredentialFrom }
-        if provider == "custom" && !editing && !trimmed(customOperations).isEmpty {
+        if provider == "custom" && !trimmed(customOperations).isEmpty {
             guard let operations = (try? JSONSerialization.jsonObject(with:Data(customOperations.utf8))) as? [Object] else {
                 testFeedback = ("请粘贴有效的操作定义 JSON 数组。",false)
                 return nil
@@ -973,13 +1276,8 @@ struct Content: View {
         return "允许调用预设操作，每天最多 120 次。可随时撤销。"
     }
     func navigate(_ page: String) {
-        if page == "添加资源" && editing {
-            editing = false
-            secret = ""
-            localAccess = false
-            slug = ""
-            advanced = false
-        }
+        usageURI = ""
+        resourceUsage = nil
         tab = page
         model.note = ""
     }

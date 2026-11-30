@@ -576,6 +576,8 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             admin({"action": "add", "slug": uri.split("/")[-1], "provider": "openai-compatible", "secret": token,
                    "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True})
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
+            preview = json.loads(admin({"action":"testConnection", "uri":uri}))
+            assert preview["models"] == ["stock-room"]
             probe = gateway_probe(cli, model)
             before = json.loads(run([cli, "describe", uri]))
             restored = json.loads(admin({"action": "restoreCredentialAccess", "uri": uri}))
@@ -583,6 +585,10 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             assert restored == {"message": "钥匙串访问已可用"} and before == after
             assert after["access"] == "localAgents" and "hasCredential" not in after
             assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
+            usage = json.loads(admin({"action":"resourceUsage", "uri":uri}))
+            assert any(item["operation"] == "models" and item["count"] >= 2 for item in usage["summary"])
+            assert all(item["uri"] == uri for item in usage["audit"])
+            probe["resourceInspector"] = {"savedConnectionReturnedModelIDs":True, "usageIsScopedToResource":True}
             probe["keychainRecovery"] = {"afterRestart": True, "existingAuthorizationPreserved": True,
                                          "silentReadVerified": True}
             probe.update(offline)

@@ -82,6 +82,9 @@ final class Engine {
         if includeConfiguration {
             d["endpointConfiguration"] = credentialScope(r)
             d["hasCredential"] = uri != demoURI && r["credentialRef"] is String
+            d["connectionURL"] = (r["origin"] as? String ?? "") + (r["path"] as? String ?? "")
+            d["allowsAddressEdit"] = usesCustomURL(r["provider"] as? String ?? "") || ModelWire.forResource(r) != nil
+            d["configurationRevision"] = digest(try bytes(r))
             if case .failure(let error) = policyResult, (error as? Failure)?.code == "keychain_access_denied" {
                 d["accessNeedsRecovery"] = true
             }
@@ -247,7 +250,8 @@ final class Engine {
         }
     }
     func add(_ m: Object) throws -> Object {
-        let provider = try field(m,"provider"), replace = m["action"] as? String == "replace"
+        let provider = try field(m,"provider"), edit = m["action"] as? String == "editResource"
+        let replace = edit || m["action"] as? String == "replace"
         let custom = try usesCustomURL(provider) && !replace ? validateCustom(m) : nil
         let preset = !replace && custom == nil ? try loadTemplate(provider,endpoint:m["endpoint"] as? String ?? m["region"] as? String) : nil
         var slug = trimmed(m["slug"] as? String ?? "")
@@ -258,20 +262,28 @@ final class Engine {
         let prior = try db.get("resource",uri)
         try require(uri != demoURI && (replace ? prior != nil && prior?["retired"] as? Bool != true : prior == nil), "此标识已使用或资源已停用")
         guard var r = prior ?? custom ?? preset else { throw Failure("服务预设不存在") }
+        if edit { r = try connectionDraft(r,m) }
         if r["version"] as? Int == 1 && provider == "vidu", m["region"] as? String == "cn" {
             r["origin"] = "https://api.vidu.cn"
             r["docs"] = "https://platform.vidu.cn/docs/api-reference/video-models/vidu-q1/text-to-video"
         }
         if let prior {
-            try require(prior["provider"] as? String == provider && prior["origin"] as? String == r["origin"] as? String,
+            try require(prior["provider"] as? String == provider && (edit || prior["origin"] as? String == r["origin"] as? String),
                         "更换服务或区域请使用新的资源标识")
+        }
+        let addressChanged = prior != nil && (prior?["origin"] as? String != r["origin"] as? String ||
+                                              prior?["path"] as? String != r["path"] as? String)
+        let name = edit ? try validatedDisplayName(m) : nil
+        if edit, !addressChanged, trimmed(m["secret"] as? String ?? "").isEmpty {
+            try writeDisplayName(name ?? "",uri)
+            return try info(r)
         }
         let id = UUID().uuidString
         r["uri"] = uri
         let hadAccess = try prior != nil && db.get("access",uri) != nil
         let policy: Object?
         if let prior {
-            if m["localAccess"] as? Bool != false, var saved = try? accessPolicy(prior) {
+            if !addressChanged, m["localAccess"] as? Bool != false, var saved = try? accessPolicy(prior) {
                 let operations = accessOperations(saved).filter { $0["name"] as? String != "createVideo" }
                 saved.removeValue(forKey:"operations")
                 saved["version"] = 3
@@ -305,14 +317,61 @@ final class Engine {
             try changeResource(r,policy:policy) {
                 try db.put("resource",uri,r,insertOnly:!replace)
                 if let shared { try db.put("credential-link",id,["shared":shared.0],insertOnly:true) }
+                if let name { try writeDisplayName(name,uri) }
             }
         } catch { if provider != "quickchart" { vault.remove(id) }; throw error }
         if let old = prior?["credentialRef"] as? String { try? collectCredential(old) }
         var result = try info(r)
-        if hadAccess, policy == nil, m["localAccess"] as? Bool != false {
+        if addressChanged {
+            result["message"] = "地址已更新。请为新地址设置授权范围。"
+            result["configurationChanged"] = true
+        } else if edit {
+            result["configurationChanged"] = true
+        }
+        if hadAccess, policy == nil, !addressChanged, m["localAccess"] as? Bool != false {
             result["message"] = "凭证已更新。直接授权需重新设置。"
         }
         return result
+    }
+    private func connectionDraft(_ original: Object, _ input: Object) throws -> Object {
+        if let expected = input["configurationRevision"] as? String {
+            try require(expected == digest(bytes(original)), "资源已被更新，请重新打开编辑栏")
+        }
+        guard let url = input["origin"] as? String else { return original }
+        let origin = try field(original,"origin")
+        let path = original["path"] as? String ?? ""
+        guard trimmed(url) != origin + path else { return original }
+        let provider = try field(original,"provider")
+        try require(usesCustomURL(provider) || ModelWire.forResource(original) != nil, "此服务使用固定的 API 地址")
+        let endpoint = try CustomEndpoint(url)
+        if endpoint.origin == origin && endpoint.path == path { return original }
+        try require(usesCustomURL(provider) || endpoint.origin.hasPrefix("https://"), "此服务的 API 地址需要 HTTPS")
+        try require(!trimmed(input["secret"] as? String ?? "").isEmpty, "请为新地址填入 API Token")
+        var draft = original
+        draft["origin"] = endpoint.origin
+        draft["path"] = endpoint.path
+        if let operations = original["customOperations"] as? [Object] {
+            let prefix = path == "/" ? "" : path
+            draft["customOperations"] = try operations.map { operation -> Object in
+                let opPath = try field(operation,"path")
+                try require(prefix.isEmpty || opPath == prefix || opPath.hasPrefix(prefix + "/"), "操作路径超出原 API 地址")
+                var rebased = operation
+                rebased["path"] = try CustomEndpoint(endpoint.origin + endpoint.path,
+                                                     pathSuffix:String(opPath.dropFirst(prefix.count))).path
+                return rebased
+            }
+        }
+        return draft
+    }
+    private func validatedDisplayName(_ input: Object) throws -> String {
+        let name = trimmed(input["displayName"] as? String ?? "")
+        try require(name.utf8.count <= 120 && !name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains),
+                    "请输入不超过 120 字节的显示名称")
+        return name
+    }
+    private func writeDisplayName(_ name: String, _ uri: String) throws {
+        if name.isEmpty { try db.remove("presentation",uri) }
+        else { try db.put("presentation",uri,["displayName":name]) }
     }
     func normalizedSecret(_ input: Object, resource: Object) throws -> String {
         var secret = try field(input,"secret")
@@ -328,14 +387,28 @@ final class Engine {
         return secret
     }
     func testConnection(_ input: Object) throws -> Object {
-        let provider = try field(input,"provider")
-        let resource = try usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String)
-        let secret = try importCredential(input.merging(["action":"add"]){ _, new in new },resource).secret
+        let saved = try (input["uri"] as? String).map { try self.resource($0) }
+        let provider = try saved.map { try field($0,"provider") } ?? field(input,"provider")
+        let resource = try saved.map { try connectionDraft($0,input) } ??
+            (usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String))
+        if provider == "quickchart" {
+            _ = try fetch(field(resource,"origin") + "/qr?text=KeyPort")
+            return ["message":"连接成功"]
+        }
+        let secret: String
+        if let saved, trimmed(input["secret"] as? String ?? "").isEmpty {
+            secret = try credential(saved).secret
+        } else {
+            secret = try importCredential(input.merging(["action":"add"]){ _, new in new },resource).secret
+        }
+        if provider == "vidu" {
+            _ = try upstreamJSON(resource,path:"/ent/v2/tasks",secret:secret,query:[URLQueryItem(name:"pager.pagesz",value:"1")])
+            return ["message":"连接成功"]
+        }
         if let model = ModelWire.forResource(resource) {
             try require(provider == modelProvider || resource["hasModels"] as? Bool == true,"此服务未配置只读模型列表")
-            let response = try upstreamJSON(resource,path:model.pathBase(resource) + "/models",secret:secret)
-            let ids = try model.models(response)
-            return ["message":"连接成功，查询到 \(ids.count) 个模型"]
+            let ids = try availableModels(resource,model: model,secret:secret)
+            return ["message":"连接成功，查询到 \(ids.count) 个模型","models":ids]
         }
         try require(provider == "custom" || resource["protocol"] as? String == "json-read","此服务未配置只读测试")
         if let declared = resource["customOperations"] as? [Object] {
@@ -345,6 +418,27 @@ final class Engine {
             _ = try upstreamJSON(resource,path:field(read,"path"),secret:secret)
         } else { _ = try upstreamJSON(resource,path:field(resource,"path"),secret:secret) }
         return ["message":"连接成功"]
+    }
+    private func availableModels(_ resource: Object, model: ModelWire, secret: String) throws -> [String] {
+        let path = model.pathBase(resource) + "/models"
+        var query = [URLQueryItem](), result = [String]()
+        var seen = Set<String>(), cursors = Set<String>()
+        for _ in 0..<30 {
+            let response = try upstreamJSON(resource,path:path,secret:secret,query:query)
+            result += try model.models(response).filter { seen.insert($0).inserted }
+            let next: URLQueryItem?
+            switch model {
+            case .gemini:
+                next = (response["nextPageToken"] as? String).flatMap { $0.isEmpty ? nil : URLQueryItem(name:"pageToken",value:$0) }
+            case .anthropic where response["has_more"] as? Bool == true:
+                next = URLQueryItem(name:"after_id",value:try field(response,"last_id"))
+            default: next = nil
+            }
+            guard let next, let cursor = next.value else { return result }
+            try require(cursors.insert(cursor).inserted,"上游重复返回同一页模型")
+            query = [next]
+        }
+        throw Failure("上游模型列表超过查询上限")
     }
     func upstreamJSON(_ resource: Object, path: String, secret: String, body: Object? = nil, query: [URLQueryItem] = []) throws -> Object {
         let base = try field(resource,"origin") + path
@@ -435,7 +529,7 @@ final class Engine {
             }
             if let model = ModelWire.forResource(r) {
                 if op == "models" {
-                    return ["models":try model.models(upstreamJSON(r,path:model.pathBase(r) + "/models",secret:secret))]
+                    return ["models":try availableModels(r,model:model,secret:secret)]
                 }
                 let request = try model.chatRequest(r,input)
                 if op == "chatStream" { return try modelStream(r,request,secret:secret,emit:progress ?? { _ in }) }
@@ -590,13 +684,17 @@ final class Engine {
         default: try require(admin, "此操作只允许桌面端执行")
         }
         switch action {
-        case "add","replace": return try add(m)
+        case "add","replace","editResource": return try add(m)
         case "testConnection": return try testConnection(m)
+        case "resourceUsage":
+            _ = try resource(uri)
+            return try db.usage(uri)
         case "restoreCredentialAccess":
             let r = try resource(uri)
-            try require(uri != demoURI && r["credentialRef"] is String,"该资源无需凭证")
+            let hasCredential = r["credentialRef"] is String
+            try require(uri != demoURI && (hasCredential || db.get("access",uri) != nil),"该资源无需恢复钥匙串访问")
             try vault.restoreAccess {
-                _ = try credential(r)
+                if hasCredential { _ = try credential(r) }
                 _ = try accessPolicy(r)
             }
             return ["message":"钥匙串访问已可用"]
@@ -609,11 +707,9 @@ final class Engine {
             try changeResource(r,policy:policy)
             return try info(r)
         case "rename":
-            let r = try resource(uri), newName = trimmed(m["displayName"] as? String ?? "")
-            try require(uri != demoURI && newName.utf8.count <= 120 && !newName.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains),
-                        "请输入不超过 120 字节的显示名称")
-            if newName.isEmpty { try db.remove("presentation",uri) }
-            else { try db.put("presentation",uri,["displayName":newName]) }
+            let r = try resource(uri)
+            try require(uri != demoURI,"演示资源固定")
+            try writeDisplayName(validatedDisplayName(m),uri)
             return try info(r)
         case "overview":
             let grants = try db.all("grant").map { grant -> Object in
@@ -656,7 +752,7 @@ final class Engine {
             r["retired"] = true
             try changeResource(r) { try db.put("resource",uri,r) }
             if let ref = r["credentialRef"] as? String { try? collectCredential(ref) }
-            return ["state":"retired"]
+            return ["state":"retired","message":"已删除资源"]
         default: throw Failure("未知操作")
         }
     }
