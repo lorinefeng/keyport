@@ -20,6 +20,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.22.3'
+      - name: 安装 Agent 集成测试所需的客户端
+        run: |
+          npm install --global --no-audit --no-fund @openai/codex@0.171.0 @anthropic-ai/claude-code@2.1.330
+          codex --version
+          claude --version
       - name: 安装 Rust
         run: |
           rustup toolchain install 1.100.1 --profile minimal
