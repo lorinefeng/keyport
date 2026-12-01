@@ -1,36 +1,51 @@
 # KeyPort
 
-在 macOS 上把外部 API 保存为可授权的本地资源。导入时选择服务、录入凭证并保存授权。把形如 `keyport://api/vidu` 的引用交给 Agent，它就能查询操作说明并在授权范围内调用。关闭窗口后，本地网关继续服务，授权可在资源编辑栏撤销。
+KeyPort 是一个免费、开源的 Mac 应用，让本机 Agent 调用你已有的 API。把服务存成一个资源，把 `keyport://api/my-service` 这样的链接贴进对话。Agent 能查看可用操作、参数和文档，并在你授权的范围内调用。
 
-KeyPort 0.2 面向 Apple Silicon macOS 13 或更新版本。首次安装或从 0.1 升级时下载开发预览 DMG，将应用放在同一个安装路径。0.2 起可以从设置管理版本检查。开发预览尚未通过 Apple 公证。[GitHub Releases](https://github.com/lorinefeng/keyport/releases) · [文档索引](docs/README.md)
+让 Codex、Claude Code 或 OpenCode 读 `.env` 调接口时，密钥可能跟着进对话、日志或生成的代码。平时用 Agent 写代码、跑自动化，或是想让它调用自部署模型和内部 API，就可以把常用服务录入一次，在不同项目里复用。
 
-## 本地运行
+[下载最新 DMG](https://github.com/lorinefeng/keyport/releases/latest) · [安装指南](docs/install.md) · [更新日志](CHANGELOG.md)
 
-源码构建需要 Xcode Command Line Tools、Rust/Cargo、Node 24 与 npm、Python 3.11 或更新版本。应用包已包含 Agent 同步所用运行时。
+## 支持哪些 Mac？要付费吗？
+
+目前提供 **Apple Silicon（M 系列）** 的开发预览版，要求 **macOS 13 或更新版本**。安装包尚未通过 Apple 公证。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。
+
+KeyPort 本身免费，采用 MIT 许可证，无需注册账号。外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
+
+## 先跑一次，不用准备 API Key
+
+1. 在发布页下载文件名以 `-macOS-arm64-development.dmg` 结尾的安装包，把 KeyPort 拖到「应用程序」并打开。如果 macOS 要求允许后台服务，按应用提示打开「登录项与扩展」。[最新发布](https://github.com/lorinefeng/keyport/releases/latest)
+2. 打开 KeyPort 的「Agent 接入」，在你的客户端旁边点「同步」。客户端装好或更新 Skill 后，建议开一个新会话。
+3. 从「资源」页复制内置的 `keyport://api/studio-demo`，发给 Agent。
+
+   > 用 `keyport://api/studio-demo` 读取演示目录，告诉我返回了什么。
+
+演示资源在本机运行。如果看到工作室信息和一条回执，调用已经经过 KeyPort 网关。
+
+「Agent 接入」支持同步 **Codex、Claude Code、OpenCode、DeepSeek Harness 和 WorkBuddy**。DeepSeek Harness 使用 Skill 和本机 CLI，其余四款也支持同步本地 MCP。你的客户端没出现在列表里，可以点「安装提示词」，复制给它按自身的 Skill、MCP 或终端能力接入。[客户端验证记录](docs/validation.md)
+
+## 接入你自己的 API
+
+在「资源 → 新建资源」选一个服务商预设，例如 OpenAI、MiniMax、火山引擎、腾讯云、xAI 或 GitHub。预设会填好地址和鉴权方式。接自部署模型或内部服务时选「自定义 API」，填 URL 和 API Key。支持 HTTP 和 HTTPS，公网、内网、本机地址都能填。无需鉴权的服务可以把 Key 留空。
+
+- 点「测试连接」先确认地址可用。OpenAI 兼容模型服务可以读取可用模型列表。自定义 API 可以在高级设置中添加操作，或导入 OpenAPI 3.x JSON 中支持的 GET 和 JSON POST 操作。
+- 保存后复制资源链接。有固定用途的资源可以在保存时授权，也可以稍后调整允许的操作、有效期和每日调用次数。调用记录在本机可查，关掉窗口后网关仍可用。
+
+## 网关怎么保护密钥？
+
+KeyPort 把 API Key 存在 macOS 钥匙串。资源链接仅用于在这台 Mac 上找到配置。每次调用由网关核对操作及权限，到实际向已登记端点发送请求时才加入鉴权信息。Agent 接收的是操作说明和处理后的响应，网关会拦截已识别的凭证回显。业务脚本也可以调用 KeyPort CLI，沿用同一份授权。
+
+开启直接调用后，同一 macOS 登录账户下、能访问本机网关的程序可以使用获准的操作。你可以在资源编辑页撤销授权。HTTP 端点与网关之间采用明文传输。[安全边界](SECURITY.md)
+
+## 在终端或脚本里用
+
+下面以安装到「应用程序」为例。用 `list` 查看资源，再用 `describe` 查参数和操作。[Node 脚本示例](poc/examples/read-studio.mjs)
 
 ```sh
-bash poc/scripts/verify.sh
-bash poc/scripts/candidate.sh
+kp=/Applications/KeyPort.app/Contents/MacOS/keyport-cli
+"$kp" list
+"$kp" describe keyport://api/studio-demo
+"$kp" invoke keyport://api/studio-demo inspect
 ```
 
-在「新建资源」中勾选「允许本机 Agent 直接调用」，点击「保存并授权」一次。已同步的 Agent 和同一登录用户下的程序可以调用许可操作。日额度按资源和操作计算。
-
-从「新建资源」选择「自定义 API」或「自部署模型（OpenAI 兼容）」，填写 API URL 和 Token 即可保存。资源标识从域名或 IP 自动生成。文档和其他鉴权方式在「高级设置」中选填。地址支持 HTTP、HTTPS、显式端口、公网、私网或本机地址。「测试连接」只查询数据，无需先保存。模型资源填基础地址，例如 `http://192.168.1.12:8080/v1`，测试会读取模型列表，保存后 Agent 可用 `models` 和 `chat`。服务目录提供厂商和地区预设。
-
-首次安装、后台授权、更新及卸载见[安装指南](docs/install.md)。应用保持同一路径与名称，以便系统关联 Dock 图标、后台项和钥匙串。
-
-```sh
-"$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" list
-"$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" describe keyport://api/studio-demo
-"$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" invoke keyport://api/studio-demo inspect
-```
-
-「Agent 接入」可为检测到的 Codex、Claude Code、OpenCode、DeepSeek Harness 和 WorkBuddy 安装、更新或卸载 Skill，并同步已适配的 MCP。其他客户端可复制安装提示词交给 Agent。演示资源使用每个 Gateway 进程单独生成的合成凭证，通过本机 Unix socket 调用独立的 HTTP 测试服务并返回随机回执。
-
-预授权资源可从业务程序直接调用 CLI。需要固定版本授权时，程序可参考 [Node 示例](poc/examples/read-studio.mjs)。提交后，桌面会显示程序源码、摘要、操作和参数供审阅。首次授权后约 8 秒由后台执行。可用返回的 ticket 查询处理结果。
-
-```sh
-"$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" propose keyport://api/studio-demo inspect '{}' poc/examples/read-studio.mjs
-```
-
-KeyPort 自有代码采用 MIT 许可证。[第三方归属](THIRD_PARTY_NOTICES.md) · [源码复用报告](docs/upstream.md) · [贡献指南](CONTRIBUTING.md) · [安全边界](SECURITY.md)
+继续阅读 [贡献与源码构建](CONTRIBUTING.md) · [文档索引](docs/README.md) · [上游源码研究](docs/upstream.md) · [第三方归属](THIRD_PARTY_NOTICES.md)
