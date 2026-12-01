@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreServices
 import ServiceManagement
 import UniformTypeIdentifiers
 
@@ -56,11 +57,18 @@ private struct ActionIcon: View {
     }
 }
 
-final class Model: ObservableObject {
+@MainActor final class Model: ObservableObject {
+    static let supportedAgents = [
+        ("codex","Codex"), ("claude","Claude Code"), ("opencode","OpenCode"),
+        ("deepseek","DeepSeek Harness"), ("workbuddy","WorkBuddy")
+    ]
+
     struct AgentStatus {
         let detected: Bool
         let skill: String
         let mcp: String
+        let target: String?
+        let configPath: String?
         var installed: Bool { ["synced","outdated"].contains(skill) }
         var canRemove: Bool { installed || ["configured","disabled"].contains(mcp) }
         var skillLabel: String {
@@ -71,22 +79,28 @@ final class Model: ObservableObject {
             default: return "Skill 未同步"
             }
         }
-        var mcpLabel: String {
+        var mcpLabel: String? {
             switch mcp {
             case "configured": return "MCP 已配置"
             case "disabled": return "MCP 已在客户端停用"
             case "conflict": return "MCP 存在用户的同名配置"
             case "unavailable": return "无法读取 MCP 配置"
+            case "manual": return nil
             default: return "MCP 未配置"
             }
         }
     }
+    func detectAgents() {
+        for (id, _) in Self.supportedAgents { integration("detect",id,false) }
+    }
+
     @Published var catalog = [Object]()
     @Published var pending = [Object]()
     @Published var grants = [Object]()
     @Published var audit = [Object]()
     @Published private(set) var gatewayRegistration: GatewayRegistration?
     @Published private(set) var online = false
+    @Published private(set) var hasLoadedCatalog = false
     @Published private(set) var configuringGateway = false
     @Published private(set) var restoringKeychain = false
     @Published var note = ""
@@ -94,13 +108,20 @@ final class Model: ObservableObject {
     @Published var agentNotes = [String:String]()
     @Published var syncing = Set<String>()
     private var fetching = false
+    private var rejectedProbes = 0
+    private var registrationAttempts = 0
+    private var nextRegistration = 0.0
     var status: String {
         if online { return "网关已连接" }
-        if configuringGateway { return "正在设置后台服务" }
-        return gatewayRegistration?.summary ?? "正在连接"
+        switch gatewayRegistration {
+        case .requiresApproval: return GatewayRegistration.requiresApproval.summary
+        case .notFound: return GatewayRegistration.notFound.summary
+        default: return registrationAttempts >= 3 && !configuringGateway ? "网关暂未连接" : "正在连接网关"
+        }
     }
     func refresh() {
-        guard !fetching, !restoringKeychain else { return }
+        guard !fetching, !configuringGateway, !restoringKeychain,
+              !KeyPortUpdates.shared.terminatingForUpdate else { return }
         fetching = true
         DispatchQueue.global().async {
             let result = Result { try rpc(["action":"overview"],admin:true) }
@@ -111,10 +132,21 @@ final class Model: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.fetching = false
-                guard !self.restoringKeychain else { return }
+                guard !self.restoringKeychain, !KeyPortUpdates.shared.terminatingForUpdate else { return }
                 self.gatewayRegistration = unavailable
                 self.online = unavailable == nil
+                if case .failure(let error) = result {
+                    let rejected = (error as? Failure)?.transportRejected == true
+                    self.rejectedProbes = unavailable == .registered && rejected ? self.rejectedProbes + 1 : 0
+                    self.recoverGateway()
+                    return
+                }
                 guard case .success(let value) = result else { return }
+                self.hasLoadedCatalog = true
+                self.rejectedProbes = 0
+                self.registrationAttempts = 0
+                self.nextRegistration = 0
+                KeyPortUpdates.shared.gatewayDidConnect()
                 self.catalog = (value["catalog"] as? Object)?["resources"] as? [Object] ?? []
                 self.pending = value["pending"] as? [Object] ?? []
                 self.grants = value["grants"] as? [Object] ?? []
@@ -151,32 +183,40 @@ final class Model: ObservableObject {
             done(ok)
         }
     }
-    func register(repair: Bool = false) {
-        guard !configuringGateway, !online else { return }
+    private func recoverGateway() {
+        let stale = gatewayRegistration == .registered && rejectedProbes >= 2
+        let missing = gatewayRegistration == .notRegistered || gatewayRegistration == .notDiscovered
+        let uptime = ProcessInfo.processInfo.systemUptime
+        guard stale || missing, uptime >= nextRegistration else { return }
+        registrationAttempts = min(registrationAttempts + 1,4)
+        nextRegistration = uptime + 6 * Double(1 << (registrationAttempts - 1))
+        rejectedProbes = 0
         configuringGateway = true
         DispatchQueue.global().async {
-            let result = Result { () -> String? in
+            let registration = GatewayRegistration.current
+            var reprobeDelay = 0.0
+            do {
                 let service = GatewayRegistration.service
-                switch GatewayRegistration.current {
-                case .notRegistered, .notDiscovered: break
-                case .registered where repair:
-                    if (try? rpc(["action":"overview"],admin:true)) != nil { return nil }
-                    let current = GatewayRegistration(service.status)
-                    guard current == .registered else { throw current.connectionFailure }
+                switch registration {
+                case .notRegistered, .notDiscovered:
+                    _ = LSRegisterURL(Bundle.main.bundleURL as CFURL,true)
+                    try service.register()
+                case .registered where stale:
+                    // 只处理持续被拒绝的 XPC 握手。超时可能是当前网关在处理请求。
+                    guard case .failure(let failure) = Result(catching: { try rpc(["action":"overview"],admin:true) }),
+                          (failure as? Failure)?.transportRejected == true,
+                          GatewayRegistration(service.status) == .registered else { break }
                     try service.unregister()
-                case .registered: return nil
-                case let status: throw status.connectionFailure
+                    // 让系统先撤下旧后台项，再用当前应用包注册。
+                    _ = LSRegisterURL(Bundle.main.bundleURL as CFURL,true)
+                    reprobeDelay = 1
+                default: break
                 }
-                try service.register()
-                return "已请求启用后台服务"
-            }
-            DispatchQueue.main.async {
+            } catch { /* 下次探测读取实际注册状态。 */ }
+            let delay = reprobeDelay
+            DispatchQueue.main.asyncAfter(deadline:.now() + delay) {
+                if delay > 0 { self.nextRegistration = 0 }
                 self.configuringGateway = false
-                switch result {
-                case .success(let note): self.note = note ?? ""
-                case .failure(let error):
-                    self.note = (error as? Failure)?.message ?? "后台服务设置失败，请检查系统登录项。"
-                }
                 self.refresh()
             }
         }
@@ -200,8 +240,10 @@ final class Model: ObservableObject {
                         return
                     }
                     if verb == "detect" {
+                        if self.agentNotes[agent] == "无法读取同步结果" { self.agentNotes[agent] = nil }
                         self.agents[agent] = AgentStatus(detected:data["detected"] as? Bool == true,
-                                                         skill:data["skill"] as? String ?? "missing",mcp:data["mcp"] as? String ?? "missing")
+                            skill:data["skill"] as? String ?? "missing",mcp:data["mcp"] as? String ?? "missing",
+                            target:data["target"] as? String,configPath:data["configPath"] as? String)
                     } else {
                         if verb == "remove" {
                             self.agentNotes[agent] = data["mcp"] as? String == "conflict" ? "已卸载 KeyPort 接入，保留用户的同名 MCP 配置" : "已卸载 KeyPort 接入"
@@ -601,7 +643,8 @@ private struct ResourceInspector: View {
     @State var endpointID = ""
     @State var quote = false
     @State private var importQuote = false
-    @State var includeMCP = true
+    @State private var showingAgentPrompt = false
+    @State private var copiedAgentPrompt = false
     let timer = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
@@ -707,7 +750,10 @@ private struct ResourceInspector: View {
         .onAppear {
             if !["资源","Agent 接入","授权","调用记录","设置"].contains(tab) { tab = "资源" }
             model.refresh()
-            for agent in ["codex","claude"] { model.integration("detect",agent,false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            model.refresh()
+            if tab == "Agent 接入" { model.detectAgents() }
         }
         .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
             Button("删除",role:.destructive,action:removeResource)
@@ -768,7 +814,9 @@ private struct ResourceInspector: View {
                             .help("下载并安装 " + version).accessibilityLabel("下载并安装更新")
                     }
                 }
-                if !model.online && !model.configuringGateway { gatewayActions }
+                if !model.online && model.gatewayRegistration == .requiresApproval {
+                    Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small)
+                }
                 if updates.installing {
                     Text(updates.message).font(.caption).foregroundStyle(.secondary)
                 }
@@ -776,23 +824,6 @@ private struct ResourceInspector: View {
         }.padding(15).frame(width:192).background(panelColor)
     }
     private var updateCanInstall: Bool { !panelOpen && !saving && !testing }
-
-    @ViewBuilder private var gatewayActions: some View {
-        switch model.gatewayRegistration {
-        case .notRegistered, .notDiscovered:
-            Button("启用后台服务") { model.register() }.controlSize(.small)
-        case .requiresApproval:
-            Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small)
-        case .registered:
-            HStack(spacing:6) {
-                Button("重新连接") { model.refresh() }
-                Button("修复") { model.register(repair:true) }.accessibilityLabel("重新注册后台服务")
-            }.controlSize(.small)
-        case .notFound, .unknown:
-            Button("重新检查") { model.refresh() }.controlSize(.small)
-        case nil: EmptyView()
-        }
-    }
 
     func navigation(_ items: [(String,String)]) -> some View {
         VStack(alignment:.leading,spacing:3) {
@@ -820,6 +851,7 @@ private struct ResourceInspector: View {
                 Button { showCreate(true) } label: {
                     HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text("新建资源") }
                 }.buttonStyle(.borderedProminent).tint(accent).accessibilityLabel("新建 API 资源")
+                    .disabled(!model.online)
             }
         }.padding(.horizontal,28).padding(.vertical,18)
     }
@@ -837,6 +869,14 @@ private struct ResourceInspector: View {
             })
         }
         return VStack(alignment:.leading,spacing:12) {
+            if !model.hasLoadedCatalog {
+                HStack(spacing:10) {
+                    if model.gatewayRegistration != .requiresApproval && model.gatewayRegistration != .notFound {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(model.status).foregroundStyle(.secondary)
+                }.padding(.vertical,12)
+            } else {
             if let undoRemoval, undoRemoval.until > Date() {
                 HStack {
                     Label("已删除资源",systemImage:"checkmark.circle")
@@ -866,6 +906,7 @@ private struct ResourceInspector: View {
                     }
                 }.background(panelColor,in:RoundedRectangle(cornerRadius:12))
                  .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(lineColor))
+            }
             }
         }
     }
@@ -1443,59 +1484,134 @@ private struct ResourceInspector: View {
     }
 
     var integrations: some View {
-        VStack(alignment:.leading,spacing:12) {
-            if model.agents.values.contains(where:{ $0.detected }) {
-                Toggle("同时同步 MCP 配置",isOn:$includeMCP).font(.subheadline)
+        let detected = Model.supportedAgents.filter { id, _ in
+            guard let status = model.agents[id] else { return model.agentNotes[id] != nil }
+            return status.detected || status.canRemove
+        }
+        return VStack(alignment:.leading,spacing:14) {
+            HStack {
+                Text("本机 Agent").font(.headline)
+                Spacer()
+                Button {
+                    model.detectAgents()
+                } label: {
+                    ActionIcon("refresh-cw",fallback:"arrow.clockwise")
+                }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
+                    .accessibilityLabel("重新检测 Agent").help("重新检测 Agent")
+                    .disabled(!model.syncing.isEmpty)
             }
-            if model.agents.count == 2 && !model.agents.values.contains(where:{ $0.detected || $0.canRemove }) {
-                emptyState("未检测到 Codex 或 Claude Code","安装客户端后重新检测。")
-                Button("重新检测") { for agent in ["codex","claude"] { model.integration("detect",agent,false) } }
-            }
-            ForEach([("codex","Codex"),("claude","Claude Code")],id:\.0) { agent, name in
-                let status = model.agents[agent]
-                let busy = model.syncing.contains(agent)
-                if status?.detected == true || status?.canRemove == true || busy || model.agentNotes[agent] != nil {
-                panel {
-                    HStack {
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(name).font(.headline)
-                            if busy {
-                                Text("正在检查或同步…").font(.caption).foregroundStyle(.secondary)
-                            } else if let status {
-                                if !status.detected { Text("未检测到客户端").font(.caption).foregroundStyle(.secondary) }
-                                Text(status.skillLabel).font(.caption).foregroundStyle(.secondary)
-                                Text(status.mcpLabel).font(.caption).foregroundStyle(.secondary)
-                            }
-                            if let note = model.agentNotes[agent] {
-                                Text(note).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if status?.skill == "conflict" || status?.mcp == "conflict" || status?.mcp == "disabled" {
-                            Button("查看配置") { revealAgentConfig(agent) }.disabled(busy)
-                        } else if status?.skill != "synced" || (includeMCP && status?.mcp != "configured") {
-                            Button(status?.skill == "outdated" ? "更新" : status?.installed == true ? "修复配置" : "同步") {
-                            let mcpAvailable = !["conflict","unavailable"].contains(status?.mcp ?? "")
-                            model.integration("install",agent,includeMCP && mcpAvailable)
-                            }.disabled(busy || status?.detected != true)
-                        }
-                        if status?.canRemove == true {
-                            Button("卸载") { model.integration("remove",agent,true) }.disabled(busy)
-                        }
+            if detected.isEmpty {
+                if model.syncing.isEmpty {
+                    emptyState("暂未检测到可直接同步的 Agent","也可以将 KeyPort 的安装提示词发给你的 Agent。")
+                } else {
+                    HStack(spacing:8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在检测本机 Agent…").font(.callout).foregroundStyle(.secondary)
                     }
                 }
+            }
+            ForEach(detected,id:\.0) { agent, name in
+                agentRow(agent,name)
+            }
+            panel {
+                HStack(spacing:12) {
+                    Image(systemName:"terminal").font(.system(size:17)).foregroundStyle(accent)
+                        .accessibilityHidden(true)
+                    Text("没找到你想接入的 Agent？").font(.subheadline.weight(.medium))
+                    Spacer()
+                    Button("安装提示词") {
+                        copiedAgentPrompt = false
+                        showingAgentPrompt = true
+                    }.buttonStyle(ResourceActionStyle(accent:accent))
                 }
             }
-        }.frame(maxWidth:600,alignment:.leading)
-            .onAppear { for agent in ["codex","claude"] { model.integration("detect",agent,false) } }
+        }.frame(maxWidth:680,alignment:.leading)
+            .onAppear { model.detectAgents() }
+            .sheet(isPresented:$showingAgentPrompt) { agentPromptSheet }
     }
-    private func revealAgentConfig(_ agent: String) {
-        let environment = ProcessInfo.processInfo.environment
-        let location = FileManager.default.homeDirectoryForCurrentUser
-        let folder = agent == "codex" ? environment["CODEX_HOME"] ?? location.appendingPathComponent(".codex").path :
-            environment["CLAUDE_CONFIG_DIR"] ?? location.appendingPathComponent(".claude").path
-        let config = URL(fileURLWithPath:folder).appendingPathComponent(agent == "codex" ? "config.toml" : ".claude.json")
-        let target = FileManager.default.fileExists(atPath:config.path) ? config : config.deletingLastPathComponent()
+
+    private func agentRow(_ agent: String,_ name: String) -> some View {
+        let status = model.agents[agent]
+        let busy = model.syncing.contains(agent)
+        let mcpCanSync = status?.mcp == "missing"
+        let canSync = status?.detected == true && status?.skill != "conflict" &&
+            (status?.skill != "synced" || mcpCanSync)
+        return panel {
+            HStack(spacing:12) {
+                VStack(alignment:.leading,spacing:4) {
+                    Text(name).font(.headline)
+                    if busy {
+                        Text("正在检查或同步…").font(.caption).foregroundStyle(.secondary)
+                    } else if let status {
+                        if !status.detected { Text("客户端已移除").font(.caption).foregroundStyle(.secondary) }
+                        Text([status.skillLabel,status.mcpLabel].compactMap { $0 }.joined(separator:" · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let note = model.agentNotes[agent] {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                if let status,
+                   let path = status.skill == "conflict" ? status.target :
+                    ["conflict","unavailable","disabled"].contains(status.mcp) ? status.configPath : nil {
+                    Button("查看配置") { revealAgentConfig(path) }.disabled(busy)
+                }
+                if canSync {
+                    Button(status?.skill == "outdated" ? "更新" : "同步") {
+                        model.integration("install",agent,mcpCanSync)
+                    }.buttonStyle(ResourceActionStyle(accent:accent,selected:true)).disabled(busy)
+                }
+                if status?.canRemove == true {
+                    Button("卸载") { model.integration("remove",agent,true) }.disabled(busy)
+                }
+            }
+        }
+    }
+
+    private var agentPromptSheet: some View {
+        let prompt = manualAgentPrompt
+        return VStack(alignment:.leading,spacing:16) {
+            Text("接入其他 Agent").font(.title2.weight(.semibold))
+            Text("把这段提示词发给同一台 Mac 上的 Agent。").foregroundStyle(.secondary)
+            ScrollView {
+                Text(prompt).font(.callout).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(14)
+            }.background(Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:8))
+            HStack {
+                Button("关闭") { showingAgentPrompt = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    copiedAgentPrompt = NSPasteboard.general.setString(prompt,forType:.string)
+                } label: {
+                    Label(copiedAgentPrompt ? "已复制提示词" : "复制安装提示词",
+                          systemImage:copiedAgentPrompt ? "checkmark" : "doc.on.doc")
+                }.buttonStyle(.borderedProminent).tint(accent)
+            }
+        }.padding(22).frame(width:570,height:370)
+    }
+
+    private var manualAgentPrompt: String {
+        let cli = macDir.appendingPathComponent("keyport-cli").path
+        let source = assets.appendingPathComponent("SKILL.md").path
+        let shellCLI = "'" + cli.replacingOccurrences(of:"'",with:"'\\''") + "'"
+        return """
+        请为当前运行的 Agent 接入这台 Mac 上已安装的 KeyPort，供以后通过 keyport://api/ 引用调用资源。
+
+        1. 识别你自己的客户端和当前版本，查明用户级 Agent Skill 和本地 stdio MCP 的支持方式。优先使用客户端自己的安装工具，保留已有配置。同名 Skill 或 MCP 已存在时先核对归属，无法确认就保留并说明。
+        2. 将本机文件「\(source)」安装为名为 keyport 的 Skill。把其中的 __KEYPORT_CLI__ 替换为「\(cli)」。如果客户端没有原生 Skill，但支持持久用户指令，使用相同内容。
+        3. 如支持本地 stdio MCP，添加名为 keyport 的服务器。程序「\(cli)」，参数数组 ["mcp"]，无需配置令牌。仅支持终端时可使用 KeyPort CLI。
+        4. 用 MCP 的 keyport_list，或从终端执行 \(shellCLI) list，做只读验收。报告实际安装结果、是否需要重开会话，或哪项客户端能力不可用。
+
+        资源引用用于寻址，按 KeyPort 已有授权执行。凭证留在 KeyPort，接入过程无需读取钥匙串、导出 API Key 或修改授权。
+        """
+    }
+
+    private func revealAgentConfig(_ path: String) {
+        let config = URL(fileURLWithPath:path)
+        let target = FileManager.default.fileExists(atPath:path) ? config : config.deletingLastPathComponent()
         NSWorkspace.shared.activateFileViewerSelecting([target])
     }
     func selectProvider(_ selection: String) {

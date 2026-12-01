@@ -1,18 +1,26 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { constants } from 'node:fs';
 import {
-  lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile,
+  access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile,
 } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyEdits, findNodeAtLocation, getNodeValue, modify, parseTree } from 'jsonc-parser';
 import { detectAgents, getSupportedAgents, installSkills, listSkills, removeSkills, version } from 'skills';
 
 const resources = dirname(dirname(fileURLToPath(import.meta.url)));
 const cli = resolve(resources, '..', 'MacOS', 'keyport-cli');
 const configAdapter = join(dirname(cli), 'keyport-config');
 const marker = '.keyport-owned';
-const clients = { codex: 'codex', claude: 'claude-code' };
+const clients = {
+  codex: { sdk: 'codex', command: 'codex', mcp: true },
+  claude: { sdk: 'claude-code', command: 'claude', mcp: true },
+  opencode: { sdk: 'opencode', command: 'opencode', bundle: 'OpenCode.app', mcp: true },
+  deepseek: { command: 'dsh', bundle: 'DeepSeek Harness.app', project: '.dsh/skills', home: () => process.env.DSH_HOME || join(homedir(), '.dsh') },
+  workbuddy: { bundle: 'WorkBuddy.app', project: '.workbuddy/skills', home: () => join(homedir(), '.workbuddy'), mcp: true },
+};
 
 class SyncError extends Error {}
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -82,18 +90,101 @@ function runClient(name, args, cwd) {
   return result;
 }
 
-function clientConfig(name) {
-  if (name === 'codex') return resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
-  return resolve(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
+async function detectClient(client, cwd) {
+  if (client.bundle) {
+    for (const folder of ['/Applications', join(homedir(), 'Applications')]) {
+      if (await stat(join(folder, client.bundle, 'Contents', 'Info.plist'))) return true;
+    }
+  }
+  if (client.command) {
+    const paths = ['/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local/bin'),
+      ...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute)];
+    for (const path of paths) {
+      const file = join(path, client.command);
+      try {
+        await access(file, constants.X_OK);
+        if ((await stat(await realpath(file)))?.isFile()) return true;
+      } catch { /* 继续检查其他安装路径。 */ }
+    }
+  }
+  if (!client.sdk) return false;
+  const result = await detectAgents({ cwd, config: { agents: { include: [client.sdk] }, telemetry: false } });
+  return result.agents.includes(client.sdk);
 }
 
-async function readMCPPlan(name, action) {
-  const path = clientConfig(name);
+function clientConfigs(name) {
+  switch (name) {
+    case 'codex': return [resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml')];
+    case 'claude': return [resolve(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json')];
+    case 'workbuddy': return [resolve(clients.workbuddy.home(), 'mcp.json')];
+    case 'opencode': {
+      const folder = resolve(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode');
+      return ['config.json', 'opencode.json', 'opencode.jsonc'].map((file) => join(folder, file));
+    }
+    default: return [];
+  }
+}
+
+async function readConfig(path) {
   const metadata = await stat(path);
   if (metadata && (!metadata.isFile() || metadata.size > 8 * 1024 * 1024)) {
     fail('客户端配置不是可安全写入的文件');
   }
-  const content = metadata ? await readFile(path, 'utf8') : '';
+  return { path, metadata, content: metadata ? await readFile(path, 'utf8') : '' };
+}
+
+function jsonMCPPlan(name, action, files) {
+  const openCode = name === 'opencode';
+  const fallback = openCode ? files[1] : files[0];
+  const configs = files.map((file) => {
+    const errors = [];
+    const root = parseTree(file.content.trim() ? file.content : '{}', errors,
+      { allowTrailingComma: openCode, disallowComments: !openCode });
+    if (errors.length || root?.type !== 'object') fail('客户端 MCP 配置格式无法读取');
+    return { file, root };
+  });
+  const v2 = openCode && configs.some(({ root }) => findNodeAtLocation(root, ['mcp', 'servers'])?.type === 'object'
+    && !findNodeAtLocation(root, ['mcp', 'servers', 'type']));
+  const section = openCode ? (v2 ? ['mcp', 'servers'] : ['mcp']) : ['mcpServers'];
+  const entryPath = [...section, 'keyport'];
+  for (const { root } of configs) {
+    let parent = root;
+    for (const key of entryPath) {
+      if (!parent) break;
+      if (parent.type !== 'object') fail('客户端 MCP 配置层级无法编辑');
+      const properties = parent.children.filter((node) => node.children?.[0]?.value === key);
+      if (properties.length > 1) fail('客户端 MCP 配置包含重复条目');
+      parent = properties[0]?.children?.[1];
+    }
+  }
+  const matches = configs.filter(({ root }) => findNodeAtLocation(root, entryPath));
+  const file = matches[0]?.file ?? configs.findLast(({ file }) => file.metadata)?.file ?? fallback;
+  const expected = openCode
+    ? { type: 'local', command: [cli, 'mcp'], ...(v2 ? { codemode: false } : {}) }
+    : { command: cli, args: ['mcp'] };
+  let before = 'missing';
+  if (matches.length) {
+    const entry = getNodeValue(findNodeAtLocation(matches[0].root, entryPath));
+    const allowed = new Set([...Object.keys(expected), 'type', 'enabled', 'disabled']);
+    const owned = matches.length === 1 && entry && Object.keys(entry).every((key) => allowed.has(key))
+      && (openCode || entry.type === undefined || entry.type === 'stdio')
+      && Object.entries(expected).every(([key, value]) => JSON.stringify(entry[key]) === JSON.stringify(value));
+    before = !owned ? 'conflict' : entry.enabled === false || entry.disabled === true ? 'disabled' : 'owned';
+  }
+  if (before === 'conflict' && action === 'install') fail('客户端已有同名 MCP，保留用户版本');
+  const install = action === 'install' && before === 'missing';
+  const remove = action === 'remove' && ['owned', 'disabled'].includes(before);
+  if (!install && !remove) return { ...file, edit: { before } };
+  const source = file.content.trim() ? file.content : '{}\n';
+  const edits = modify(source, entryPath, install ? expected : undefined,
+    { formattingOptions: { insertSpaces: true, tabSize: 2 } });
+  return { ...file, edit: { before, replacement: applyEdits(source, edits) } };
+}
+
+async function readMCPPlan(name, action) {
+  const files = await Promise.all(clientConfigs(name).map(readConfig));
+  if (name === 'opencode' || name === 'workbuddy') return jsonMCPPlan(name, action, files);
+  const { path, metadata, content } = files[0];
   const local = spawnSync(configAdapter, [], {
     input: JSON.stringify({ client: name, action, executable: cli, content }),
     encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024,
@@ -102,12 +193,13 @@ async function readMCPPlan(name, action) {
   return { path, metadata, content, edit: JSON.parse(local.stdout) };
 }
 
-async function mcpStatus(name) {
+async function mcpInfo(name) {
+  if (!clients[name].mcp) return { mcp: 'manual' };
   try {
-    const { edit } = await readMCPPlan(name, 'inspect');
-    return edit.before === 'owned' ? 'configured' : edit.before;
+    const { path, edit } = await readMCPPlan(name, 'inspect');
+    return { configPath: path, mcp: edit.before === 'owned' ? 'configured' : edit.before };
   } catch {
-    return 'unavailable';
+    return { configPath: clientConfigs(name).at(-1), mcp: 'unavailable' };
   }
 }
 
@@ -115,7 +207,7 @@ async function mcpPlan(name, action, cwd) {
   const { path, metadata, content, edit } = await readMCPPlan(name, action);
   const scopedWrite = edit.replacement === undefined ? null : { file: path, before: content, metadata, after: edit.replacement };
   // Claude 的查询命令也会写配置；有文件时直接走局部编辑和只读核验。
-  if (metadata || !scopedWrite) return scopedWrite;
+  if (!['codex','claude'].includes(name) || metadata || !scopedWrite) return scopedWrite;
   const result = runClient(name, ['--version'], cwd);
   if (result.status !== 0) return scopedWrite;
   return { argv: ['mcp', 'add', ...(name === 'claude' ? ['--scope', 'user'] : []), 'keyport', '--', cli, 'mcp'] };
@@ -143,6 +235,13 @@ async function applyMCP(name, action, cwd, change) {
 }
 
 async function stageSkill(scratch, config, action, bytes) {
+  if (!config.id) {
+    const staged = join(scratch, 'keyport');
+    await mkdir(staged);
+    await writeFile(join(staged, 'SKILL.md'), bytes);
+    await writeFile(join(staged, marker), hash(bytes) + '\n', { mode: 0o600, flag: 'wx' });
+    return staged;
+  }
   const project = join(scratch, 'project');
   await mkdir(project);
   const source = join(scratch, 'keyport');
@@ -245,7 +344,7 @@ async function changeSkill(config, parent, name, action, cwd, withMCP) {
     if (withMCP) await applyMCP(name, action, cwd, mcp);
     await writeFile(join(lock, 'committed'), '', { mode: 0o600, flag: 'wx', flush: true });
     await discardTransaction(lock);
-    return { agent: name, action, installed: action === 'install', target, sdk: version, mcp: await mcpStatus(name) };
+    return { agent: name, action, installed: action === 'install', target, sdk: version, ...await mcpInfo(name) };
   } catch (error) {
     if (await stat(journal)) await recoverSync(lock, target, name, cwd);
     throw error;
@@ -255,16 +354,12 @@ async function changeSkill(config, parent, name, action, cwd, withMCP) {
 }
 
 async function sync(action, name, project, withMCP) {
-  const id = clients[name];
-  const config = getSupportedAgents().find((agent) => agent.id === id);
+  const client = clients[name];
+  const config = client.sdk ? getSupportedAgents().find((agent) => agent.id === client.sdk)
+    : { projectSkillsDir: client.project, globalSkillsDir: join(client.home(), 'skills') };
   if (!config) fail('不支持此 Agent');
+  withMCP = Boolean(withMCP && client.mcp);
   const cwd = project ?? homedir();
-  const detection = await detectAgents({ cwd, config: { agents: { include: [id] }, telemetry: false } });
-  const binary = spawnSync(name, ['--version'], {
-    cwd, env: { ...process.env, PATH: ['/opt/homebrew/bin','/usr/local/bin',join(homedir(),'.local/bin'),
-                                      process.env.PATH ?? ''].join(':') }, timeout: 3000, stdio: 'ignore',
-  });
-  const detected = detection.agents.includes(id) || binary.status === 0;
   const base = project ? join(project, config.projectSkillsDir) : config.globalSkillsDir;
   if (!base || !isAbsolute(base)) fail('无法解析 Agent 的 Skill 目录');
   if (action === 'detect') {
@@ -276,14 +371,14 @@ async function sync(action, name, project, withMCP) {
     } catch {
       skill = 'conflict';
     }
-    return { agent: name, detected, installed: skill === 'synced' || skill === 'outdated',
-      skill, mcp: await mcpStatus(name), target, sdk: version };
+    return { agent: name, detected: await detectClient(client, cwd), installed: skill === 'synced' || skill === 'outdated',
+      skill, target, sdk: version, ...await mcpInfo(name) };
   }
-  if (action === 'install' && !project && !detected) fail('尚未检测到此 Agent');
+  if (action === 'install' && !project && !await detectClient(client, cwd)) fail('尚未检测到此 Agent');
   if (action === 'install') await mkdir(base, { recursive: true, mode: 0o700 });
   if (!(await stat(base))) {
     if (withMCP) await applyMCP(name, action, cwd, await mcpPlan(name, action, cwd));
-    return { agent: name, action, sdk: version, installed: false, mcp: await mcpStatus(name) };
+    return { agent: name, action, sdk: version, installed: false, ...await mcpInfo(name) };
   }
   const parent = await realpath(base);
   return withSyncLock(parent, () => changeSkill(config, parent, name, action, cwd, withMCP));
@@ -295,7 +390,7 @@ try {
   const options = args.filter((arg) => arg !== '--mcp');
   if (!['detect','install','remove'].includes(action)
     || !Object.hasOwn(clients, agent) || (options.length && (options.length !== 2 || options[0] !== '--project'))) {
-    fail('用法：sync.mjs detect|install|remove codex|claude [--mcp] [--project 目录]');
+    fail('用法：sync.mjs detect|install|remove codex|claude|opencode|deepseek|workbuddy [--mcp] [--project 目录]');
   }
   const project = options.length ? resolve(options[1]) : null;
   const result = await sync(action, agent, project, withMCP);

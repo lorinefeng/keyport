@@ -147,3 +147,65 @@ with tempfile.TemporaryDirectory(prefix="keyport-desktop-sync-") as tmp:
         assert sync("remove")["mcp"] == "conflict"
         assert not md.exists() and config_path.read_text() == foreign
         print("PASS",agent,"桌面全局安装、Skill 和 MCP 状态、更新和保留用户同名配置的卸载")
+
+with tempfile.TemporaryDirectory(prefix="keyport-extra-agents-") as tmp:
+    home = pathlib.Path(tmp)
+    env = {key: os.environ[key] for key in ("PATH","TMPDIR") if key in os.environ}
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home/".config"), DSH_HOME=str(home/"harness"),
+               XDG_DATA_HOME=str(home/"data"), XDG_CACHE_HOME=str(home/"cache"), XDG_STATE_HOME=str(home/"state"),
+               OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
+               OPENCODE_DISABLE_MODELS_FETCH="true")
+    for agent, bundle, directory in (
+        ("opencode","OpenCode.app",home/".config/opencode"),
+        ("deepseek","DeepSeek Harness.app",home/"harness"),
+        ("workbuddy","WorkBuddy.app",home/".workbuddy"),
+    ):
+        contents = home/"Applications"/bundle/"Contents"
+        contents.mkdir(parents=True)
+        (contents/"Info.plist").write_text("<plist><dict/></plist>")
+        md = directory/"skills/keyport/SKILL.md"
+
+        def sync_extra(action):
+            return json.loads(subprocess.run([runtime,script,action,agent,"--mcp"], cwd=home, env=env,
+                                             capture_output=True,text=True,check=True,timeout=20).stdout)
+
+        first = sync_extra("detect")
+        assert first["detected"] and first["skill"] == "missing" and not md.exists()
+        directory.mkdir(parents=True)
+        config = None
+        if agent == "opencode":
+            config = directory/"opencode.jsonc"
+            config.write_text('{\n  // 保留注释\n  "mcp": {"side":{"type":"local","command":["/usr/bin/true"],"enabled":false}},\n}\n')
+        if agent == "workbuddy":
+            config = directory/"mcp.json"
+            config.write_text('{"mcpServers":{"side":{"type":"stdio","command":"/usr/bin/true"}}}\n')
+        assert sync_extra("install")["mcp"] == ("configured" if config else "manual")
+        initial = md.read_bytes()
+        prior = initial + "\n旧版本\n".encode()
+        md.write_bytes(prior)
+        (md.parent/".keyport-owned").write_text(hashlib.sha256(prior).hexdigest() + "\n")
+        assert sync_extra("detect")["skill"] == "outdated"
+        sync_extra("install")
+        assert md.read_bytes() == initial and sync_extra("detect")["skill"] == "synced"
+        if config:
+            assert "side" in config.read_text() and "keyport" in config.read_text()
+        if agent == "opencode":
+            assert "// 保留注释" in config.read_text()
+            if cli := shutil.which("opencode"):
+                skills = subprocess.run([cli,"--pure","debug","skill"], cwd=home, env=env,
+                                        capture_output=True,text=True,check=True,timeout=25)
+                assert any(item.get("name") == "keyport" for item in json.loads(skills.stdout))
+                servers = subprocess.run([cli,"--pure","mcp","list"], cwd=home, env=env,
+                                         capture_output=True,text=True,check=True,timeout=25)
+                assert any("keyport" in line and "connected" in line for line in servers.stdout.splitlines())
+        sync_extra("remove")
+        assert not md.exists()
+        if config:
+            assert "side" in config.read_text() and "keyport" not in config.read_text()
+            sync_extra("install")
+            config.write_text(config.read_text().replace(str(app/"MacOS/keyport-cli"), "/usr/bin/false"))
+            foreign = config.read_bytes()
+            assert sync_extra("detect")["mcp"] == "conflict"
+            sync_extra("remove")
+            assert config.read_bytes() == foreign and not md.exists()
+        print("PASS",agent,"桌面检测、用户级 Skill 同步更新及保留同名配置的卸载")

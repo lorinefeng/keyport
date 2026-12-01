@@ -1,0 +1,47 @@
+{
+  "version": "0.3.1",
+  "build": 14,
+  "regressionChecks": 39,
+  "gatewaySHA256MatchesPublic030": "67b8a3266597e658c1976cd9f19eddf9843b8fda61ca11dda791d9626b9762f0",
+  "isolatedDesktop": {
+    "oldGatewayWasStillRunning": true,
+    "savedResourceRestored": true,
+    "keychainCredentialInvoked": true,
+    "recoverySeconds": 4.93,
+    "freshRelaunchWithoutRegisteredAgent": true,
+    "fiveAgentsVisible": true,
+    "fallbackSheetVisible": true
+  },
+  "agentIntegration": {
+    "opencodeVersion": "1.19.5",
+    "openCodeSkillDiscovered": true,
+    "openCodeMCPConnected": true,
+    "deepSeekHarnessVersion": "0.2.0-rc.2",
+    "workBuddyVersion": "5.11.3",
+    "localSkillInstallUpdateRemove": true,
+    "deepSeekHarnessAndWorkBuddyLiveConversationVerified": false
+  },
+  "historicalBundleUpgrade": {
+    "previousBuild": 13,
+    "candidateBuild": 14,
+    "historicalAppBundle": true,
+    "freshInstall": true,
+    "checksumMismatchRejected": true,
+    "tamperedBundleRejected": true,
+    "runningAppGuard": true,
+    "restoredAfterFailedValidation": true,
+    "inPlaceUpgradeAndRollback": true,
+    "catalogSnapshotVerified": true,
+    "liveDatabaseAndMediaUnchanged": true,
+    "oneApplicationPath": true
+  },
+  "sparkleIsolatedTrial": {
+    "signedFeedRead": true,
+    "archiveDownloaded": true,
+    "installedInPlace": true,
+    "relaunched": true,
+    "waitedForEditingAfterDownload": true,
+    "tamperedFeedRejected": true,
+    "isolatedAppAndTestSigningKey": true
+  }
+}

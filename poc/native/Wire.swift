@@ -9,11 +9,22 @@ struct Failure: Error {
     let message: String
     let code: String
     let registration: GatewayRegistration?
+    #if KEYPORT_DESKTOP_RECOVERY
+    let transportRejected: Bool
+    init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil,
+         transportRejected: Bool = false) {
+        self.message = message
+        self.code = code
+        self.registration = registration
+        self.transportRejected = transportRejected
+    }
+    #else
     init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil) {
         self.message = message
         self.code = code
         self.registration = registration
     }
+    #endif
 }
 func require(_ value: Bool, _ message: String) throws { if !value { throw Failure(message) } }
 func bytes(_ object: Any) throws -> Data { try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) }
@@ -149,9 +160,18 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     remote.exchange(try bytes(message)) { data = $0; done.signal() }
     let fast = ["list","describe","result","overview","prepareForUpdate","cancelUpdatePreparation"]
         .contains(message["action"] as? String ?? "")
+    #if KEYPORT_DESKTOP_RECOVERY
+    let completed = done.wait(timeout: .now() + (fast ? 5 : 100)) == .success
+    guard completed, let data else {
+        let unavailable = GatewayRegistration.current.connectionFailure
+        throw Failure(unavailable.message,code:unavailable.code,registration:unavailable.registration,
+                      transportRejected:completed)
+    }
+    #else
     guard done.wait(timeout: .now() + (fast ? 5 : 100)) == .success, let data else {
         throw GatewayRegistration.current.connectionFailure
     }
+    #endif
     let result = try decode(data)
     if let message = result["error"] as? String {
         let registration = (result["registration"] as? String).flatMap(GatewayRegistration.init(rawValue:))

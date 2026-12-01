@@ -2,13 +2,13 @@
 
 ## 安装和使用
 
-在 Apple Silicon Mac 上解压候选包。将 `KeyPort.app` 放到 `~/Applications` 或 `/Applications`，只保留一个安装路径。打开应用后，在左下角启用后台服务。如系统要求批准，到「系统设置 → 通用 → 登录项与扩展」允许 KeyPort。
+在 Apple Silicon Mac 上解压候选包。将 `KeyPort.app` 放到 `~/Applications` 或 `/Applications`，只保留一个安装路径。打开应用后，KeyPort 会自动连接后台服务。如系统要求批准，到「系统设置 → 通用 → 登录项与扩展」允许 KeyPort。
 
 使用 DMG 时，挂载后将应用拖到 Applications 快捷方式，或者复制到先前使用的安装路径，再从该路径打开。签名与公证的发行流程见[macOS 分发与公证](distribution.md)。
 
-后台显示「已启用，等待连接」时可先重新连接。原位更新后仍连不上时，可从后台恢复选项重新注册服务。显示「待系统允许」时，打开登录项设置处理。菜单栏里的 KeyPort 会在打开时刷新状态。
+每次启动和原位更新后，KeyPort 都会自动确认网关可用。已保存的资源会在连接成功后出现。若 macOS 显示后台服务待允许，侧栏会提供登录项设置入口。
 
-开发预览原位重装后，若 launchd 报 `EX_CONFIG` 且日志有 `copy_bundle_path`，可刷新已安装应用的 Launch Services 登记，再在 KeyPort 左下角的后台恢复选项中选择「重新注册后台服务」。以下命令以用户目录安装为例，安装在 `/Applications` 时改用实际路径。[v0.2.0 实测](evidence/build-12-remote-release.json)
+开发预览原位重装后，若 launchd 报 `EX_CONFIG` 且日志有 `copy_bundle_path`，可刷新已安装应用的 Launch Services 登记并重新打开 KeyPort。以下命令以用户目录安装为例，安装在 `/Applications` 时改用实际路径。[v0.2.0 实测](evidence/build-12-remote-release.json)
 
 ```sh
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -16,7 +16,7 @@ lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 "$lsregister" -f "$HOME/Applications/KeyPort.app"
 ```
 
-从「服务目录」选择服务商，或用「新建资源」输入自部署地址和 Token。「测试连接」会发一次只读请求。「保存并授权」后，在「资源」中复制 `keyport://api/…` 链接。「Agent 接入」可以按客户端同步 Skill 并选择是否配置 MCP。安装或更新后打开新的 Agent 会话。
+在「新建资源」选择服务商，或填入自部署地址和 Token。「测试连接」发送一次只读请求。「保存并授权」后，在「资源」中复制 `keyport://api/…` 链接。「Agent 接入」可以同步 Skill 和已适配的 MCP。找不到客户端时，点「安装提示词」并复制给该 Agent。安装或更新后打开新的 Agent 会话。
 
 「Agent 接入」分别显示 Skill 和 MCP 的状态。Codex 在受限会话中可通过 MCP 访问网关。客户端自己的工具许可由该客户端处理。发现同名 MCP 配置时，KeyPort 会将冲突显示在对应客户端卡片内，并在卸载时保留用户的配置。
 

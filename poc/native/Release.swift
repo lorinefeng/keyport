@@ -40,8 +40,8 @@ enum ReleaseInfo {
     static let repository = URL(string:"https://github.com/lorinefeng/keyport")!
     static let releases = repository.appendingPathComponent("releases")
     static let changelog = repository.appendingPathComponent("blob/main/CHANGELOG.md")
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.0"
-    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "13"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.1"
+    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "14"
 }
 
 enum DesktopAppearance: String, CaseIterable {
@@ -124,7 +124,6 @@ enum DesktopAppearance: String, CaseIterable {
     func start() {
         guard !started else { return }
         started = true
-        resumeGatewayIfNeeded()
         #if canImport(Sparkle)
         let bundle = Bundle.main
         guard bundle.object(forInfoDictionaryKey:"SUFeedURL") is String,
@@ -225,6 +224,7 @@ enum DesktopAppearance: String, CaseIterable {
                 switch result {
                 case .success: application.reply(toApplicationShouldTerminate:true)
                 case .failure:
+                    self.terminatingForUpdate = false
                     self.message = "网关仍在工作。调用完成后可继续更新。"
                     application.reply(toApplicationShouldTerminate:false)
                 }
@@ -233,20 +233,9 @@ enum DesktopAppearance: String, CaseIterable {
         return .terminateLater
     }
 
-    private func resumeGatewayIfNeeded() {
-        guard UserDefaults.standard.bool(forKey:Self.resumeGatewayKey) else { return }
-        DispatchQueue.global(qos:.userInitiated).async {
-            switch GatewayRegistration.current {
-            case .notRegistered, .notDiscovered:
-                do { try GatewayRegistration.service.register() }
-                catch { return }
-            case .registered:
-                guard (try? rpc(["action":"overview"],admin:true)) != nil else { return }
-            case .requiresApproval: return
-            case .notFound, .unknown: return
-            }
-            UserDefaults.standard.removeObject(forKey:Self.resumeGatewayKey)
-        }
+    func gatewayDidConnect() {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey:Self.resumeGatewayKey) { defaults.removeObject(forKey:Self.resumeGatewayKey) }
     }
 
     fileprivate func beginRelaunch() {
@@ -279,7 +268,6 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             terminatingForUpdate = false
             readinessTask?.cancel()
             pendingRelaunch = nil
-            resumeGatewayIfNeeded()
         }
         if !terminatingForUpdate { installing = false }
     }

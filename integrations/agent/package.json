@@ -2,6 +2,11 @@
   "name": "keyport-agent-integration",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.20.0" },
-  "dependencies": { "skills": "1.9.1" }
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "dependencies": {
+    "jsonc-parser": "3.3.1",
+    "skills": "1.9.1"
+  }
 }

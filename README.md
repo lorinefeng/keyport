@@ -25,7 +25,7 @@ bash poc/scripts/candidate.sh
 "$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-cli" invoke keyport://api/studio-demo inspect
 ```
 
-「Agent 接入」可以按客户端安装、更新、卸载 Skill，并可选择同步 MCP。演示资源使用每个 Gateway 进程单独生成的合成凭证。它会通过本机 Unix socket 连接独立的 HTTP 测试服务，返回该次请求的随机回执。Vidu 与 Custom 资源只从桌面录入凭证。
+「Agent 接入」可为检测到的 Codex、Claude Code、OpenCode、DeepSeek Harness 和 WorkBuddy 安装、更新或卸载 Skill，并同步已适配的 MCP。其他客户端可复制安装提示词交给 Agent。演示资源使用每个 Gateway 进程单独生成的合成凭证，通过本机 Unix socket 调用独立的 HTTP 测试服务并返回随机回执。
 
 预授权资源可从业务程序直接调用 CLI。需要固定版本授权时，程序可参考 [Node 示例](poc/examples/read-studio.mjs)。提交后，桌面会显示程序源码、摘要、操作和参数供审阅。首次授权后约 8 秒由后台执行。可用返回的 ticket 查询处理结果。
 

@@ -4,6 +4,14 @@
 
 **按负责人最新决定，改用其他真实 API 验证。** NLR 的带鉴权站点查询成功。QuickChart 的双 Agent 公网调用成功，PNG 经系统 Vision 解码得到 `keyport://api/studio-demo`。原定付费视频未交付，Vidu 查询返回 401，当前暂停。
 
+## v0.3.1 Agent 接入与网关恢复
+
+在独立应用标识、XPC 命名空间和数据目录中运行两代桌面。旧网关在原位替换后保持运行，新窗口在 4.93 秒内恢复资源列表。直接用 CLI 调用受控上游，确认升级前保存的合成钥匙串凭证及授权仍可用。再次移除隔离后台项并重开窗口，资源自动恢复。公开 v0.3.0 与候选 v0.3.1 的网关可执行文件逐字节一致。该开发预览同时避免了本轮只改桌面时重新签出后台身份。单独替换临时签名的后台可执行文件时曾触发 macOS 启动约束拒绝，后续变更网关需要重新验证签名和钥匙串。[Apple 对后台签名的说明](https://developer.apple.com/forums/thread/799910)
+
+实际窗口显示 Codex、Claude Code、OpenCode、DeepSeek Harness 和 WorkBuddy，可打开通用安装提示词。隔离测试验证三款新增客户端的 Skill 安装、更新和卸载，OpenCode 与 WorkBuddy 的用户配置局部合并及冲突保护。OpenCode 1.19.5 实际读回 Skill，连接 KeyPort stdio MCP。DeepSeek Harness 的一键同步使用 Skill 和本机 CLI。DeepSeek Harness 与 WorkBuddy 尚未完成真实对话内调用验证。[OpenCode 技能文档](https://opencode.ai/docs/skills/) · [DeepSeek Harness 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.zh.md) · [WorkBuddy 技能文档](https://open.workbuddy.cn/en/docs/skill)
+
+通过 39 项回归。使用公开 v0.3.0 应用包和 v0.3.1 候选 ZIP 完成隔离原位替换和回退，数据与产物文件保持完整。独立 Sparkle 试验通过签名清单校验、下载、原位替换、重启和拒绝篡改清单。[构建 14 回执](evidence/build-14-desktop-recovery.json)
+
 ## v0.3.0 候选验收
 
 从候选 DMG 挂载复制，并校验整个应用包签名。三张新增厂商卡片在实际「新建资源」窗口可见。火山方舟、腾讯云 TokenHub 的两个站点及 xAI 使用官方地址，受控上游验证了 Bearer 注入、只读模型列表和各自的文本请求格式。[火山方舟](https://docs.volcengine.com/docs/ark/base-url-and-authentication) · [腾讯云 TokenHub](https://cloud.tencent.com/document/product/1823/130078) · [xAI Responses](https://docs.x.ai/developers/rest-api-reference/inference/responses)
