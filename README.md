@@ -10,17 +10,53 @@ Agent 会通过 KeyPort CLI 或 MCP 调用接口。本地网关核对授权，�
 
 KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己订阅的 API、自部署模型和内部服务交给 Codex、Claude Code 或 OpenCode，在不同项目里复用同一条资源链接。
 
-[下载最新 DMG](https://github.com/lorinefeng/keyport/releases/latest) · [安装指南](docs/install.md) · [更新日志](CHANGELOG.md)
+[下载最新 DMG](https://github.com/lorinefeng/keyport/releases/latest) · [安装与首次打开](#安装与首次打开) · [更新日志](CHANGELOG.md)
 
 ## 支持哪些 Mac？要付费吗？
 
-目前提供 **Apple Silicon（M 系列）** 的开发预览版，要求 **macOS 13 或更新版本**。安装包尚未通过 Apple 公证。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。
+目前提供 **Apple Silicon（M 系列）** 的开发预览版，要求 **macOS 13 或更新版本**。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。
 
-KeyPort 本身免费，采用 MIT 许可证，无需注册账号。外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
+**KeyPort 本身完全免费，采用 MIT 许可证，无需注册账号。** 外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
+
+KeyPort 本地优先。API Key 由 macOS 钥匙串加密保存，资源配置、授权和调用记录放在你的 Mac 上。维护者也在自己的 Mac 上使用这款应用，实测过 GitHub 安装、原位更新、关闭窗口后继续调用，以及凭证隔离与响应脱敏。[验收记录](docs/validation.md) · [安全边界](SECURITY.md)
+
+## 安装与首次打开
+
+GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次打开时，macOS 可能提示「无法验证开发者」或「Apple 无法检查是否包含恶意软件」。这是这类安装包的预期拦截。确认下载来源并核对文件后，可以在系统设置里单独允许 KeyPort。[Apple 的打开说明](https://support.apple.com/zh-cn/102445)
+
+### 核对下载的 DMG
+
+从同一个 GitHub Release 下载 `-macOS-arm64-development.dmg` 和 `SHA256SUMS.txt`。把两个文件放在「下载」目录。如果下载的是其他版本，把下面的文件名换成实际下载的名称。[最新发布](https://github.com/lorinefeng/keyport/releases/latest)
+
+```sh
+cd "$HOME/Downloads"
+dmg='KeyPort-0.3.1-macOS-arm64-development.dmg'
+awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
+```
+
+看到 DMG 文件名后跟着 `OK`，就可以继续。校验失败或找不到对应记录时，重新下载同一版本的两个文件。SHA-256 校验可以确认下载的文件与发布记录一致。
+
+### 允许 KeyPort 打开
+
+1. 打开 DMG，将 `KeyPort.app` 拖到「应用程序」，再从「应用程序」打开一次。也可以用终端发起第一次打开。
+
+   ```sh
+   open -a /Applications/KeyPort.app
+   ```
+
+2. 遇到上面两类提醒时，关闭提示，打开「系统设置 → 隐私与安全性」。向下找到 KeyPort，点击「仍要打开」，再确认「打开」。系统会为 KeyPort 保存单独的例外。若提示应用已损坏或会损坏电脑，先停止打开并核查安装包。
+
+复制到「应用程序」后，也可以用下面的命令检查应用包的签名完整性。
+
+```sh
+/usr/bin/codesign --verify --deep --strict --verbose=2 /Applications/KeyPort.app
+```
+
+打开应用后，如果 macOS 另有后台服务权限提示，按 KeyPort 的提示前往「登录项与扩展」允许后台运行。[完整安装指南](docs/install.md)
 
 ## 先跑一次，不用准备 API Key
 
-1. 在发布页下载文件名以 `-macOS-arm64-development.dmg` 结尾的安装包，把 KeyPort 拖到「应用程序」并打开。如果 macOS 要求允许后台服务，按应用提示打开「登录项与扩展」。[最新发布](https://github.com/lorinefeng/keyport/releases/latest)
+1. 按[安装步骤](#安装与首次打开)打开 KeyPort。
 2. 打开 KeyPort 的「Agent 接入」，在你的客户端旁边点「同步」。客户端装好或更新 Skill 后，建议开一个新会话。
 3. 从「资源」页复制内置的 `keyport://api/studio-demo`，发给 Agent。
 
