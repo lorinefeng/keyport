@@ -1,8 +1,14 @@
 # KeyPort
 
-KeyPort 是一个免费、开源的 Mac 应用，让本机 Agent 调用你已有的 API。把服务存成一个资源，把 `keyport://api/my-service` 这样的链接贴进对话。Agent 能查看可用操作、参数和文档，并在你授权的范围内调用。
+**给 Agent 发一条资源链接，它就能调用你授权的付费 API。密钥留在你的 Mac。**
 
-让 Codex、Claude Code 或 OpenCode 读 `.env` 调接口时，密钥可能跟着进对话、日志或生成的代码。平时用 Agent 写代码、跑自动化，或是想让它调用自部署模型和内部 API，就可以把常用服务录入一次，在不同项目里复用。
+把 API Key 直接粘进聊天，密钥就进了模型上下文。存进 `.env` 再让 Agent 读，密钥也可能跟着工具结果进入上下文。
+
+装好 KeyPort 后，你只需在应用里录入一次 API Key，由 macOS 钥匙串加密保存在本机。以后把任务和 `keyport://api/my-service` 这样的链接发给已接入的 Agent。
+
+Agent 通过 KeyPort CLI 或 MCP 调用接口。本地网关核对授权，在向配置好的 API 发请求时才加入密钥。Agent 拿到调用结果，密钥无需进入对话、工具参数或生成的代码。
+
+KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己订阅的 API、自部署模型和内部服务交给 Codex、Claude Code 或 OpenCode，在不同项目里复用同一条资源链接。
 
 [下载最新 DMG](https://github.com/lorinefeng/keyport/releases/latest) · [安装指南](docs/install.md) · [更新日志](CHANGELOG.md)
 
@@ -33,7 +39,7 @@ KeyPort 本身免费，采用 MIT 许可证，无需注册账号。外部 API �
 
 ## 网关怎么保护密钥？
 
-KeyPort 把 API Key 存在 macOS 钥匙串。资源链接仅用于在这台 Mac 上找到配置。每次调用由网关核对操作及权限，到实际向已登记端点发送请求时才加入鉴权信息。Agent 接收的是操作说明和处理后的响应，网关会拦截已识别的凭证回显。业务脚本也可以调用 KeyPort CLI，沿用同一份授权。
+资源链接用于在这台 Mac 上找到配置，真正的调用权限由你在 KeyPort 里设置。网关只向已登记的端点发请求，拒绝跨主机重定向，并拦截已识别的凭证回显。Agent 可以查看操作、参数和文档，业务脚本也可以调用 KeyPort CLI，沿用同一份授权。
 
 开启直接调用后，同一 macOS 登录账户下、能访问本机网关的程序可以使用获准的操作。你可以在资源编辑页撤销授权。HTTP 端点与网关之间采用明文传输。[安全边界](SECURITY.md)
 
