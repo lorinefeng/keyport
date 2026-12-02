@@ -44,6 +44,12 @@ python3 poc/scripts/upgrade.py .build/candidate/KeyPort-0.1.0-macOS-arm64.zip
 
 需要退回旧应用时，选择对应备份中的 ZIP，用 `--apply --rollback` 执行同一原位操作。应用包回退保留当前数据库与媒体。需要恢复旧数据库时，使用备份中的 SQLite 快照，并重新核对钥匙串条目和资源授权。
 
+`v0.3.1 → v0.4.0` 原位更新后，如果 KeyPort 持续显示「正在连接网关」，可以保留窗口开启，运行下面的命令卸载当前用户会话里的旧网关登记。等 KeyPort 自动重新注册，状态应恢复为「网关已连接」。该命令只作用于 KeyPort 的后台进程登记。
+
+```sh
+launchctl bootout "gui/$(id -u)/org.keyport.poc.gateway"
+```
+
 ad-hoc 更新会改变代码身份。macOS 拒绝新版网关访问旧条目时，在资源编辑栏选择「恢复钥匙串访问」。系统若提供「始终允许」，可选择它以便网关在后台继续读取。KeyPort 会复查资源凭证与原有直接授权能否后台读取，并保留 URI、操作范围和用量。每个受保护条目由系统单独处理。 [Apple 钥匙串访问说明](https://support.apple.com/en-gb/guide/mac-help/kychn002/26/mac/26)
 
 条目缺失时使用「更新凭证」，按需重新设置授权。旧版批准的固定程序使用独立钥匙串条目，升级后如受系统限制，需在桌面重新批准所需程序。
