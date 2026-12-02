@@ -9,6 +9,8 @@ private let schemaTypes = ["object","array","string","integer","number","boolean
 private let schemaKeywords = ["type","properties","required","additionalProperties","items","enum","minLength","maxLength","minItems","maxItems","minimum","maximum"]
 private let builtinOperations = ["createVideo","getVideo","renderQR","models","chat","chatStream","inspect"]
 private let slotPattern = #"\{[A-Za-z][A-Za-z0-9_-]{0,63}\}"#
+private let manifestStringLimit = 512 * 1024
+private let defaultStringLimit = 16 * 1024
 
 struct ManifestIssue: Error {
     let path: String
@@ -73,7 +75,8 @@ private func jsonType(_ value: Any,_ type: String) -> Bool {
     }
 }
 
-private func validateSchema(_ value: Object,_ pointer: String,depth: Int = 0, credentialName: String?) throws {
+private func validateSchema(_ value: Object,_ pointer: String,depth: Int = 0, credentialName: String?,
+                            stringLimit: Int = defaultStringLimit) throws {
     try accepts(depth <= 10,pointer,"Schema 嵌套最多 10 层")
     try noExtra(value,schemaKeywords,pointer)
     let type = try supported(value["type"] as? String,schemaTypes,at(pointer,"type"))
@@ -95,11 +98,15 @@ private func validateSchema(_ value: Object,_ pointer: String,depth: Int = 0, cr
     for (lower,upper) in [("minLength","maxLength"),("minItems","maxItems"),("minimum","maximum")] {
         for key in [lower,upper] {
             guard let raw = value[key] else { continue }
-            let valid = lower == "minimum" ? isNumber(raw) : !isBoolean(raw) && (raw as? Int).map { (0...16384).contains($0) } == true
+            let limit = lower == "minLength" ? stringLimit : 16384
+            let valid = lower == "minimum" ? isNumber(raw) : !isBoolean(raw) && (raw as? Int).map { (0...limit).contains($0) } == true
             try accepts(valid,at(pointer,key),"范围值无效")
         }
         if let low = value[lower] as? NSNumber, let high = value[upper] as? NSNumber {
             try accepts(low.compare(high) != .orderedDescending,pointer,"范围下限不能大于上限")
+        }
+        if lower == "minLength", value[upper] == nil, let low = value[lower] as? Int {
+            try accepts(low <= defaultStringLimit,at(pointer,upper),"超出默认长度时需声明 maxLength")
         }
     }
     if type == "object" {
@@ -117,12 +124,13 @@ private func validateSchema(_ value: Object,_ pointer: String,depth: Int = 0, cr
                         key.lowercased() != credentialName && kp_sensitive_name(key,1) == 0 &&
                         !["_method","_httpmethod"].contains(key.lowercased()),
                         at(pointer,"properties"),"参数名称无效或涉及凭证")
-            try validateSchema(properties[key]!,field,depth:depth+1,credentialName:credentialName)
+            let childLimit = depth == 0 && stringLimit == manifestStringLimit && key != "body" ? defaultStringLimit : stringLimit
+            try validateSchema(properties[key]!,field,depth:depth+1,credentialName:credentialName,stringLimit:childLimit)
         }
     }
     if type == "array" {
         guard let items = value["items"] as? Object else { throw ManifestIssue(at(pointer,"items"),"数组须声明元素 Schema") }
-        try validateSchema(items,at(pointer,"items"),depth:depth+1,credentialName:credentialName)
+        try validateSchema(items,at(pointer,"items"),depth:depth+1,credentialName:credentialName,stringLimit:stringLimit)
     }
 }
 
@@ -138,14 +146,15 @@ private func checkInput(_ value: Any,_ schema: Object,_ path: String) throws {
     }
     if let object = value as? Object {
         let properties = schema["properties"] as? [String:Object] ?? [:]
-        try check(Set(object.keys).isSubset(of:properties.keys),"包含未声明的参数")
+        try check(Set(object.keys).isSubset(of:properties.keys),
+                  "包含未声明的参数。请核对官方文档后，用 resource revise 或 keyport_resource_revise 补充原定义。")
         for name in schema["required"] as? [String] ?? [] { try check(object[name] != nil,"缺少必填参数",at(path,name)) }
         for name in object.keys.sorted() { try checkInput(object[name]!,properties[name]!,at(path,name)) }
     } else if let array = value as? [Any], let item = schema["items"] as? Object {
         try check((schema["minItems"] as? Int ?? 0)...(schema["maxItems"] as? Int ?? 16384) ~= array.count,"数组长度超出范围")
         for (index, element) in array.enumerated() { try checkInput(element,item,at(path,String(index))) }
     } else if let string = value as? String {
-        try check((schema["minLength"] as? Int ?? 0)...(schema["maxLength"] as? Int ?? 16384) ~= string.unicodeScalars.count,
+        try check((schema["minLength"] as? Int ?? 0)...(schema["maxLength"] as? Int ?? defaultStringLimit) ~= string.unicodeScalars.count,
                   "字符串长度超出范围")
     } else if isNumber(value), let number = value as? NSNumber {
         if let min = schema["minimum"] as? NSNumber { try check(number.compare(min) != .orderedAscending,"数值小于最小值") }
@@ -195,7 +204,8 @@ struct ManifestOperation {
         let inputLocation = at(pointer,"inputSchema")
         guard let input = value["inputSchema"] as? Object, input["type"] as? String == "object",
               let parts = input["properties"] as? [String:Object] else { throw ManifestIssue(inputLocation,"输入须为对象 Schema") }
-        try validateSchema(input,inputLocation,credentialName:credentialName)
+        try validateSchema(input,inputLocation,credentialName:credentialName,
+                           stringLimit:encoding == "json" ? manifestStringLimit : defaultStringLimit)
         try accepts(Set(parts.keys).isSubset(of:["path","query","body"]),inputLocation,"输入只允许 path、query 和 body")
         let topRequired = input["required"] as? [String] ?? []
         if let pathSchema = parts["path"] {
@@ -336,7 +346,9 @@ struct ResourceManifest {
          "schemaTypes":schemaTypes,"schemaKeywords":schemaKeywords,"maximumManifestBytes":maximumBytes,
          "maximumOperations":12,"authentication":["none","bearer","apiKeyHeader"],
          "methods":manifestMethods,"requestEncodings":manifestEncodings,"responseFormats":manifestResponses,
-         "inputLocations":["path","query","body"],"approvalTimeoutSeconds":900]
+         "inputLocations":["path","query","body"],"approvalTimeoutSeconds":900,
+         "revision":true,"maximumInvokeMessageBytes":invokeMessageLimit,
+         "maximumJSONBodyStringLength":manifestStringLimit,"defaultStringLength":defaultStringLimit]
     }
 
     static var specification: Object {
@@ -380,7 +392,10 @@ struct ResourceManifest {
                          "路径相对于 Base URL 前缀，{id} 独占一段并在 path 中必填。路径参数只允许 ASCII URL 非保留字符。",
                          "query 与 form 为标量或标量数组，数组按同名键重复编码；json 保留嵌套结构。",
                          "GET、HEAD 不接受请求体，HEAD 使用 empty。其他方法可用 none、json 或 form。",
-                         "凭证仅在桌面输入，Manifest 只声明鉴权类型。调用结果为 {data: ...}。"]]
+                         "凭证仅在桌面输入，Manifest 只声明鉴权类型。调用结果为 {data: ...}。",
+                         "已有资源用 describe 读取 manifest 与 manifestRevision，校验后用 resource revise 原地更新。",
+                         "在已授权的 Base URL、鉴权和模型范围内补充参数或操作，沿用原授权与钥匙串凭证。用户主动限定的接口范围持续生效。",
+                         "较大的 JSON 请求体字段须明确声明 maxLength。CLI 使用 invoke URI OP --input FILE|- 传入 JSON。"]]
     }
 }
 

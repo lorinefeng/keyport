@@ -14,6 +14,9 @@ private let provisionSchemas: [(String,String,String,[String],Object)] = [
     ("validate","provisionValidate","离线校验 Resource Manifest 并返回字段诊断",["manifest"],["manifest":manifestArgument]),
     ("submit","provisionSubmit","提交待用户确认的 Manifest。请勿提供凭证。重试时沿用 requestID",
      ["manifest","requestID"],["manifest":manifestArgument,"requestID":identifierArgument]),
+    ("revise","provisionRevise","按 describe 中的 manifestRevision 原地修订指定资源。沿用已保存的凭证。重试时沿用 requestID。",
+     ["uri","revision","manifest","requestID"],["uri":["type":"string"],"revision":["type":"string"],
+                                              "manifest":manifestArgument,"requestID":identifierArgument]),
     ("status","provisionStatus","按票据查询资源申请状态",["ticket"],["ticket":identifierArgument]),
     ("cancel","provisionCancel","取消尚未批准的资源申请",["ticket"],["ticket":identifierArgument])
 ]
@@ -81,20 +84,22 @@ func fieldCLI(_ object: Object,_ key: String) throws -> String {
     guard let value = object[key] as? String else { throw Failure("缺少字段") }
     return value
 }
-private func readManifest(_ source: String) throws -> Object {
+private func readJSONObject(_ source: String,limit: Int,tooLarge: String) throws -> Object {
     let file = source == "-" ? FileHandle.standardInput : try FileHandle(forReadingFrom:URL(fileURLWithPath:source))
     defer { if source != "-" { try? file.close() } }
     var buffer = Data()
-    let limit = 24 * 1024
     while let chunk = try file.read(upToCount:limit - buffer.count + 1), !chunk.isEmpty {
         buffer.append(chunk)
-        try require(buffer.count <= limit,"Manifest 超出 24 KiB")
+        try require(buffer.count <= limit,tooLarge)
     }
     return try decode(buffer)
 }
+private func readManifest(_ source: String) throws -> Object {
+    try readJSONObject(source,limit:24 * 1024,tooLarge:"Manifest 超出 24 KiB")
+}
 private func resourceCommand(_ args: [String]) throws -> Object {
     guard args.count >= 2, let command = provisionSchemas.first(where:{ $0.0 == args[1] }) else {
-        throw Failure("用法：keyport resource spec | capabilities | validate FILE|- | submit FILE|- --request-id UUID | status TICKET | cancel TICKET")
+        throw Failure("用法：keyport resource spec | capabilities | validate FILE|- | submit FILE|- --request-id UUID | revise URI FILE|- --revision HASH --request-id UUID | status TICKET | cancel TICKET")
     }
     var message: Object = ["action":command.1]
     switch (command.0,args.count) {
@@ -103,6 +108,11 @@ private func resourceCommand(_ args: [String]) throws -> Object {
     case ("submit",5) where args[3] == "--request-id":
         message["manifest"] = try readManifest(args[2])
         message["requestID"] = args[4]
+    case ("revise",8) where args[4] == "--revision" && args[6] == "--request-id":
+        message["uri"] = args[2]
+        message["manifest"] = try readManifest(args[3])
+        message["revision"] = args[5]
+        message["requestID"] = args[7]
     case ("status",3),("cancel",3): message["ticket"] = args[2]
     default: throw Failure("Resource Builder 参数不完整。运行 keyport resource 查看用法。")
     }
@@ -126,11 +136,14 @@ private func resourceCommand(_ args: [String]) throws -> Object {
             case ("result",2): msg = ["action":"result","ticket":args[1]]
             case ("invoke",3),("invoke",4):
                 msg = ["action":"invoke","uri":args[1],"operation":args[2],"input":try decode(Data((args.count == 4 ? args[3] : "{}").utf8))]
+            case ("invoke",5) where args[3] == "--input":
+                msg = ["action":"invoke","uri":args[1],"operation":args[2],
+                       "input":try readJSONObject(args[4],limit:invokeMessageLimit,tooLarge:"调用输入超出 1 MiB")]
             case ("propose",5):
                 let url = URL(fileURLWithPath:args[4])
                 let source = try String(contentsOf:url,encoding:.utf8)
                 msg = ["action":"propose","uri":args[1],"operation":args[2],"input":try decode(Data(args[3].utf8)),"source":source]
-            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON] | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | mcp")
+            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON | --input FILE|-] | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | mcp")
             }
             print(String(decoding:try bytes(rpc(msg)),as:UTF8.self))
         } catch {

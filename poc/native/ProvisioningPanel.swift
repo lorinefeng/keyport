@@ -132,7 +132,6 @@ private struct ProvisioningForm: View {
     let ticket: String
     let height: CGFloat
     @State private var secret = ""
-    @State private var selected: Set<String>
     @ObservedObject private var settings = DesktopSettings.shared
 
     init(coordinator: ProvisioningPanelCoordinator,manifest: Object,revision: String,ticket: String,height: CGFloat) {
@@ -141,7 +140,6 @@ private struct ProvisioningForm: View {
         self.revision = revision
         self.ticket = ticket
         self.height = height
-        _selected = State(initialValue:Set((manifest["operations"] as? [Object] ?? []).compactMap { $0["name"] as? String }))
     }
 
     private var needsKey: Bool { (manifest["authentication"] as? Object)?["type"] as? String != "none" }
@@ -161,21 +159,18 @@ private struct ProvisioningForm: View {
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
-                    Text("允许调用的操作").font(.headline)
+                    Text("Agent 发现的操作").font(.headline)
                     ForEach(operations.indices,id:\.self) { index in
                         let operation = operations[index]
                         let name = operation["name"] as? String ?? ""
-                        Toggle(isOn:Binding(get:{ selected.contains(name) },
-                                            set:{ if $0 { selected.insert(name) } else { selected.remove(name) } })) {
-                            VStack(alignment:.leading,spacing:3) {
-                                Text(name)
-                                Text((operation["method"] as? String ?? "") + " " + baseURL + (operation["path"] as? String ?? ""))
-                                    .font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(name)
+                            Text((operation["method"] as? String ?? "") + " " + baseURL + (operation["path"] as? String ?? ""))
+                                .font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
                         }
                     }
-                    Text("授权后，此 Mac 当前登录账户可持续调用所选操作，每项每天最多 120 次。服务商可能计费，可随时撤销授权。")
+                    Text("Agent 可以在此地址下补充接口。服务商可能计费，授权可在资源编辑页调整。")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:.infinity,alignment:.leading)
             }.disabled(coordinator.saving)
@@ -193,11 +188,11 @@ private struct ProvisioningForm: View {
                     Spacer()
                     Button("取消申请") { coordinator.cancel(ticket) }.keyboardShortcut(.cancelAction).disabled(coordinator.saving)
                     Button(coordinator.saving ? "正在保存…" : "连接并授权") {
-                        coordinator.approve(ticket,revision:revision,operations:selected.sorted(),secret:secret)
+                        coordinator.approve(ticket,revision:revision,operations:operations.compactMap { $0["name"] as? String },secret:secret)
                         secret = ""
                     }.buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(coordinator.saving || selected.isEmpty || (needsKey && trimmed(secret).isEmpty))
+                        .disabled(coordinator.saving || operations.isEmpty || (needsKey && trimmed(secret).isEmpty))
                 }
             }.padding(24)
         }.frame(width:490,height:height)

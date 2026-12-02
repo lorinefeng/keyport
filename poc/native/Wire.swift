@@ -5,6 +5,15 @@ import MachO
 import ServiceManagement
 
 typealias Object = [String: Any]
+let controlMessageLimit = 32 * 1024
+let invokeMessageLimit = 1024 * 1024
+
+func checkMessageSize(_ count: Int, action: String) throws {
+    guard count <= (action == "invoke" ? invokeMessageLimit : controlMessageLimit) else {
+        throw Failure("请求超出消息体积上限",code:"request_too_large")
+    }
+}
+
 struct Failure: Error {
     let message: String
     let code: String
@@ -162,9 +171,11 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     guard let remote = c.remoteObjectProxyWithErrorHandler({ _ in done.signal() }) as? KPChannel else {
         throw GatewayRegistration.current.connectionFailure
     }
-    remote.exchange(try bytes(message)) { data = $0; done.signal() }
+    let payload = try bytes(message)
+    try checkMessageSize(payload.count,action:message["action"] as? String ?? "")
+    remote.exchange(payload) { data = $0; done.signal() }
     let fast = ["list","describe","result","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
-                "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionStatus","provisionCancel","provisionQueue"]
+                "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel","provisionQueue"]
         .contains(message["action"] as? String ?? "")
     #if KEYPORT_DESKTOP_RECOVERY
     let completed = done.wait(timeout: .now() + (fast ? 5 : 100)) == .success

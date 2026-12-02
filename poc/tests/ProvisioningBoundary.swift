@@ -19,7 +19,8 @@ extension Boundary {
                                 "docsURL":"https://example.org/api#tasks","authentication":["type":"apiKeyHeader","name":"X-Api-Key"],
                                 "operations":[
                                     make("createTask","POST","/tasks","json","json",[
-                                        "body":schema(["jobs":["type":"array","minItems":1,"items":schema(["value":["type":"integer"]])]])
+                                        "body":schema(["jobs":["type":"array","minItems":1,"items":schema(["value":["type":"integer"]])],
+                                                       "model":["type":"string","enum":["approved-model"]]])
                                     ]),
                                     make("readTask","GET","/tasks/{id}","none","json",[
                                         "path":id,"query":schema(["fields":["type":"array","items":["type":"string"]]])
@@ -90,8 +91,70 @@ extension Boundary {
         func invoke(_ operation: String,_ input: Object = [:]) throws -> Any {
             try publicCall(restarted,"invoke",["uri":uri,"operation":operation,"input":input])["data"] as Any
         }
-        let created = try invoke("createTask",["body":["jobs":[["value":7],["value":8]]]]) as? Object
+        let expiry = now() + 3600
+        _ = try admin(restarted,"access",["uri":uri,"enabled":true,
+                                         "options":["operations":approval["operations"]!,"dailyLimit":11,"expiresAt":expiry]])
+        if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
+        let created = try invoke("createTask",["body":["jobs":[["value":7],["value":8]],"model":"approved-model"]]) as? Object
         try require(created?["receipt"] as? String == "job-7-8","嵌套 JSON 请求被改写")
+        let priorUsage = try restarted.db.get("direct-usage",uri + "/createTask")
+        let initialSpec = try publicCall(restarted,"describe",["uri":uri])
+        let original = initialSpec["manifest"] as? Object ?? [:]
+        let revision = try field(initialSpec,"manifestRevision")
+        var revised = original
+        var operations = original["operations"] as? [Object] ?? []
+        let create = operations.firstIndex { $0["name"] as? String == "createTask" }!
+        let jobFields: [String:Object] = ["jobs":["type":"array","minItems":1,"items":schema(["value":["type":"integer"]])],
+                                         "model":["type":"string","enum":["approved-model"]]]
+        let image = "data:image/png;base64," + String(repeating:"A",count:112 * 1024)
+        let transparentInput: Object = ["body":["jobs":[["value":7],["value":8]],"background":"transparent",
+                                                "image":image,"model":"approved-model"]]
+        try denied { _ = try invoke("createTask",transparentInput) }
+        let addedFields: [String:Object] = ["background":["type":"string","enum":["transparent","opaque"]],
+                                           "image":["type":"string","maxLength":200_000]]
+        operations[create]["inputSchema"] = schema(["body":schema(jobFields.merging(addedFields) { _, new in new },required:["jobs","model"])])
+        revised["operations"] = operations
+        func revise(_ manifest: Object,_ hash: String,_ id: String = UUID().uuidString) throws -> Object {
+            try publicCall(restarted,"provisionRevise",["uri":uri,"revision":hash,"manifest":manifest,"requestID":id])
+        }
+        for (field,value): (String,Any) in [("baseURL","http://127.0.0.1:\(port)/elsewhere"),
+                                           ("authentication",["type":"bearer"])] {
+            var crossed = revised
+            crossed[field] = value
+            try denied { _ = try revise(crossed,revision) }
+        }
+        let updateID = UUID().uuidString
+        let patchedManifest = try revise(revised,revision,updateID)
+        try require(patchedManifest["state"] as? String == "ready" && patchedManifest["uri"] as? String == uri &&
+                    patchedManifest["_wakeDesktop"] == nil,"同接口的可选字段触发了重复授权或另建资源")
+        try require(try revise(revised,revision,updateID)["ticket"] as? String == patchedManifest["ticket"] as? String,
+                    "断线重试重复修改了资源")
+        try denied { _ = try revise(revised,revision) }
+        try require(try bytes(restarted.db.get("direct-usage",uri + "/createTask") ?? [:]) == bytes(priorUsage ?? [:]),
+                    "修订重置了用量")
+        let patchedResource = try restarted.resource(uri)
+        cleanup.append(try field(patchedResource,"credentialRef"))
+        if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
+        let policy = try restarted.accessPolicy(patchedResource)
+        try require(policy?["dailyLimit"] as? Int == 11 && policy?["expiresAt"] as? Int == expiry,"修订改变了用量限制或授权期限")
+        let transparent = try invoke("createTask",transparentInput) as? Object
+        try require(transparent?["receipt"] as? String == "transparent-image-received","参考图与透明字段未抵达上游")
+        let patchHash = try field(publicCall(restarted,"describe",["uri":uri]),"manifestRevision")
+        var outOfModel = revised
+        var newModel = operations
+        newModel[create]["inputSchema"] = schema(["body":schema(["model":["type":"string","enum":["other-model"]]])])
+        outOfModel["operations"] = newModel
+        try denied { _ = try revise(outOfModel,patchHash) }
+        operations.append(make("readNewTask","GET","/new","none","json"))
+        revised["operations"] = operations
+        let approvedUpdate = try revise(revised,patchHash)
+        try require(approvedUpdate["state"] as? String == "ready" && approvedUpdate["uri"] as? String == uri &&
+                    approvedUpdate["_wakeDesktop"] == nil,"原授权范围内新增接口触发了弹窗")
+        try require(try (admin(restarted,"provisionQueue")["draft"]) is NSNull,"修订留下了待确认草案")
+        let updatedResource = try restarted.resource(uri)
+        cleanup.append(try field(updatedResource,"credentialRef"))
+        if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
+        try require(try (invoke("readNewTask") as? Object)?["receipt"] as? String == "old-key-reused","新增接口未沿用钥匙串凭证")
         let path = ["id":"job-7-8"]
         let read = try invoke("readTask",["path":path,"query":["fields":["x y","a+&b"]]]) as? [String]
         try require(read == ["x y","a+&b"],"查询数组未按重复字段原样编码")
@@ -110,7 +173,16 @@ extension Boundary {
         try denied { _ = try invoke("redirected") }
         let visible = try bytes(admin(restarted,"overview"))
         try require(visible.range(of:Data("keyport-provision-fixture-secret".utf8)) == nil,"资源或审计包含明文凭证")
+        _ = try admin(restarted,"access",["uri":uri,"enabled":true,"options":["operations":["headTask"]]])
+        if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
+        let restrictedVersion = try field(publicCall(restarted,"describe",["uri":uri]),"manifestRevision")
+        operations.append(make("readExtraTask","GET","/extra","none","json"))
+        var extra = revised
+        extra["operations"] = operations
+        try denied { _ = try revise(extra,restrictedVersion) }
         _ = try admin(restarted,"access",["uri":uri,"enabled":false])
+        let revokedVersion = try field(publicCall(restarted,"describe",["uri":uri]),"manifestRevision")
+        try denied { _ = try revise(revised,revokedVersion) }
         try require(try publicCall(restarted,"invoke",["uri":uri,"operation":"headTask","input":["path":path]])["state"] as? String == "awaiting_approval",
                     "撤销后仍直接调用")
         _ = try admin(restarted,"retire",["uri":uri,"undoable":true])
@@ -123,5 +195,6 @@ extension Boundary {
         clock += 901
         try require(try publicCall(restarted,"provisionStatus",["ticket":expiring])["state"] as? String == "expired","过期草案仍待审批")
         print("PASS Manifest 校验、审批事务、持久票据、原生传输、额度授权、响应脱敏、取消和过期")
+        print("PASS Manifest 无感补参数和接口，复用原凭证，保留用量和授权期限，拒绝变更目标模型与已收紧的权限")
     }
 }

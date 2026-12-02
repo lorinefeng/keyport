@@ -80,7 +80,7 @@ def verify_copied_runtime(app):
     init, listing = (json.loads(line) for line in result.stdout.splitlines())
     tools = {item["name"] for item in listing["result"]["tools"]}
     expected = {"keyport_list","keyport_describe","keyport_invoke","keyport_result"} | {
-        f"keyport_resource_{verb}" for verb in ("spec","capabilities","validate","submit","status","cancel")
+        f"keyport_resource_{verb}" for verb in ("spec","capabilities","validate","submit","revise","status","cancel")
     }
     if init["result"]["serverInfo"]["name"] != "keyport" or tools != expected:
         raise UpgradeError("从磁盘映像复制后的 MCP 工具清单不一致")

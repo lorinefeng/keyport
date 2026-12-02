@@ -24,8 +24,15 @@ def main():
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             if self.command == "POST" and path.path == "/tenant/v1/tasks":
                 assert self.headers["Content-Type"] == "application/json"
-                assert json.loads(body) == {"jobs": [{"value": 7}, {"value": 8}]}
+                payload = json.loads(body)
+                if "background" in payload:
+                    assert payload == {"jobs": [{"value": 7}, {"value": 8}], "background": "transparent", "model": "approved-model",
+                                       "image": "data:image/png;base64," + "A" * (112 * 1024)}
+                    return self.json_reply({"receipt": "transparent-image-received"})
+                assert payload == {"jobs": [{"value": 7}, {"value": 8}], "model": "approved-model"}
                 return self.json_reply({"receipt": "job-7-8"})
+            if self.command == "GET" and path.path == "/tenant/v1/new":
+                return self.json_reply({"receipt": "old-key-reused"})
             if self.command == "GET" and path.path == task:
                 return self.json_reply(parse_qs(path.query)["fields"])
             if self.command == "PATCH" and path.path == task:
@@ -64,7 +71,7 @@ def main():
             subprocess.run([repo / ".build/checks/MacOS/boundary", "--provisioning", str(server.server_port)], check=True)
         finally:
             server.shutdown()
-    assert [method for method, _ in requests] == ["POST", "GET", "PATCH", "PUT", "DELETE", "HEAD", "GET", "GET"]
+    assert [method for method, _ in requests] == ["POST", "POST", "GET", "GET", "PATCH", "PUT", "DELETE", "HEAD", "GET", "GET"]
 
 
 if __name__ == "__main__":

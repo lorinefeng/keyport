@@ -21,6 +21,20 @@ CLI 可以用 `-` 从标准输入读取 Manifest。MCP 工具使用 `keyport_res
 
 用原请求 ID 和同一 Manifest 重试即可恢复回执。两次相同定义的待批草案会合并。票据可查询和取消待批草案，资源 URI 在 `ready` 时发出。待批期限为 15 分钟，结束状态保留 24 小时。KeyPort 关闭前台后，已注册的后台网关仍会接收申请。弹窗一次显示一份申请。
 
+## 在原资源上补充能力
+
+先用 `describe URI` 取得 `manifest` 和 `manifestRevision`，按官方文档补充原 Manifest，再校验和提交。CLI 写法如下。MCP 使用 `keyport_resource_revise`，传入 `uri`、`manifest`、`revision` 和 `requestID`。
+
+```sh
+keyport resource revise "$uri" manifest.json --revision "$manifest_revision" --request-id "$(uuidgen)"
+keyport invoke "$uri" generateImage --input input.json
+```
+
+- 在原授权下修改参数或操作会立即返回原 URI 和 `ready`。批准所有操作的资源允许在同一 Base URL 下补充接口或调整路径和方法。用户明确限定为部分接口时，原方法、路径和操作授权范围继续生效。授权撤销或到期时，修订会被拒绝。
+- Base URL、鉴权、服务信息和原操作名称须保留。对于 Manifest 在顶层 `body`、`query` 或 `path` 中用 `model` 枚举明确声明的模型，修订必须保留相应限制。原 Key、授权期限和用量继续有效。
+- 若另一会话先更新了资源，重新读取当前 Manifest，合并后以新请求 ID 重试。修订与授权同时落库，重试沿用相同请求 ID。
+- 图片等较大的 JSON 输入可以从文件或标准输入传给 CLI。JSON 请求体字符串默认最多 16,384 字符，单字段可显式声明至 524,288 字符。CLI、MCP 整条调用消息上限为 1 MiB。超过 32 KiB 的输入须事先获准调用。
+
 ## 最小示例
 
 ```json
@@ -64,7 +78,7 @@ CLI 可以用 `-` 从标准输入读取 Manifest。MCP 工具使用 `keyport_res
 
 ## 授权与兼容
 
-弹窗的目标地址、方法和选择项是授权范围。当前 macOS 登录账户下的本机程序可调用已批准的操作，沿用网关的默认每日调用限制，可从资源编辑页收紧范围或撤销。通用 Manifest 无法推算供应商扣费。服务商凭证的真实性在真实调用时由上游确认。如果收到鉴权错误，可在现有资源编辑栏更换凭证，授权留在原资源上。更换地址、鉴权类型或操作定义需要新的 Manifest 和桌面批准。
+弹窗的目标地址、方法和选择项是授权范围。当前 macOS 登录账户下的本机程序可调用已批准的操作，沿用网关的默认每日调用限制，可从资源编辑页收紧范围或撤销。通用 Manifest 无法推算供应商扣费。服务商凭证的真实性在真实调用时由上游确认。如果收到鉴权错误，可在现有资源编辑栏更换凭证，授权留在原资源上。Base URL 或鉴权变化需要单独接入。
 
 网关校验后才拼接参数，使用现有 libcurl 出站地址约束，关闭重定向和代理，凭证在临出站时注入。响应中的凭证回显会阻止返回，审计只保存摘要。草案及票据没有凭证。旧版网关在回滚时只看到已退役的 URI 占位，原有资源和 OpenAPI 导入继续可用。
 
@@ -78,4 +92,4 @@ python3 poc/scripts/provisioning_trial.py --client codex --evidence .build/provi
 python3 poc/scripts/provisioning_trial.py --client ark --evidence .build/provisioning-ark.json
 ```
 
-前两项使用回环上游。最后两项使用火山方舟的多模态向量化接口，通过通用 Manifest 发送一次嵌套文本参数。选用 `doubao-embedding-vision-251215` 的文本输入，回执核对向量维数和文件内容。`codex` 从文档开始测试；`ark` 用固定测试定义独立验证原生授权与真实调用。两种方式都只在原生 KeyPort 弹窗输入真实凭证。候选试验使用独立的 XPC、钥匙串服务和资源目录，结束后清理隔离进程和条目。 [火山方舟接口说明](https://docs.volcengine.com/docs/ark/multimodal-vectorization-api?lang=zh) · [官方价格](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)
+前两项使用回环上游，覆盖增补 `background`、载入约 112 KiB 的参考图字符串、复用钥匙串凭证和无感新增接口。最后两项使用火山方舟的多模态向量化接口，通过通用 Manifest 发送一次嵌套文本参数。选用 `doubao-embedding-vision-251215` 的文本输入，回执核对向量维数和文件内容。`codex` 从文档开始测试。`ark` 用固定测试定义验证原生授权与调用。两种方式都只在原生 KeyPort 弹窗输入真实凭证。候选试验使用独立的 XPC、钥匙串服务和资源目录，结束后清理隔离进程和条目。 [火山方舟接口说明](https://docs.volcengine.com/docs/ark/multimodal-vectorization-api?lang=zh) · [官方价格](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)

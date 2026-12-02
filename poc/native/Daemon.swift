@@ -51,8 +51,9 @@ final class Handler: NSObject, KPChannel {
     }
     func exchange(_ data: Data, reply: @escaping (Data) -> Void) {
         do {
-            try require(data.count <= 32768, "消息过大")
+            try checkMessageSize(data.count,action:"invoke")
             let message = try decode(data)
+            try checkMessageSize(data.count,action:message["action"] as? String ?? "")
             var wantsProgress = message["progress"] as? Bool == true
             dispatcher.submit(message,admin:admin,callerConnected:isConnected,progress:{ [self] chunk in
                 guard wantsProgress, let data = try? bytes(chunk),

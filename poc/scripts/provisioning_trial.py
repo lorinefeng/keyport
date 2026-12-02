@@ -18,7 +18,7 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "poc/native"
 BUILD = ROOT / ".build"
-TOOLS = ["keyport_resource_" + name for name in ("spec", "capabilities", "validate", "submit", "status", "cancel")]
+TOOLS = ["keyport_resource_" + name for name in ("spec", "capabilities", "validate", "submit", "revise", "status", "cancel")]
 ARK_DOCS = "https://docs.volcengine.com/docs/ark/multimodal-vectorization-api?__ssrDirect=true&lang=zh"
 
 
@@ -250,11 +250,13 @@ def trial(args):
                 pass
 
             def do_POST(self):
-                if self.path != "/v1/catalog/matches" or self.headers.get("Authorization") is not None:
+                if self.path not in ("/v1/catalog/matches", "/v1/catalog/preview") or self.headers.get("Authorization") is not None:
                     self.send_error(401)
                     return
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if body != {"filters": {"categories": ["music", "film"], "limit": 2}}:
+                base = {"filters": {"categories": ["music", "film"], "limit": 2}}
+                transparent = {**base, "background": "transparent", "image": "data:image/png;base64," + "A" * (112 * 1024)}
+                if body != base and body != transparent:
                     self.send_error(400)
                     return
                 upstream.append(body)
@@ -404,12 +406,42 @@ def trial(args):
                 accepted = mcp(cli, "keyport_invoke", {"uri": uri, "operation": "findMatches",
                     "input": {"body": {"filters": {"categories": ["music", "film"], "limit": 2}}}})
                 assert len(upstream) == 1 and accepted["data"]["receipt"] == mark and token not in json.dumps(accepted)
+                current = json.loads(run(cli, "describe", uri))
+                revision = current["manifest"]
+                operation = revision["operations"][0]
+                operation["inputSchema"]["properties"]["body"]["properties"].update({
+                    "background": {"type": "string", "enum": ["transparent"]},
+                    "image": {"type": "string", "maxLength": 200000},
+                })
+                request_id = str(uuid4())
+                ready_update = json.loads(run(cli, "resource", "revise", uri, "-", "--revision", current["manifestRevision"],
+                                              "--request-id", request_id, input=json.dumps(revision)))
+                assert ready_update["state"] == "ready" and ready_update["uri"] == uri
+                assert mcp(cli, "keyport_resource_revise", {"uri": uri, "revision": current["manifestRevision"],
+                           "manifest": revision, "requestID": request_id}) == ready_update
+                assert find(bundle_id, "确认更新", optional=True) is None
+                transparent_payload = {"body": {"filters": {"categories": ["music", "film"], "limit": 2},
+                    "background": "transparent", "image": "data:image/png;base64," + "A" * (112 * 1024)}}
+                result = json.loads(run(cli, "invoke", uri, "findMatches", "--input", "-", input=json.dumps(transparent_payload)))
+                assert result == mcp(cli, "keyport_invoke", {"uri": uri, "operation": "findMatches", "input": transparent_payload})
+                assert result["data"]["receipt"] == mark and len(upstream) == 3
+                current = json.loads(run(cli, "describe", uri))
+                expansion = current["manifest"]
+                expansion["operations"].append({**operation, "name": "previewMatches", "path": "/catalog/preview"})
+                updated = mcp(cli, "keyport_resource_revise", {"uri": uri, "revision": current["manifestRevision"],
+                              "manifest": expansion, "requestID": str(uuid4())})
+                assert updated["state"] == "ready" and updated["uri"] == uri
+                assert find(bundle_id, "接入 API 资源", optional=True) is None and len(upstream) == 3
+                preview = mcp(cli, "keyport_invoke", {"uri": uri, "operation": "previewMatches", "input": transparent_payload})
+                assert preview["data"]["receipt"] == mark and len(upstream) == 4
                 cancelled = json.loads(run(cli, "resource", "submit", "-", "--request-id", str(uuid4()), input=payload))
                 cancel = wait(lambda: find(bundle_id, "取消申请", optional=True), timeout=18)
                 desktop("click", cancel["ref_id"])
                 wait(lambda: json.loads(run(cli, "resource", "status", cancelled["ticket"]))["state"] == "cancelled")
                 return {"nativePanelColdWake": True, "foregroundUnchanged": focused, "cliMCPParity": True,
-                        "runningDesktopSignalAndCancel": True, "authentication": "none", "controlledRequests": len(upstream)}
+                        "runningDesktopSignalAndCancel": True, "authentication": "none", "controlledRequests": len(upstream),
+                        "revisionSameURI": True, "optionalJSONFieldsWithoutApproval": True, "expandedOperationsWithoutApproval": True,
+                        "inputDataURIBytes": len(transparent_payload["body"]["image"])}
             agent.wait(timeout=300 if args.client == "codex" else 135)
             calls, _ = observe_agent(log, str(cli))
             artifact = project / "result.json"

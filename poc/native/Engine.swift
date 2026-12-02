@@ -815,6 +815,9 @@ final class Engine {
             return .call(try prepareAudited(r,op,input,paid:true,progress:progress,callPolicy:policy))
         }
         try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
+        guard try bytes(m).count <= controlMessageLimit else {
+            throw Failure("较大的请求需要先在资源中授权该操作，再重新调用。",code:"large_input_requires_authorization")
+        }
         try require(try db.all("pending").count < 32, "待批准请求已满")
         let id = UUID().uuidString
         var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action,
@@ -831,11 +834,18 @@ final class Engine {
     func handle(_ m: Object, admin: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let action = try field(m,"action"), uri = m["uri"] as? String ?? ""
         switch action {
-        case "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionStatus","provisionCancel":
+        case "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel":
             return try provisioning(action,m)
         case "list":
             return ["resources":try activeResources().map { try info($0) }]
-        case "describe": return try info(resource(uri))
+        case "describe":
+            let r = try resource(uri)
+            var result = try info(r)
+            if let manifest = r["manifest"] {
+                result["manifest"] = manifest
+                result["manifestRevision"] = digest(try bytes(r))
+            }
+            return result
         case "invoke","propose":
             return try invocation(m,progress:progress).run()
         case "result":
