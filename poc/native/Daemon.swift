@@ -1,5 +1,35 @@
 import Foundation
 import Darwin
+import AppKit
+
+private final class ProvisionDesktopWake {
+    private var nextLaunch = DispatchTime(uptimeNanoseconds:0)
+    private var scheduled = false
+    func signal() {
+        DispatchQueue.main.async { [self] in
+            guard !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.asyncAfter(deadline:max(.now(),nextLaunch)) { [self] in
+                scheduled = false
+                nextLaunch = .now() + .seconds(5)
+                let url = macDir.deletingLastPathComponent().deletingLastPathComponent()
+                guard let id = Bundle(url:url)?.bundleIdentifier else { return }
+                let running = NSRunningApplication.runningApplications(withBundleIdentifier:id)
+                if running.contains(where:{ $0.bundleURL?.resolvingSymlinksInPath().path == url.path }) {
+                    // 唤醒信号没有业务内容。界面经签名 XPC 读取待批草案。
+                    DistributedNotificationCenter.default().post(name:provisionNotification,object:nil)
+                    return
+                }
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = false
+                configuration.addsToRecentItems = false
+                configuration.allowsRunningApplicationSubstitution = false
+                configuration.arguments = ["--keyport-provisioning"]
+                NSWorkspace.shared.openApplication(at:url,configuration:configuration)
+            }
+        }
+    }
+}
 
 final class Handler: NSObject, KPChannel {
     let dispatcher: GatewayDispatch, admin: Bool
@@ -68,7 +98,8 @@ final class Service: NSObject, NSXPCListenerDelegate {
         #endif
         let user = NSXPCListener(machServiceName:label + ".public"), admin = NSXPCListener(machServiceName:label + ".admin")
         admin.setConnectionCodeSigningRequirement(try signingRequirement(macDir.appendingPathComponent("KeyPort")))
-        let dispatcher = GatewayDispatch(engine)
+        let desktopWake = ProvisionDesktopWake()
+        let dispatcher = GatewayDispatch(engine,wakeDesktop:desktopWake.signal)
         let publicService = Service(dispatcher,false), adminService = Service(dispatcher,true)
         user.delegate = publicService; admin.delegate = adminService
         let timer = DispatchSource.makeTimerSource(queue:engine.queue)

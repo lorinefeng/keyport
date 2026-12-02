@@ -24,6 +24,8 @@
 
 公开接口有 `list`、`describe`、`invoke` 和 `result`。CLI 还提供固定程序提案和自部署模型的流式输出。MCP 通过独立的 stdio 进程走同一公共入口。桌面注册 `keyport://` 以定位资源。Agent 通过 Skill 或 MCP 取得操作定义和调用路径。
 
+Resource Builder 在同一公共 XPC 上提供能力发现、校验、草案提交和按票据查状态。网关通知桌面有待批申请，界面经签名管理 XPC 读草案。用户确认后，网关将凭证和授权绑定到规范化的 Manifest，同一次 SQLite 提交保存资源与就绪回执。中断后的钥匙串暂存项由网关在启动时清理。声明式 HTTP 执行器沿用端点约束和审计。 [Resource Manifest v1](resource-manifest.md)
+
 Agent 接入由随包 Node 执行 Vercel Skills SDK 的探测与离线安装。已有 MCP 配置使用 CC Switch 派生的适配器做局部合并。同步以目标目录为单位互斥，恢复记录只存摘要、动作和 MCP 是否变更。同步中断后，下次运行会修复已验证归属的文件；用户改动或同名冲突保留并报错。
 
 ## 信任边界

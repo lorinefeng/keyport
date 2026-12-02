@@ -1,0 +1,95 @@
+{
+  "version": "0.4.0",
+  "build": 16,
+  "regressionChecks": 41,
+  "nativeDesktopAndControlledUpstream": {
+    "nativePanelColdWake": true,
+    "foregroundUnchanged": true,
+    "cliMCPParity": true,
+    "runningDesktopSignalAndCancel": true,
+    "authentication": "none",
+    "controlledRequests": 1
+  },
+  "realArkEmbeddingsWithGenericManifest": {
+    "client": "ark",
+    "nativePanelColdWake": true,
+    "ready": true,
+    "providerToolCalls": 1,
+    "model": "doubao-embedding-vision-251215",
+    "embeddingDimensions": 1024,
+    "totalTokens": null,
+    "vectorSHA256": "5e343ba5516a06b213652c098ecfb1535c2acfe5d563b51d2dfbf12651ed465f",
+    "passed": true
+  },
+  "realArkOutputSummary": {
+    "model": "doubao-embedding-vision-251215",
+    "dimensions": 1024,
+    "firstFive": [
+      -0.0078125,
+      -0.043212890625,
+      0.0050048828125,
+      0.0478515625,
+      0.00086212158203125
+    ],
+    "usage": {}
+  },
+  "isolatedPackageUpgradeAndRollback": {
+    "previousBuild": 14,
+    "candidateBuild": 16,
+    "historicalAppBundle": true,
+    "freshInstall": true,
+    "checksumMismatchRejected": true,
+    "tamperedBundleRejected": true,
+    "runningAppGuard": true,
+    "restoredAfterFailedValidation": true,
+    "inPlaceUpgradeAndRollback": true,
+    "catalogSnapshotVerified": true,
+    "liveDatabaseAndMediaUnchanged": true,
+    "oneApplicationPath": true
+  },
+  "developmentDiskImage": {
+    "build": 16,
+    "variant": "development",
+    "file": "KeyPort-0.4.0-macOS-arm64-development.dmg",
+    "bytes": 50932402,
+    "sha256": "dcd28168b2e2a723a84dd928006cec90028e33e0130ba4de9358461c6c518a12",
+    "appFilesAndLinks": 850,
+    "sourceAndCopiedAppMatched": true,
+    "readOnlyMountVerified": true,
+    "applicationsLinkVerified": true,
+    "runtimeFromCopy": {
+      "mcpTools": [
+        "keyport_describe",
+        "keyport_invoke",
+        "keyport_list",
+        "keyport_resource_cancel",
+        "keyport_resource_capabilities",
+        "keyport_resource_spec",
+        "keyport_resource_status",
+        "keyport_resource_submit",
+        "keyport_resource_validate",
+        "keyport_result"
+      ],
+      "bundledNodeVersion": "v24.22.3"
+    },
+    "developerIDVerified": false,
+    "notarization": "not_submitted"
+  },
+  "freshCodexSession": {
+    "version": "0.171.0",
+    "tavilyOfficialDocUsed": true,
+    "runtimeSpecificationAndCapabilitiesRead": true,
+    "validatedSubmittedAndPolledViaMCP": true,
+    "nativePanelShown": true,
+    "tavilyRequestCancelledWithoutCredential": true,
+    "arkFreshSessionCompletionVerified": false,
+    "arkFreshSessionBlocker": "client_timeout_before_submit"
+  },
+  "installedGatewayIdentityAndKeychainUpgradeVerified": false,
+  "freshClaudeCodeSession": {
+    "version": "2.1.330",
+    "modelServiceHTTPStatus": 503,
+    "retriesObserved": 6,
+    "reachedProvisionSubmit": false
+  }
+}

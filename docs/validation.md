@@ -4,6 +4,26 @@
 
 **按负责人最新决定，改用其他真实 API 验证。** NLR 的带鉴权站点查询成功。QuickChart 的双 Agent 公网调用成功，PNG 经系统 Vision 解码得到 `keyport://api/studio-demo`。原定付费视频未交付，Vidu 查询返回 401，当前暂停。
 
+## v0.4.0 Resource Builder
+
+火山方舟实测使用通用 Manifest 调用多模态向量化接口。用户在原生面板录入凭证并确认，CLI 读到 `ready`，MCP 发送一次包含文本对象数组的请求。服务器返回 `doubao-embedding-vision-251215` 的 1024 维向量，回执保留前五项和完整向量的 SHA-256。此次只使用一条短文本，没有发送图片或视频。该次验收由复验脚本驱动，没有加入火山方舟专属 Adapter。 [接口文档](https://docs.volcengine.com/docs/ark/multimodal-vectorization-api?lang=zh) · [构建 16 验收回执](evidence/build-16-resource-builder.json)
+
+全新 Codex 会话曾自主读取 Tavily 官方文档，经 MCP 读取规范、校验并提交 Manifest，原生面板出现，Agent 查到待批准状态。该草案在提供凭证前取消。切换到火山方舟后，独立通用链路已取得真实结果，Codex 在同一新会话内从官方文档到拿到真实上游结果的试验遇到客户端请求超时。Claude Code 的独立新会话多次收到模型服务 HTTP 503，尚未到达资源提交。
+
+通过 41 项回归。独立原生窗口覆盖了前台未运行时自动唤醒、原有焦点保留、前台驻留时接收及取消申请。受控 HTTP 上游验证了嵌套 JSON、动态路径、查询数组、表单与各 HTTP 方法、响应类型检查、重定向拒绝和凭证回显阻断。DMG 通过挂载、包签名与随包 MCP 工具校验。用 v0.3.1 安装包在隔离目录完成文件级原位替换和回退。正式安装的原有钥匙串项在升级后的访问仍待校验。
+
+## v0.3.2 用量与额度
+
+经隔离 XPC 网关调用回环 HTTP 上的 Qwen2.5-0.5B-Instruct。CLI 与 MCP 两笔流式请求分别回报 42 个输入 Token 和 32 个输出 Token，同时记录到上游返回的缓存命中、网关实测首字和生成速度。把累计额度设置为已计量的 222 Token，重启网关后再次调用，CLI 返回 `token_quota_exceeded`，上游生成计数无变化。受控回归覆盖了跨日期与模型的额度累计、未确认额度的预留、日期筛选、定价及演示资源删除和撤销。
+
+用量统计以本机时区筛选日期。Token 额度按资源累计所有模型和文本操作的输入与输出，换日、重启和重新授权都保留累计值。达到阈值后，网关拒绝下一笔请求。剩余额度还会限制该次请求的输出上限，输入在请求完成后由上游计量，因此最后一笔可能越过阈值。已发出的请求若缺少完整用量，网关保留该次请求预留的额度。调整上限时会同时计入实测用量和这部分预留。先前版本只记录状态的调用继续计入次数，缺失的用量保持空值。
+
+费用只在官方 DeepSeek 端点的已知模型与用量字段可以匹配时估算，采用官网峰值单价，缓存输入和普通输入分别计价，金额仅作参考。其余渠道无匹配单价时留空。[DeepSeek 官方价格](https://api-docs.deepseek.com/quick_start/pricing/)
+
+阅读了 CC Switch 提交 `0663c0dadf0a86274c88fdd2421044c713ec5d37` 的请求日志表、模型协议计量解析和后端汇总代码。KeyPort 采用相同的逐笔计量与查询聚合分离原则，按 API Resource 分层，并归一化各协议的缓存口径。[请求日志表源码](https://github.com/farion1231/cc-switch/blob/0663c0dadf0a86274c88fdd2421044c713ec5d37/src/components/usage/RequestLogTable.tsx) · [解析源码](https://github.com/farion1231/cc-switch/blob/0663c0dadf0a86274c88fdd2421044c713ec5d37/src-tauri/src/proxy/usage/parser.rs) · [汇总代码](https://github.com/farion1231/cc-switch/blob/0663c0dadf0a86274c88fdd2421044c713ec5d37/src-tauri/src/services/usage_stats.rs)
+
+40 项回归通过。隔离桌面验证了渠道分组、模型明细、日期筛选、累计额度表单和删除演示资源。开发 DMG 通过只读挂载、复制和包签名校验。用公开 v0.3.1 安装包在临时目录完成原位替换、失败恢复和回退。正式网关的签名身份与既有钥匙串条目在升级后的兼容性仍待验证。[构建 15 验收记录](evidence/build-15-usage.json)
+
 ## v0.3.1 Agent 接入与网关恢复
 
 在独立应用标识、XPC 命名空间和数据目录中运行两代桌面。旧网关在原位替换后保持运行，新窗口在 4.93 秒内恢复资源列表。直接用 CLI 调用受控上游，确认升级前保存的合成钥匙串凭证及授权仍可用。再次移除隔离后台项并重开窗口，资源自动恢复。公开 v0.3.0 与候选 v0.3.1 的网关可执行文件逐字节一致。该开发预览同时避免了本轮只改桌面时重新签出后台身份。单独替换临时签名的后台可执行文件时曾触发 macOS 启动约束拒绝，后续变更网关需要重新验证签名和钥匙串。[Apple 对后台签名的说明](https://developer.apple.com/forums/thread/799910)
@@ -28,7 +48,7 @@ Codex、Claude Code 在两次独立的实测中经仅该次会话允许的 KeyPo
 
 Codex CLI 0.171.0 和 Claude Code 2.1.330 的两个新会话均产出 `report.mjs` 和 `report.json`。独立 Node 回放通过隔离转发器和实际签名 CLI 调网关，两次分别产生 73 和 24 个新 Token。报告中的文本与各次模型回复一致。Codex 沙箱内的直接 CLI 调用失败，获准的 MCP 路径成功。文件、输出和捕获的会话事件均通过本次合成凭证扫描。[双端回放和来源哈希](evidence/local-model-trial.json)
 
-构建 7 重跑同一链路，两款客户端的新会话和独立回放均成功。回放分别新增 19 和 22 个生成 Token。实测先收紧授权，验证原先的模型列表读取计入新的每日上限，恢复后再运行两个客户端。撤销后模型的生成计数保持不变。[构建 7 双端实测](evidence/build-7-local-model.json)
+构建 7 重跑同一链路，两款客户端的新会话和独立回放均成功。回放分别新增 19 和 22 个生成 Token。实测先收紧授权，验证原先的模型列表读取计入新的累计上限，恢复后再运行两个客户端。撤销后模型的生成计数保持不变。[构建 7 双端实测](evidence/build-7-local-model.json)
 
 先执行 `bash poc/scripts/verify.sh`。下载对应的 Apple Silicon 运行时和 GGUF 文件后执行下列命令。可加 `--probe-only` 跳过客户端。试验只同步独立项目的 Skill，对 Codex 的调用许可限本次沙箱会话和两项工具。
 

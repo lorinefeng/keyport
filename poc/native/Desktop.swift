@@ -97,7 +97,6 @@ private struct ActionIcon: View {
     @Published var catalog = [Object]()
     @Published var pending = [Object]()
     @Published var grants = [Object]()
-    @Published var audit = [Object]()
     @Published private(set) var gatewayRegistration: GatewayRegistration?
     @Published private(set) var online = false
     @Published private(set) var hasLoadedCatalog = false
@@ -150,7 +149,6 @@ private struct ActionIcon: View {
                 self.catalog = (value["catalog"] as? Object)?["resources"] as? [Object] ?? []
                 self.pending = value["pending"] as? [Object] ?? []
                 self.grants = value["grants"] as? [Object] ?? []
-                self.audit = value["audit"] as? [Object] ?? []
             }
         }
     }
@@ -272,16 +270,20 @@ private struct DirectAccessEditor: View {
     let operations: [String]
     let currentExpiry: Int?
     let finish: () -> Void
+    let pendingID: String?
     @State private var selected: Set<String>
     @State private var duration: Int
     @State private var limit: String
+    @State private var tokenLimitText: String
     @State private var saving = false
     @State private var problem = ""
 
-    init(model: Model, uri: String, resource: Object, finish: @escaping () -> Void) {
+    init(model: Model, uri: String, resource: Object, pendingID: String? = nil,
+         requestedOperation: String? = nil, finish: @escaping () -> Void) {
         self.model = model
         self.uri = uri
         self.finish = finish
+        self.pendingID = pendingID
         name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
         let available = (resource["operations"] as? [Object] ?? [])
             .compactMap { $0["name"] as? String }.filter { $0 != "createVideo" }
@@ -290,18 +292,27 @@ private struct DirectAccessEditor: View {
         let expiry = settings?["expiresAt"] as? Int
         let unexpired = expiry.flatMap { $0 > now() ? $0 : nil }
         currentExpiry = unexpired
-        _selected = State(initialValue:Set(settings?["operations"] as? [String] ?? available).intersection(available))
+        let defaults = requestedOperation.map { [$0,"models"] } ?? available
+        let previous = settings?["operations"] as? [String] ?? defaults
+        _selected = State(initialValue:Set(previous + (requestedOperation.map { [$0] } ?? [])).intersection(available))
         _duration = State(initialValue:unexpired != nil ? -1 : (expiry != nil ? 86400 : 0))
         _limit = State(initialValue:(settings?["dailyLimit"] as? Int).map(String.init) ?? "")
+        _tokenLimitText = State(initialValue:(settings?["tokenLimit"] as? Int).map(String.init) ?? "")
     }
 
     private var dailyLimit: Int? { Int(trimmed(limit)) }
+    private var tokenLimit: Int? { Int(trimmed(tokenLimitText)) }
+    private var metersSelected: Bool { selected.contains("chat") || selected.contains("chatStream") }
     private var canSave: Bool {
-        !saving && !selected.isEmpty && (trimmed(limit).isEmpty || dailyLimit.map { (1...120).contains($0) } == true)
+        let validTokens = tokenLimit.map { (1...1_000_000_000).contains($0) } == true
+        return !saving && !selected.isEmpty &&
+            (trimmed(limit).isEmpty || dailyLimit.map { (1...120).contains($0) } == true) &&
+            (pendingID == nil || (metersSelected && validTokens)) &&
+            (!metersSelected || trimmed(tokenLimitText).isEmpty || validTokens)
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("直接授权").font(.title2.weight(.semibold))
+            Text(pendingID == nil ? "设置授权范围" : "允许，但规定用量范围").font(.title2.weight(.semibold))
             Text(name).font(.subheadline).foregroundStyle(.secondary)
             Form {
                 Section("允许的操作") {
@@ -328,6 +339,14 @@ private struct DirectAccessEditor: View {
                 } footer: {
                     Text("权限适用于同一登录用户的本机程序。次数按 UTC 日累计。")
                 }
+                if metersSelected {
+                    Section {
+                        TextField("累计 Token 上限",text:$tokenLimitText,prompt:Text(pendingID == nil ? "不限" : "例如 10000"))
+                            .monospacedDigit()
+                    } footer: {
+                        Text("累计此资源的输入和输出 Token，跨模型和日期。达到上限后拦截下一次请求。最后一笔可能超过阈值，未确认的用量会保留额度。")
+                    }
+                }
             }.formStyle(.grouped).disabled(saving)
             if !problem.isEmpty { Label(problem,systemImage:"exclamationmark.circle").foregroundStyle(.red).font(.callout) }
             HStack {
@@ -342,13 +361,17 @@ private struct DirectAccessEditor: View {
     private func save() {
         var options: Object = ["operations":operations.filter { selected.contains($0) }]
         options["dailyLimit"] = dailyLimit
+        if metersSelected { options["tokenLimit"] = tokenLimit }
         if duration == -1 { options["expiresAt"] = currentExpiry }
         else if duration > 0 { options["expiresAt"] = now() + duration }
         saving = true
         problem = ""
         model.send(["action":"access","uri":uri,"enabled":true,"options":options]) { ok in
             saving = false
-            if ok { finish() }
+            if ok {
+                if let pendingID { model.send(["action":"approve","id":pendingID]) }
+                finish()
+            }
             else { problem = model.note; model.note = "" }
         }
     }
@@ -540,6 +563,9 @@ private struct ResourceInspector: View {
                 }
                 Button("设置授权范围") { editingAccess = true }.disabled(needsRecovery || hasChanges)
             }
+            if let limit = (saved["localAccessSettings"] as? Object)?["tokenLimit"] as? Int {
+                Text("累计上限 \(limit.formatted()) Token").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 if needsRecovery {
                     Button("恢复钥匙串访问") {
@@ -663,15 +689,14 @@ private struct ResourceInspector: View {
     @State private var resourceEditor: CatalogEntry?
     @State private var actionMenuURI = ""
     @State private var usageURI = ""
-    @State private var usageTitle = ""
-    @State private var resourceUsage: Result<Object,Error>?
+    @State private var limitedApproval: CatalogEntry?
     @State private var testFeedback: (text: String, success: Bool)?
     @State private var testModels: [String]?
     @FocusState private var connectionFocus: ConnectionField?
     private enum ConnectionField { case address, key }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let libraryPages = [("资源","square.stack")]
-    private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("调用记录","list.bullet.rectangle"), ("设置","gearshape")]
+    private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("用量统计","list.bullet.rectangle"), ("设置","gearshape")]
     var accent: Color { appearance == .dark ? Color(red:0.35,green:0.75,blue:0.65) : Color(red:0.06,green:0.38,blue:0.31) }
     var lineColor: Color { .primary.opacity(appearance == .dark ? 0.12 : 0.09) }
     var panelColor: Color { Color(nsColor:.controlBackgroundColor) }
@@ -690,7 +715,7 @@ private struct ResourceInspector: View {
                             switch tab {
                             case "资源": resources
                             case "授权": approvals
-                            case "调用记录": history
+                            case "用量统计": history
                             case "设置":
                                 ReleaseSettingsView(preferences:settings,updates:updates,accent:accent)
                             default: integrations
@@ -748,12 +773,20 @@ private struct ResourceInspector: View {
         .frame(minWidth:800,minHeight:530)
         .onReceive(timer) { _ in model.refresh() }
         .onAppear {
-            if !["资源","Agent 接入","授权","调用记录","设置"].contains(tab) { tab = "资源" }
+            if tab == "调用记录" { tab = "用量统计" }
+            if !["资源","Agent 接入","授权","用量统计","设置"].contains(tab) { tab = "资源" }
             model.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
             model.refresh()
             if tab == "Agent 接入" { model.detectAgents() }
+        }
+        .sheet(item:$limitedApproval) { item in
+            DirectAccessEditor(model:model,uri:item.uri,resource:item.value,
+                               pendingID:item.value["pendingID"] as? String,
+                               requestedOperation:item.value["requestedOperation"] as? String) {
+                limitedApproval = nil
+            }.frame(width:460,height:510).tint(accent)
         }
         .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
             Button("删除",role:.destructive,action:removeResource)
@@ -843,7 +876,7 @@ private struct ResourceInspector: View {
 
     var pageHeader: some View {
         HStack(alignment:.center,spacing:14) {
-            Text(tab == "资源" ? "API 资源" : (!usageURI.isEmpty && tab == "调用记录" ? "调用用量" : tab))
+            Text(tab == "资源" ? "API 资源" : tab)
                 .font(.system(size:25,weight:.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
@@ -1079,14 +1112,14 @@ private struct ResourceInspector: View {
                 Button { setResourceEditor(CatalogEntry(uri:uri,value:resource)) } label: {
                     ActionIcon("pencil",fallback:"pencil")
                 }.buttonStyle(ResourceActionStyle(accent:accent,outline:false)).help("编辑资源").accessibilityLabel("编辑 " + name)
-                Button { actionMenuURI = uri } label: {
+            }
+            Button { actionMenuURI = uri } label: {
                     ActionIcon("ellipsis",fallback:"ellipsis.circle")
                 }.buttonStyle(ResourceActionStyle(accent:accent,outline:false)).help("更多操作").accessibilityLabel("资源选项 " + name)
                     .popover(isPresented:Binding(get:{ actionMenuURI == uri },set:{ if !$0 { actionMenuURI = "" } }),
                              arrowEdge:.bottom) {
-                        resourceActions(uri,name:name)
+                        resourceActions(uri)
                     }
-            }
         }.padding(.horizontal,14).padding(.vertical,13)
             .background(selectedResource == uri ? accent.opacity(0.08) : .clear)
     }
@@ -1123,9 +1156,9 @@ private struct ResourceInspector: View {
             }
         }
     }
-    func resourceActions(_ uri: String,name: String) -> some View {
+    func resourceActions(_ uri: String) -> some View {
         VStack(alignment:.leading,spacing:1) {
-            quickAction("测试连接",symbol:"bolt.horizontal.circle") {
+            if uri != demoURI { quickAction("测试连接",symbol:"bolt.horizontal.circle") {
                 rowTest[uri] = "正在测试连接…"
                 model.request(["action":"testConnection","uri":uri]) { result in
                     switch result {
@@ -1134,7 +1167,8 @@ private struct ResourceInspector: View {
                     }
                 }
             }
-            quickAction("查询用量",symbol:"chart.bar") { showUsage(uri,name:name) }
+            }
+            quickAction("查询用量",symbol:"chart.bar") { showUsage(uri) }
             Divider().padding(.vertical,3)
             quickAction("删除",symbol:"trash",color:.red) { retiringURI = uri; retireVisible = true }
         }.padding(6).frame(width:164)
@@ -1151,14 +1185,9 @@ private struct ResourceInspector: View {
                 .contentShape(Rectangle())
         }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
     }
-    func showUsage(_ uri: String,name: String) {
-        navigate("调用记录")
+    func showUsage(_ uri: String) {
+        navigate("用量统计")
         usageURI = uri
-        usageTitle = name
-        resourceUsage = nil
-        model.request(["action":"resourceUsage","uri":uri]) { result in
-            if usageURI == uri { resourceUsage = result }
-        }
     }
     func shareCredential(_ resource: Object, uri: String) {
         showCreate(true)
@@ -1365,6 +1394,17 @@ private struct ResourceInspector: View {
                         HStack {
                             Button("批准此请求") { model.send(["action":"approve","id":id,"quoteConfirmed":quote]); quote = false }
                                 .buttonStyle(.borderedProminent).tint(accent)
+                            if request["kind"] as? String == "invoke",
+                               ["chat","chatStream"].contains(request["operation"] as? String ?? ""),
+                               let uri = request["uri"] as? String,
+                               let resource = model.catalog.first(where:{ $0["uri"] as? String == uri }) {
+                                Button("允许，但规定用量范围") {
+                                    var value = resource
+                                    value["pendingID"] = id
+                                    value["requestedOperation"] = request["operation"]
+                                    limitedApproval = CatalogEntry(uri:uri,value:value)
+                                }
+                            }
                             Button("拒绝") { model.send(["action":"reject","id":id]) }
                         }
                     }
@@ -1392,70 +1432,18 @@ private struct ResourceInspector: View {
     }
 
     var history: some View {
-        let usage = try? resourceUsage?.get()
-        let records = usageURI.isEmpty ? model.audit : usage?["audit"] as? [Object] ?? []
-        return VStack(alignment:.leading,spacing:8) {
-            if !usageURI.isEmpty {
-                HStack {
-                    Text(usageTitle).font(.headline)
-                    Spacer()
-                    Button("全部调用记录") { navigate("调用记录") }
+        CallUsageDashboard(model:model,selectedURI:$usageURI,accent:accent,operationName:operationTitle,statusName:callStatus) { entry in
+            AnyView(Menu {
+                Button("复制诊断") { copyDiagnostics(entry) }
+                if let file = entry["file"] as? String {
+                    Button("打开产物") { NSWorkspace.shared.open(URL(fileURLWithPath:file)) }
                 }
-                if case .failure(let error)? = resourceUsage { feedback(failure(error)["error"] as? String ?? "无法读取用量",success:false) }
-                if resourceUsage == nil { ProgressView().controlSize(.small) }
-                if let summaries = usage?["summary"] as? [Object], !summaries.isEmpty {
-                    panel {
-                        VStack(alignment:.leading,spacing:6) {
-                            ForEach(summaries.indices,id:\.self) { index in
-                                let total = summaries[index]
-                                HStack {
-                                    Text(operationTitle(total["operation"] as? String ?? ""))
-                                    Text(total["status"] as? String ?? "").foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(total["count"] as? Int ?? 0) 次").monospacedDigit()
-                                }.font(.callout)
-                            }
-                        }
-                    }
+                if let id = originalGrant(for:entry) {
+                    Button("查询原任务") { model.send(["action":"recover","id":id]) }
                 }
-            }
-            if records.isEmpty && (usageURI.isEmpty || usage != nil) {
-                emptyState("暂无调用记录","资源被实际调用后，结果会显示在这里。")
-            }
-            ForEach(records.indices,id:\.self) { index in
-                let entry = records[index]
-                panel {
-                    VStack(alignment:.leading,spacing:5) {
-                        HStack {
-                            Text(operationTitle(entry["operation"] as? String ?? "调用")).font(.headline)
-                            Spacer()
-                            Text(callStatus(entry)).font(.caption).foregroundStyle(.secondary)
-                            if let time = entry["at"] as? Double {
-                                Text(Date(timeIntervalSince1970:time),format:.dateTime.month().day().hour().minute())
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(entry["uri"] as? String ?? "").font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary)
-                        if let reason = entry["reason"] as? String { Text(reason).font(.caption) }
-                        HStack(spacing:10) {
-                            if let credits = entry["credits"] as? Int { Text("\(credits) 积分").font(.caption) }
-                            if let task = entry["task"] as? String { Text("任务 " + task).font(.caption.monospaced()) }
-                            Spacer()
-                            if let file = entry["file"] as? String {
-                                Button("打开产物") { NSWorkspace.shared.open(URL(fileURLWithPath:file)) }
-                            }
-                            if let id = originalGrant(for:entry) {
-                                Button("查询原任务") {
-                                    model.send(["action":"recover","id":id]) { ok in
-                                        if ok, !usageURI.isEmpty { showUsage(usageURI,name:usageTitle) }
-                                    }
-                                }
-                            }
-                            Button("复制诊断") { copyDiagnostics(entry) }
-                        }
-                    }
-                }
-            }
+            } label: {
+                Image(systemName:"ellipsis")
+            }.menuIndicator(.hidden).fixedSize().accessibilityLabel("调用详情菜单"))
         }
     }
 
@@ -1740,7 +1728,6 @@ private struct ResourceInspector: View {
     }
     func navigate(_ page: String) {
         usageURI = ""
-        resourceUsage = nil
         tab = page
         model.note = ""
     }
@@ -1772,6 +1759,8 @@ private struct ResourceInspector: View {
 @MainActor final class KeyPortLifecycle: NSObject, NSApplicationDelegate {
     weak var catalogWindow: NSWindow?
     private var closeObserver: NSObjectProtocol?
+    let provisioning = ProvisioningPanelCoordinator()
+    private var hideCatalogOnLaunch = CommandLine.arguments.contains("--keyport-provisioning")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let icon = NSImage(contentsOf:assets.appendingPathComponent("AppIcon.icns")) {
@@ -1780,8 +1769,12 @@ private struct ResourceInspector: View {
         NSApp.appearance = DesktopSettings.shared.appearance.nativeAppearance
         DesktopSettings.shared.refreshLogin()
         KeyPortUpdates.shared.start()
+        provisioning.start()
     }
-    func applicationDidBecomeActive(_ notification: Notification) { DesktopSettings.shared.refreshLogin() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        DesktopSettings.shared.refreshLogin()
+        provisioning.refresh()
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         sender.setActivationPolicy(.regular)
         return true
@@ -1795,6 +1788,13 @@ private struct ResourceInspector: View {
         catalogWindow = window
         window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = true
+        if hideCatalogOnLaunch {
+            hideCatalogOnLaunch = false
+            // SwiftUI 完成场景初始展示后再隐藏目录，只保留非激活的审批面板。
+            DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(250)) {
+                if !NSApp.isActive { window.orderOut(nil) }
+            }
+        }
         closeObserver = NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:window,queue:.main) { _ in
             Task { @MainActor in
                 if DesktopSettings.shared.closeToMenuBar { NSApp.setActivationPolicy(.accessory) }
@@ -1836,11 +1836,12 @@ private struct CatalogWindowReader: NSViewRepresentable {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width:990,height:625)
-        MenuBarExtra { Tray(model:model) } label: { menuLogo.accessibilityLabel("KeyPort") }
+        MenuBarExtra { Tray(model:model,showProvisioning:lifecycle.provisioning.showPending) } label: { menuLogo.accessibilityLabel("KeyPort") }
     }
 }
 struct Tray: View {
     @ObservedObject var model: Model
+    let showProvisioning: () -> Void
     @Environment(\.openWindow) var openWindow
     var body: some View {
         Text(model.status).onAppear { model.refresh() }
@@ -1849,6 +1850,7 @@ struct Tray: View {
             openWindow(id:"catalog")
             NSApp.activate(ignoringOtherApps:true)
         }
+        Button("查看资源申请",action:showProvisioning)
         Button("退出前台") { NSApplication.shared.terminate(nil) }
     }
 }

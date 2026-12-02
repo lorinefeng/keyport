@@ -40,8 +40,8 @@ enum ReleaseInfo {
     static let repository = URL(string:"https://github.com/lorinefeng/keyport")!
     static let releases = repository.appendingPathComponent("releases")
     static let changelog = repository.appendingPathComponent("blob/main/CHANGELOG.md")
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.1"
-    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "14"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.0"
+    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "16"
 }
 
 enum DesktopAppearance: String, CaseIterable {
@@ -113,7 +113,9 @@ enum DesktopAppearance: String, CaseIterable {
     private(set) var terminatingForUpdate = false
     private var started = false
     private var foundNone = false
-    private var editingFinished = true
+    private var resourceEditorFinished = true
+    private var provisioningVisible = false
+    private var editingFinished: Bool { resourceEditorFinished && !provisioningVisible }
     private var pendingRelaunch: (() -> Void)?
     private var readinessTask: Task<Void,Never>?
 
@@ -176,8 +178,17 @@ enum DesktopAppearance: String, CaseIterable {
     }
 
     func setEditingFinished(_ finished: Bool) {
-        editingFinished = finished
-        if !finished && pendingRelaunch != nil { message = "更新已下载，编辑结束后重启" }
+        resourceEditorFinished = finished
+        editingStateChanged()
+    }
+
+    func setProvisioningVisible(_ visible: Bool) {
+        provisioningVisible = visible
+        editingStateChanged()
+    }
+
+    private func editingStateChanged() {
+        if !editingFinished && pendingRelaunch != nil { message = "更新已下载，编辑结束后重启" }
         checkRelaunchReadiness()
     }
 

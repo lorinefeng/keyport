@@ -64,7 +64,8 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
 }
 static int transfer(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                     const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status,
-                    void *context, kp_stream_receiver receiver) {
+                    void *context, kp_stream_receiver receiver, const char *method, size_t body_length,
+                    const char *content_type, int *response_format) {
     struct endpoint_target target = {.port = bound_port};
     if ((fixture_socket && bound_port) || (bound_ip && !bound_port) || !kp_target_query_allowed(url)) return -1;
     if (bound_ip) {
@@ -98,7 +99,8 @@ static int transfer(const char *url, const char *header, const char *body, const
         }
     }
     if (body) {
-        struct curl_slist *added = curl_slist_append(headers, "Content-Type: application/json");
+        struct curl_slist *added = curl_slist_append(headers, content_type ?
+            content_type : "Content-Type: application/json");
         if (!added) {
             curl_slist_free_all(headers);
             curl_easy_cleanup(c);
@@ -121,11 +123,29 @@ static int transfer(const char *url, const char *header, const char *body, const
         curl_easy_setopt(c, CURLOPT_OPENSOCKETDATA, bound_port ? &target : NULL);
     }
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
-    if (body) curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
+    if (body) {
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_length);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
+    }
+    if (method) {
+        if (!strcmp(method, "HEAD")) curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method);
+    }
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, append);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &buf);
     CURLcode rc = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, status);
+    if (response_format) {
+        char *type = NULL;
+        curl_easy_getinfo(c, CURLINFO_CONTENT_TYPE, &type);
+        size_t len = type ? strcspn(type, "; ") : 0;
+        *response_format = 0;
+        if (len == 10 && !strncasecmp(type,"text/plain",len)) *response_format = 2;
+        if ((len == 16 && !strncasecmp(type,"application/json",len)) ||
+            (len > 17 && !strncasecmp(type,"application/",12) && !strncasecmp(type + len - 5,"+json",5))) {
+            *response_format = 1;
+        }
+    }
     curl_slist_free_all(headers);
     curl_easy_cleanup(c);
     if (out) *out = buf.data;
@@ -134,9 +154,17 @@ static int transfer(const char *url, const char *header, const char *body, const
 }
 int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status) {
-    return transfer(url, header, body, fixture_socket, limit, bound_ip, bound_port, out, length, status, NULL, NULL);
+    return transfer(url, header, body, fixture_socket, limit, bound_ip, bound_port, out, length, status,
+                    NULL, NULL, NULL, body ? strlen(body) : 0, NULL, NULL);
+}
+int kp_http_request(const char *url, const char *header, const char *method, const unsigned char *body, size_t body_length,
+                    const char *content_type, const char *bound_ip, unsigned short port, size_t limit,
+                    unsigned char **out, size_t *length, long *status, int *response_format) {
+    return transfer(url, header, (const char *)body, NULL, limit, bound_ip, port, out, length, status,
+                    NULL, NULL, method, body_length, content_type, response_format);
 }
 int kp_stream(const char *url, const char *header, const char *body, size_t limit, const char *bound_ip, unsigned short port,
               void *context, kp_stream_receiver receiver, long *status) {
-    return transfer(url, header, body, NULL, limit, bound_ip, port, NULL, NULL, status, context, receiver);
+    return transfer(url, header, body, NULL, limit, bound_ip, port, NULL, NULL, status, context, receiver,
+                    NULL, body ? strlen(body) : 0, NULL, NULL);
 }

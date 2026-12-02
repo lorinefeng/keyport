@@ -11,6 +11,7 @@
 | [安装指南](install.md) | 如何安装、升级、还原和卸载？ |
 | [macOS 分发与公证](distribution.md) | 如何制作磁盘映像、核验 Developer ID 并提交公证？ |
 | [资源协议](resource-protocol.md) | Agent 如何发现、调用和读取结果？ |
+| [Resource Builder 与 Manifest](resource-manifest.md) | 如何从 API 文档生成定义、批准资源并复验？ |
 | [上游源码报告](upstream.md) | 哪些代码能带进产品，哪些只值得参考，各自受什么许可约束？ |
 | [架构与威胁模型](architecture.md) | 资源、端点、凭证和授权如何关联？关闭应用后谁负责执行？ |
 | [原始目标差距清单](gap-audit.md) | 哪些功能缺失、未完善或缺少真实验收？ |

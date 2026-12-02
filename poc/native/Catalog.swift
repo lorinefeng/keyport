@@ -105,10 +105,9 @@ enum ModelWire: String {
         return rows.compactMap { $0[id] as? String }
     }
 
-    func chatRequest(_ resource: Object, _ input: Object) throws -> (path: String, body: Object) {
+    func chatRequest(_ resource: Object, _ input: Object, limit: Int = modelOutputLimit) throws -> (path: String, body: Object) {
         let requested = try field(input,"model")
         let prompt = try field(input,"prompt")
-        let limit = modelOutputLimit
         let messages = [["role":"user","content":prompt]]
         let path = pathBase(resource) + chatPath
         switch self {

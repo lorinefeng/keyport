@@ -6,6 +6,17 @@ let verbSchemas: [(String,String,[String],Object)] = [
     ("invoke","调用指定操作；需要批准时返回 ticket",["uri","operation","input"],["uri":["type":"string"],"operation":["type":"string"],"input":["type":"object"]]),
     ("result","读取该提案或调用的结果",["ticket"],["ticket":["type":"string"]])
 ]
+private let manifestArgument: Object = ["type":"object"]
+private let identifierArgument: Object = ["type":"string","format":"uuid"]
+private let provisionSchemas: [(String,String,String,[String],Object)] = [
+    ("spec","provisionSpec","读取 Resource Manifest 规范、示例和运行规则",[],[:]),
+    ("capabilities","provisionCapabilities","查询 Manifest 支持的协议、格式和限制",[],[:]),
+    ("validate","provisionValidate","离线校验 Resource Manifest 并返回字段诊断",["manifest"],["manifest":manifestArgument]),
+    ("submit","provisionSubmit","提交待用户确认的 Manifest。请勿提供凭证。重试时沿用 requestID",
+     ["manifest","requestID"],["manifest":manifestArgument,"requestID":identifierArgument]),
+    ("status","provisionStatus","按票据查询资源申请状态",["ticket"],["ticket":identifierArgument]),
+    ("cancel","provisionCancel","取消尚未批准的资源申请",["ticket"],["ticket":identifierArgument])
+]
 func serveMCP() {
     while let line = readLine() {
         var id: Any = NSNull()
@@ -23,15 +34,17 @@ func serveMCP() {
                 result = ["protocolVersion":versions.contains(requested) ? requested : versions[0],"capabilities":["tools":Object()],"serverInfo":["name":"keyport","version":"0.1"]]
             case "ping": result = [:]
             case "tools/list":
-                result = ["tools":verbSchemas.map { name, desc, required, props -> Object in
+                let tools = verbSchemas + provisionSchemas.map { ("resource_" + $0.0,$0.2,$0.3,$0.4) }
+                result = ["tools":tools.map { name, desc, required, props -> Object in
                     ["name":"keyport_" + name,"description":desc,"inputSchema":["type":"object","properties":props,"required":required,"additionalProperties":false] as Object]
                 }]
             case "tools/call":
                 let params = msg["params"] as? Object ?? [:]
                 let name = try fieldCLI(params,"name")
-                guard let schema = verbSchemas.first(where:{ "keyport_" + $0.0 == name }) else { throw Failure("未知工具") }
+                guard let action = verbSchemas.first(where:{ "keyport_" + $0.0 == name })?.0 ??
+                        provisionSchemas.first(where:{ "keyport_resource_" + $0.0 == name })?.1 else { throw Failure("未知工具") }
                 var args = params["arguments"] as? Object ?? [:]
-                args["action"] = schema.0
+                args["action"] = action
                 do {
                     var progress: ((Object) -> Void)?
                     if args["operation"] as? String == "chatStream",
@@ -68,6 +81,33 @@ func fieldCLI(_ object: Object,_ key: String) throws -> String {
     guard let value = object[key] as? String else { throw Failure("缺少字段") }
     return value
 }
+private func readManifest(_ source: String) throws -> Object {
+    let file = source == "-" ? FileHandle.standardInput : try FileHandle(forReadingFrom:URL(fileURLWithPath:source))
+    defer { if source != "-" { try? file.close() } }
+    var buffer = Data()
+    let limit = 24 * 1024
+    while let chunk = try file.read(upToCount:limit - buffer.count + 1), !chunk.isEmpty {
+        buffer.append(chunk)
+        try require(buffer.count <= limit,"Manifest 超出 24 KiB")
+    }
+    return try decode(buffer)
+}
+private func resourceCommand(_ args: [String]) throws -> Object {
+    guard args.count >= 2, let command = provisionSchemas.first(where:{ $0.0 == args[1] }) else {
+        throw Failure("用法：keyport resource spec | capabilities | validate FILE|- | submit FILE|- --request-id UUID | status TICKET | cancel TICKET")
+    }
+    var message: Object = ["action":command.1]
+    switch (command.0,args.count) {
+    case ("spec",2),("capabilities",2): break
+    case ("validate",3): message["manifest"] = try readManifest(args[2])
+    case ("submit",5) where args[3] == "--request-id":
+        message["manifest"] = try readManifest(args[2])
+        message["requestID"] = args[4]
+    case ("status",3),("cancel",3): message["ticket"] = args[2]
+    default: throw Failure("Resource Builder 参数不完整。运行 keyport resource 查看用法。")
+    }
+    return message
+}
 @main struct CLI {
     static func main() {
         do {
@@ -75,6 +115,7 @@ func fieldCLI(_ object: Object,_ key: String) throws -> String {
             var msg: Object
             switch (args.first ?? "",args.count) {
             case ("mcp",1): serveMCP(); return
+            case ("resource",_): msg = try resourceCommand(args)
             case ("stream",3):
                 msg = ["action":"invoke","uri":args[1],"operation":"chatStream","input":try decode(Data(args[2].utf8))]
                 let result = try rpc(msg,progress:printJSON)
@@ -89,7 +130,7 @@ func fieldCLI(_ object: Object,_ key: String) throws -> String {
                 let url = URL(fileURLWithPath:args[4])
                 let source = try String(contentsOf:url,encoding:.utf8)
                 msg = ["action":"propose","uri":args[1],"operation":args[2],"input":try decode(Data(args[3].utf8)),"source":source]
-            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON] | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | mcp")
+            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON] | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | mcp")
             }
             print(String(decoding:try bytes(rpc(msg)),as:UTF8.self))
         } catch {

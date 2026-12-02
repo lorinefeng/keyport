@@ -45,10 +45,13 @@ parser.add_argument("--custom-discovery", action="store_true", help="通过普�
 parser.add_argument("--client", choices=("codex", "claude"), action="append", help="单独复验指定客户端")
 parser.add_argument("--llama-server", type=Path, help="可选的本地 llama-server 可执行文件")
 parser.add_argument("--model-file", type=Path, help="与 --llama-server 一起使用的本地 GGUF 模型")
+parser.add_argument("--token-budget", action="store_true", help="复验真实模型的用量和 CLI 额度拦截")
 parser.add_argument("--evidence", type=Path, required=True)
 args = parser.parse_args()
 if bool(args.llama_server) != bool(args.model_file):
     parser.error("--llama-server 和 --model-file 需要一起提供")
+if args.token_budget and not args.llama_server:
+    parser.error("--token-budget 需要本地模型")
 
 
 def run(command, **options):
@@ -248,7 +251,7 @@ def compile_trial(root):
     command = ["swiftc", "-O", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "Wire.swift"]
     network = ["-import-objc-header", "Bridge.h", str(base / ".build/network.o"),
                str(base / ".build/onecli-core/release/libkeyport_onecli.a"), "-lcurl", "-lsqlite3"]
-    daemon = ["Catalog.swift", "Resources.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
+    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "Provisioning.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
               "GatewayDispatch.swift", "Daemon.swift"]
     for binary, sources in [("keyportd", network + daemon), ("keyport-cli", ["CLI.swift"]), ("KeyPort", ["../tests/TrialAdmin.swift"])]:
         run(command + sources + ["-o", str(mac / binary)], cwd=base / "poc/native")
@@ -602,6 +605,26 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             assert any(item["operation"] == "models" and item["count"] >= 2 for item in usage["summary"])
             assert all(item["uri"] == uri for item in usage["audit"])
             probe["resourceInspector"] = {"savedConnectionReturnedModelIDs":True, "usageIsScopedToResource":True}
+            if args.token_budget:
+                streams = [r for r in usage["audit"] if r["operation"] == "chatStream"]
+                assert len(streams) >= 2 and all(r["model"] == "stock-room" and r["inputTokens"] > 0
+                    and r["outputTokens"] > 0 and r["firstTokenMS"] > 0 and r["tokensPerSecond"] > 0 for r in streams)
+                limit = sum(r.get("inputTokens",0) + r.get("outputTokens",0) for r in usage["audit"])
+                admin({"action":"access","uri":uri,"enabled":True,
+                       "options":{"operations":["models","chatStream"],"tokenLimit":limit}})
+                try:
+                    run(["launchctl","kickstart","-k",domain + "/" + label])
+                    before_tokens = model.tokens()
+                    blocked = subprocess.run([cli,"stream",uri,json.dumps({"model":"stock-room","prompt":"Try one more."})],
+                                             capture_output=True,text=True,timeout=15)
+                    assert blocked.returncode != 0 and json.loads(blocked.stderr)["code"] == "token_quota_exceeded"
+                    assert model.tokens() == before_tokens and not blocked.stdout
+                    probe["tokenBudget"] = {"scope":"resource_lifetime", "limit":limit,
+                                            "gatewayUsageAtRejection":limit, "upstreamGeneratedTokens":before_tokens,
+                                            "cliRejectionCode":"token_quota_exceeded", "noNewGeneration":True,
+                                            "meteredStreams":streams}
+                finally:
+                    admin({"action":"access","uri":uri,"enabled":True})
             probe["customURLDiscoveryVerified"] = args.custom_discovery
             probe["keychainRecovery"] = {"afterRestart": True, "existingAuthorizationPreserved": True,
                                          "silentReadVerified": True}

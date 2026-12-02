@@ -4,6 +4,7 @@ private final class ChatStream {
     let secret: String
     let credentialPatterns: [Data]
     let emit: (Object) -> Void
+    let meter: ModelCallMeter?
     var incomplete = Data()
     var event = [String]()
     var tail = Data()
@@ -11,12 +12,13 @@ private final class ChatStream {
     var finished = false
     var error: Error?
 
-    init(secret: String, emit: @escaping (Object) -> Void) {
+    init(secret: String, meter: ModelCallMeter?, emit: @escaping (Object) -> Void) {
         self.secret = secret
         var values = [secret, Data(secret.utf8).base64EncodedString()]
         if let encoded = secret.addingPercentEncoding(withAllowedCharacters:.alphanumerics) { values.append(encoded) }
         credentialPatterns = values.filter { !$0.isEmpty }.map { Data($0.utf8) }
         self.emit = emit
+        self.meter = meter
     }
 
     func accept(_ data: Data) throws {
@@ -42,8 +44,13 @@ private final class ChatStream {
         if value == "[DONE]" { finished = true; return }
         let event = try verifiedJSON(Data(value.utf8),secret:secret)
         if event["error"] != nil { throw Failure("上游模型中断了流式输出",code:"upstream_stream") }
+        meter?.receive(event,wire:.chat)
         guard let choice = (event["choices"] as? [Object])?.first else { return }
-        let part = (choice["delta"] as? Object)?["content"] as? String ?? ""
+        let delta = choice["delta"] as? Object
+        let part = delta?["content"] as? String ?? ""
+        if !part.isEmpty || !(delta?["reasoning_content"] as? String ?? "").isEmpty {
+            meter?.sawOutput(visible:!part.isEmpty)
+        }
         if !part.isEmpty {
             try require(!finished,"模型流在完成后仍发送内容")
             tail.append(Data(part.utf8))
@@ -68,6 +75,7 @@ private final class ChatStream {
 }
 
 func modelStream(_ resource: Object, _ request: (path:String,body:Object), secret: String,
+                 meter: ModelCallMeter? = nil,
                  emit: @escaping (Object) -> Void) throws -> Object {
     let base = try field(resource,"origin") + request.path
     let endpoint = try CustomEndpoint(base)
@@ -76,8 +84,9 @@ func modelStream(_ resource: Object, _ request: (path:String,body:Object), secre
     let header = try query || resource["authKind"] as? String == "none" ? nil : authHeader(resource,secret)
     var body = request.body
     body["stream"] = true
+    if meter != nil { body["stream_options"] = ["include_usage":true] }
     let payload = String(decoding:try bytes(body),as:UTF8.self)
-    let stream = ChatStream(secret:secret,emit:emit)
+    let stream = ChatStream(secret:secret,meter:meter,emit:emit)
     var status = 0
     let receiver: kp_stream_receiver = { context, pointer, size in
         guard let context, let pointer else { return 0 }

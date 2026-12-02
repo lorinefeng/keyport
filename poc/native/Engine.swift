@@ -26,6 +26,7 @@ final class Engine {
     }
     let transport: Transport
     let db: Store, vault: Vault, root: URL
+    let provisionTime: () -> Int
     let grantCancellation = GrantCancellation()
     let runtime: URL
     let fixtureSecret = UUID().uuidString + UUID().uuidString
@@ -34,8 +35,10 @@ final class Engine {
     var control: Pipe?
     let queue = DispatchQueue(label: "org.keyport.decision")
     let fixtureResource: Object = ["uri":demoURI,"provider":"fixture","origin":"本机独立 HTTP 测试服务","path":"/studio","operation":"inspect","docs":"随应用提供的合成工作室目录"]
-    init(root: URL = home, service: String = label, transport: @escaping Transport = request) throws {
+    init(root: URL = home, service: String = label, provisionTime: @escaping () -> Int = now,
+         transport: @escaping Transport = request) throws {
         self.transport = transport
+        self.provisionTime = provisionTime
         self.root = root
         db = try Store(root)
         vault = Vault(service: service)
@@ -43,6 +46,7 @@ final class Engine {
         guard let path = paths.first(where: { FileManager.default.isExecutableFile(atPath:$0) }) else { throw Failure("PoC 需要本机 Node 22.20 或更高版本") }
         runtime = URL(fileURLWithPath:path).resolvingSymlinksInPath()
         fixtureSocket = root.appendingPathComponent("fixture.sock").path
+        try recoverProvisionStaging()
     }
     func fetch(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
                limit: Int = 1_048_576, endpoint: CustomEndpoint? = nil) throws -> Data {
@@ -62,11 +66,21 @@ final class Engine {
         for _ in 0..<100 where !FileManager.default.fileExists(atPath:fixtureSocket) { Thread.sleep(forTimeInterval:0.01) }
     }
     func resource(_ uri: String) throws -> Object {
-        if uri == demoURI { return fixtureResource }
-        guard let r = try db.get("resource",uri), r["retired"] as? Bool != true else {
+        if uri == demoURI, try !db.demoHidden() { return fixtureResource }
+        guard let r = try resourceRecord(uri), r["retired"] as? Bool != true else {
             throw Failure("资源不存在或已停用",code:"resource_not_found")
         }
         return r
+    }
+    private func activeResources() throws -> [Object] {
+        let active = try (db.all("resource") + db.all(manifestResourceKind)).filter { $0["retired"] as? Bool != true }
+        return try db.demoHidden() ? active : [fixtureResource] + active
+    }
+    private func resourceRecord(_ uri: String) throws -> Object? {
+        try db.get(manifestResourceKind,uri) ?? db.get("resource",uri)
+    }
+    private func storeResource(_ r: Object, _ uri: String) throws {
+        try db.put(r["provider"] as? String == manifestProvider ? manifestResourceKind : "resource",uri,r)
     }
     func info(_ r: Object, includeConfiguration: Bool = false) throws -> Object {
         var d = descriptor(r)
@@ -112,6 +126,7 @@ final class Engine {
                 var settings: Object = ["operations":authorized.compactMap { $0["name"] as? String }]
                 settings["expiresAt"] = policy["expiresAt"]
                 settings["dailyLimit"] = policy["dailyLimit"]
+                settings["tokenLimit"] = policy["tokenLimit"]
                 d["localAccessSettings"] = settings
             }
         }
@@ -135,6 +150,14 @@ final class Engine {
                 }
                 policy["dailyLimit"] = integer
             }
+            if let limit = options["tokenLimit"] {
+                guard let integer = tokenCount(limit), integer > 0,
+                      names.contains(where:meteredOperations.contains) else {
+                    throw Failure("请选择文本操作并填写有效的累计 Token 上限")
+                }
+                policy["version"] = 4
+                policy["tokenLimit"] = integer
+            }
             if let expiry = options["expiresAt"] {
                 let time = now()
                 guard let integer = expiry as? Int, let number = expiry as? NSNumber,
@@ -146,9 +169,10 @@ final class Engine {
         }
         return policy
     }
-    func changeResource(_ r: Object, policy: Object? = nil, update: () throws -> Void = {}) throws {
+    func changeResource(_ r: Object, policy: Object? = nil, stagedSeal: String? = nil,
+                        update: () throws -> Void = {}) throws {
         let uri = try field(r,"uri")
-        let seal = policy == nil ? nil : "access-" + UUID().uuidString
+        let seal = policy == nil ? nil : stagedSeal ?? "access-" + UUID().uuidString
         if let seal, var policy {
             policy["resourceHash"] = digest(try bytes(r))
             try vault.add(seal,try bytes(policy))
@@ -167,7 +191,7 @@ final class Engine {
         }
         if let previous { vault.remove(previous) }
     }
-    private func accessPolicy(_ r: Object) throws -> Object? {
+    func accessPolicy(_ r: Object) throws -> Object? {
         guard let entry = try db.get("access",field(r,"uri")) else { return nil }
         let policy = try decode(vault.read(field(entry,"seal")))
         try require(try field(policy,"resourceHash") == digest(bytes(r)), "资源绑定发生变化，请重新授权")
@@ -176,7 +200,7 @@ final class Engine {
     private func accessOperations(_ policy: Object) -> [Object] {
         switch policy["version"] as? Int ?? 1 {
         case 1,2: return policy["operations"] as? [Object] ?? []
-        case 3:
+        case 3,4:
             // 旧网关只读取 operations，回滚时不会按旧规则放行新版授权。
             return policy["allowedOperations"] as? [Object] ?? []
         default: return []
@@ -311,7 +335,7 @@ final class Engine {
             } else if m["localAccess"] as? Bool != false, var saved = try? accessPolicy(prior) {
                 let operations = accessOperations(saved).filter { $0["name"] as? String != "createVideo" }
                 saved.removeValue(forKey:"operations")
-                saved["version"] = 3
+                saved["version"] = saved["tokenLimit"] == nil ? 3 : 4
                 saved["allowedOperations"] = operations
                 policy = operations.isEmpty ? nil : saved
             } else {
@@ -422,7 +446,8 @@ final class Engine {
     }
     func normalizedSecret(_ input: Object, resource: Object) throws -> String {
         var secret = try field(input,"secret")
-        let custom = usesCustomURL(try field(resource,"provider"))
+        let provider = try field(resource,"provider")
+        let custom = usesCustomURL(provider) || provider == manifestProvider
         if custom || resource["version"] as? Int == 2 {
             secret = trimmed(secret)
             if resource["prefix"] as? String == "Bearer ", secret.lowercased().hasPrefix("bearer ") {
@@ -435,6 +460,9 @@ final class Engine {
     }
     func testConnection(_ input: Object) throws -> Object {
         let saved = try (input["uri"] as? String).map { try self.resource($0) }
+        if let saved, saved["provider"] as? String == manifestProvider {
+            throw Failure("请调用 Manifest 已声明的操作验证连接",code:"unsupported_capability")
+        }
         let provider = try saved.map { try field($0,"provider") } ?? field(input,"provider")
         let resource = try saved.map { try connectionDraft($0,input) } ??
             (usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String))
@@ -525,6 +553,14 @@ final class Engine {
                                       body:body,endpoint:endpoint),secret:secret)
     }
     func validate(_ r: Object, _ op: String, _ input: Object) throws {
+        if let raw = r["manifest"] as? Object {
+            let manifest = try ResourceManifest(raw)
+            guard let operation = manifest.operations.first(where:{ $0.name == op }) else {
+                throw Failure("资源不支持该操作",code:"operation_not_found")
+            }
+            try operation.validate(input)
+            return
+        }
         let ops = descriptor(r)["operations"] as? [Object] ?? []
         guard let definition = ops.first(where:{ $0["name"] as? String == op }) else {
             throw Failure("资源不支持该操作",code:"operation_not_found")
@@ -546,9 +582,21 @@ final class Engine {
         try prepareExecution(r,op,input,paid:paid,progress:progress).perform()
     }
     func prepareExecution(_ r: Object, _ op: String, _ input: Object, paid: Bool,
-                          progress: ((Object) -> Void)?) throws -> Execution {
+                          progress: ((Object) -> Void)?, meter: ModelCallMeter? = nil,
+                          outputLimit: Int = modelOutputLimit) throws -> Execution {
         try validate(r,op,input)
         let uri = try field(r,"uri")
+        if let raw = r["manifest"] as? Object {
+            let manifest = try ResourceManifest(raw)
+            guard let operation = manifest.operations.first(where:{ $0.name == op }) else {
+                throw Failure("资源不支持该操作",code:"operation_not_found")
+            }
+            let secret = manifest.authentication == "none" ? "" : try credential(r).secret
+            let header = manifest.authentication == "none" ? nil : try authHeader(r,secret)
+            return Execution(background:true) {
+                try executeManifestRequest(operation:operation,input:input,endpoint:manifest.endpoint,secret:secret,header:header)
+            }
+        }
         if uri == demoURI {
             try startFixture()
             let header = try checkedHeader("Authorization","Bearer " + fixtureSecret)
@@ -599,9 +647,14 @@ final class Engine {
                 if op == "models" {
                     return ["models":try availableModels(r,model:model,secret:secret)]
                 }
-                let request = try model.chatRequest(r,input)
-                if op == "chatStream" { return try modelStream(r,request,secret:secret,emit:progress ?? { _ in }) }
-                return ["text":try model.chatText(upstreamJSON(r,path:request.path,secret:secret,body:request.body))]
+                let request = try model.chatRequest(r,input,limit:outputLimit)
+                if let requested = input["model"] as? String { meter?.useRequestedModel(requested,secret:secret) }
+                meter?.begin()
+                defer { meter?.finish() }
+                if op == "chatStream" { return try modelStream(r,request,secret:secret,meter:meter,emit:progress ?? { _ in }) }
+                let response = try upstreamJSON(r,path:request.path,secret:secret,body:request.body)
+                meter?.receive(response,wire:model)
+                return ["text":try model.chatText(response)]
             }
             let obj = try upstreamJSON(r,path:field(r,"path"),secret:secret)
             if op == "models" { return ["models":(obj["data"] as? [Object] ?? []).compactMap { $0["id"] as? String }] }
@@ -684,11 +737,24 @@ final class Engine {
         return id
     }
     func prepareAudited(_ r: Object, _ op: String, _ input: Object, paid: Bool,
-                        progress: ((Object) -> Void)? = nil) throws -> AuditedCall {
+                        progress: ((Object) -> Void)? = nil, callPolicy: Object? = nil) throws -> AuditedCall {
         let id = UUID().uuidString
-        var entry: Object = ["at":now(),"uri":r["uri"] ?? "","operation":op,"status":"已开始"]
-        try db.put("audit",id,entry)
+        let at = now()
+        let uri = try field(r,"uri")
+        var entry: Object = ["at":at,"uri":uri,"provider":r["provider"] ?? "","operation":op,"status":"已开始"]
+        let meter = meteredOperations.contains(op) && ModelWire.forResource(r) != nil ? ModelCallMeter() : nil
+        let started = DispatchTime.now().uptimeNanoseconds
+        var reservation: Int?
         let record: (Result<Object,Error>) throws -> Object = { [self] outcome in
+            if r["provider"] as? String == manifestProvider {
+                entry["latencyMS"] = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            }
+            if let meter {
+                let confirmed: Bool
+                if case .success = outcome { confirmed = meter.usage != nil } else { confirmed = false }
+                if confirmed || reservation == nil { entry.merge(meter.metadata(resource:r)) { _, new in new } }
+                entry["tokenReservation"] = meter.started && !confirmed ? reservation : nil
+            }
             do {
                 let result = try outcome.get()
                 entry["status"] = result["state"] as? String == "submitted" ? "已提交" : "成功"
@@ -703,7 +769,8 @@ final class Engine {
                 try db.put("audit",id,entry)
                 return result
             } catch {
-                entry["status"] = "失败或结果未知"
+                let code = (error as? Failure)?.code
+                entry["status"] = ["token_quota_exceeded","token_usage_unconfirmed"].contains(code ?? "") ? "已拦截" : "失败或结果未知"
                 entry["reason"] = failure(error)["error"]
                 entry["code"] = failure(error)["code"]
                 try db.put("audit",id,entry)
@@ -711,8 +778,26 @@ final class Engine {
             }
         }
         do {
-            return AuditedCall(execution:try prepareExecution(r,op,input,paid:paid,progress:progress),record:record)
+            var outputLimit = modelOutputLimit
+            if meter != nil, let limit = try accessPolicy(r)?["tokenLimit"] as? Int {
+                let usage = try db.resourceModelTokens(uri)
+                guard usage.used < limit else {
+                    throw Failure("此资源累计已用 \(usage.used) Token，达到 \(limit) Token 上限",code:"token_quota_exceeded")
+                }
+                let remaining = limit - usage.used - usage.reserved
+                guard remaining > 0 else {
+                    throw Failure("此资源有 \(usage.reserved) Token 的用量待确认，累计额度已用完",code:"token_usage_unconfirmed")
+                }
+                outputLimit = min(outputLimit,remaining)
+                reservation = remaining
+            }
+            let execution = try prepareExecution(r,op,input,paid:paid,progress:progress,meter:meter,outputLimit:outputLimit)
+            if let callPolicy, op != "createVideo" { try reserveLocalCall(r,op,policy:callPolicy) }
+            entry["tokenReservation"] = reservation
+            try db.put("audit",id,entry)
+            return AuditedCall(execution:execution,record:record)
         } catch {
+            if (error as? Failure)?.code == "quota_exceeded" { throw error }
             _ = try record(.failure(error))
             throw error
         }
@@ -727,8 +812,7 @@ final class Engine {
         if action == "invoke", uri == demoURI { return .call(try prepareAudited(r,op,input,paid:false)) }
         if let policy = try preauthorized(r,op) {
             if action == "propose" { return .answer(["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"]) }
-            if op != "createVideo" { try reserveLocalCall(r,op,policy:policy) }
-            return .call(try prepareAudited(r,op,input,paid:true,progress:progress))
+            return .call(try prepareAudited(r,op,input,paid:true,progress:progress,callPolicy:policy))
         }
         try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
         try require(try db.all("pending").count < 32, "待批准请求已满")
@@ -747,9 +831,10 @@ final class Engine {
     func handle(_ m: Object, admin: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let action = try field(m,"action"), uri = m["uri"] as? String ?? ""
         switch action {
+        case "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionStatus","provisionCancel":
+            return try provisioning(action,m)
         case "list":
-            let list = try db.all("resource").filter { $0["retired"] as? Bool != true }
-            return ["resources":try ([fixtureResource] + list).map { try info($0) }]
+            return ["resources":try activeResources().map { try info($0) }]
         case "describe": return try info(resource(uri))
         case "invoke","propose":
             return try invocation(m,progress:progress).run()
@@ -759,11 +844,16 @@ final class Engine {
         default: try require(admin, "此操作只允许桌面端执行")
         }
         switch action {
+        case "provisionQueue": return try nextProvision()
+        case "provisionApprove": return try approveProvision(m)
+        case "editResource" where m["provider"] as? String == manifestProvider:
+            return try editManifestResource(m)
         case "add","replace","editResource": return try add(m)
         case "testConnection": return try testConnection(m)
         case "resourceUsage":
-            try require(uri == demoURI || db.get("resource",uri) != nil,"资源不存在")
+            try require(uri == demoURI ? !db.demoHidden() : db.get("resource",uri) != nil,"资源不存在")
             return try db.usage(uri)
+        case "usageDashboard": return try db.usageDashboard(m)
         case "restoreCredentialAccess":
             let r = try resource(uri)
             let hasCredential = r["credentialRef"] is String
@@ -795,9 +885,8 @@ final class Engine {
                 }
                 return display
             }
-            let active = try db.all("resource").filter { $0["retired"] as? Bool != true }
-            let catalog = try ([fixtureResource] + active).map { try info($0,includeConfiguration:true) }
-            return ["catalog":["resources":catalog],"pending":try db.all("pending"),"grants":grants,"audit":Array(try db.all("audit").prefix(40))]
+            let catalog = try activeResources().map { try info($0,includeConfiguration:true) }
+            return ["catalog":["resources":catalog],"pending":try db.all("pending"),"grants":grants,"audit":try db.recentAudit()]
         case "recover":
             let id = try field(m,"id")
             guard let grant = try db.get("grant",id) else { throw Failure("原授权不存在") }
@@ -823,27 +912,46 @@ final class Engine {
             return ["state":"revoked"]
         case "retire":
             var r = try resource(uri)
-            try require(uri != demoURI,"演示资源固定")
+            if uri == demoURI {
+                let deadline = now() + 10
+                let undoable = m["undoable"] as? Bool == true
+                try db.transaction {
+                    try db.put("preferences","studio-demo",["hidden":true])
+                    if undoable { try db.put("retired-undo",uri,["uri":uri,"until":deadline]) }
+                }
+                var result: Object = ["state":"retired","message":"已删除资源"]
+                if undoable { result["undoUntil"] = deadline }
+                return result
+            }
             r["retired"] = true
             if m["undoable"] as? Bool == true {
                 let deadline = now() + 10
                 try db.transaction {
-                    try db.put("resource",uri,r)
+                    try storeResource(r,uri)
                     try db.put("retired-undo",uri,["uri":uri,"until":deadline],insertOnly:true)
                 }
                 return ["state":"retired","message":"已删除资源","undoUntil":deadline]
             }
-            try changeResource(r) { try db.put("resource",uri,r) }
+            try changeResource(r) { try storeResource(r,uri) }
             if let ref = r["credentialRef"] as? String { try? collectCredential(ref) }
             return ["state":"retired","message":"已删除资源"]
         case "restoreRetiredResource":
-            guard let undo = try db.get("retired-undo",uri), (undo["until"] as? Int ?? 0) > now(),
-                  var retired = try db.get("resource",uri), retired["retired"] as? Bool == true else {
+            guard let undo = try db.get("retired-undo",uri), (undo["until"] as? Int ?? 0) > now() else {
                 throw Failure("已超过撤销期限",code:"undo_expired")
+            }
+            if uri == demoURI {
+                try db.transaction {
+                    try db.remove("preferences","studio-demo")
+                    try db.remove("retired-undo",uri)
+                }
+                return ["state":"restored","message":"已恢复资源"]
+            }
+            guard var retired = try resourceRecord(uri), retired["retired"] as? Bool == true else {
+                throw Failure("资源已停用",code:"resource_not_found")
             }
             retired.removeValue(forKey:"retired")
             try db.transaction {
-                try db.put("resource",uri,retired)
+                try storeResource(retired,uri)
                 try db.remove("retired-undo",uri)
             }
             return ["state":"restored","message":"已恢复资源"]
@@ -854,7 +962,7 @@ final class Engine {
     func finalizeRetiredResources() throws {
         for pending in try db.all("retired-undo") where (pending["until"] as? Int ?? 0) <= now() {
             let uri = try field(pending,"uri")
-            if let retired = try db.get("resource",uri), retired["retired"] as? Bool == true {
+            if let retired = try resourceRecord(uri), retired["retired"] as? Bool == true {
                 try changeResource(retired)
                 if let ref = retired["credentialRef"] as? String { try collectCredential(ref) }
                 try db.remove("model-discovery",uri)

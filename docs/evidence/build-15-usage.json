@@ -1,0 +1,78 @@
+{
+  "version": "0.3.2",
+  "build": 15,
+  "regressionChecks": 40,
+  "localModel": "Qwen2.5-0.5B-Instruct Q4_0, llama.cpp b12830",
+  "realModelWithIsolatedXPC": {
+    "scope": "resource_lifetime",
+    "limit": 222,
+    "gatewayUsageAtRejection": 222,
+    "upstreamGeneratedTokens": 96,
+    "cliRejectionCode": "token_quota_exceeded",
+    "noNewGeneration": true,
+    "meteredStreams": [
+      {
+        "cacheReadTokens": 41,
+        "firstTokenMS": 6.62,
+        "inputTokens": 42,
+        "latencyMS": 182.32,
+        "model": "stock-room",
+        "outputTokens": 32,
+        "tokensPerSecond": 176.68
+      },
+      {
+        "cacheReadTokens": 0,
+        "firstTokenMS": 52.85,
+        "inputTokens": 42,
+        "latencyMS": 243.6,
+        "model": "stock-room",
+        "outputTokens": 32,
+        "tokensPerSecond": 162.74
+      }
+    ]
+  },
+  "isolatedDesktop": {
+    "groupedDashboard": true,
+    "modelDetail": true,
+    "dateFilter": true,
+    "tokenEditor": true,
+    "demoHiddenInXPC": true
+  },
+  "developmentDiskImage": {
+    "build": 15,
+    "variant": "development",
+    "file": "KeyPort-0.3.2-macOS-arm64-development.dmg",
+    "bytes": 50772302,
+    "sha256": "b1f158995b8e62d81a44946b3c6e94b2afc5cdda8947b86f4002c041411c2cf2",
+    "appFilesAndLinks": 850,
+    "sourceAndCopiedAppMatched": true,
+    "readOnlyMountVerified": true,
+    "applicationsLinkVerified": true,
+    "runtimeFromCopy": {
+      "mcpTools": [
+        "keyport_describe",
+        "keyport_invoke",
+        "keyport_list",
+        "keyport_result"
+      ],
+      "bundledNodeVersion": "v24.22.3"
+    },
+    "developerIDVerified": false,
+    "notarization": "not_submitted"
+  },
+  "isolatedPackageUpgrade": {
+    "previousBuild": 14,
+    "candidateBuild": 15,
+    "historicalAppBundle": true,
+    "freshInstall": true,
+    "checksumMismatchRejected": true,
+    "tamperedBundleRejected": true,
+    "runningAppGuard": true,
+    "restoredAfterFailedValidation": true,
+    "inPlaceUpgradeAndRollback": true,
+    "catalogSnapshotVerified": true,
+    "liveDatabaseAndMediaUnchanged": true,
+    "oneApplicationPath": true
+  },
+  "installedGatewayIdentityAndKeychainUpgradeVerified": false
+}

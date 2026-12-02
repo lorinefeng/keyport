@@ -2,6 +2,9 @@
 #include <stddef.h>
 int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status);
+int kp_http_request(const char *url, const char *header, const char *method, const unsigned char *body, size_t body_length,
+                    const char *content_type, const char *bound_ip, unsigned short port, size_t limit,
+                    unsigned char **out, size_t *length, long *status, int *response_format);
 typedef int (*kp_stream_receiver)(void *context, const unsigned char *bytes, size_t length);
 int kp_stream(const char *url, const char *header, const char *body, size_t limit, const char *bound_ip, unsigned short port,
               void *context, kp_stream_receiver receiver, long *status);

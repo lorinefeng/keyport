@@ -13,6 +13,7 @@ final class GatewayDispatch {
     }
 
     private let engine: Engine
+    private let wakeDesktop: () -> Void
     private let network = DispatchQueue(label:"org.keyport.outbound")
     private var waiting = [Request]()
     private var active = false
@@ -21,7 +22,10 @@ final class GatewayDispatch {
 
     private var preparingUpdate: Bool { updateUntil.map { $0 > .now() } ?? false }
 
-    init(_ engine: Engine) { self.engine = engine }
+    init(_ engine: Engine,wakeDesktop: @escaping () -> Void = {}) {
+        self.engine = engine
+        self.wakeDesktop = wakeDesktop
+    }
 
     func submit(_ message: Object, admin: Bool, callerConnected: @escaping () -> Bool = { true },
                 progress: @escaping (Object) -> Void = { _ in },
@@ -73,7 +77,11 @@ final class GatewayDispatch {
                 reply(.failure(Failure("桌面已断开，请重新发起钥匙串恢复",code:"caller_disconnected")))
                 return
             }
-            let result = Result { try engine.handle(message,admin:admin,progress:progress) }
+            let result = Result {
+                var answer = try engine.handle(message,admin:admin,progress:progress)
+                if answer.removeValue(forKey:"_wakeDesktop") as? Bool == true { wakeDesktop() }
+                return answer
+            }
             if admin, case .success(let answer) = result {
                 switch message["action"] as? String {
                 case "retire":

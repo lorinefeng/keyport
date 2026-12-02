@@ -29,6 +29,10 @@ func denied(_ body: () throws -> Void) throws {
             try localAccess()
             return
         }
+        if args.dropFirst() == ["--token-usage"] {
+            try tokenUsage()
+            return
+        }
         if args.dropFirst() == ["--keychain-recovery"] {
             try keychainRecovery()
             return
@@ -61,6 +65,10 @@ func denied(_ body: () throws -> Void) throws {
         if args.dropFirst() == ["--queued-revocation"] {
             try queuedRevocation()
             try fixedProgramRevocation()
+            return
+        }
+        if args.count == 3 && args[1] == "--provisioning" {
+            try provisioningContract(args[2])
             return
         }
         if args.count == 3 && args[1] == "--private-api" {
@@ -954,5 +962,92 @@ func denied(_ body: () throws -> Void) throws {
         let result = try e.handle(["action":"result","ticket":id],admin:false)["result"] as? Object
         try require(creates == 1 && details == 1 && downloads == 1 && result?["sha256"] as? String == digest(media),"受控完整链路未通过")
         print("PASS 受控上游正常路径：一次程序授权、一次创建、自动查询、下载和解码，无第二次批准")
+    }
+}
+
+extension Boundary {
+    static func tokenUsage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keyport-meter-" + UUID().uuidString)
+        let service = "org.keyport.test.meter." + UUID().uuidString
+        var outbound = 0
+        var includeUsage = true
+        let engine = try Engine(root:root,service:service) { _, header, body, _, _, _ in
+            try require(header == "Authorization: Bearer test-meter-token","鉴权未走网关")
+            if body == nil { return try bytes(["data":[["id":"deepseek-flash"]]]) }
+            outbound += 1
+            try require(body?["max_tokens"] as? Int == 40,"输出限额未传给上游")
+            var response: Object = ["model":"deepseek-flash","choices":[["message":["content":"合成模型结果"]]]]
+            if includeUsage {
+                response["usage"] = ["prompt_tokens":30,"completion_tokens":12,"prompt_cache_hit_tokens":8]
+            }
+            return try bytes(response)
+        }
+        defer {
+            for row in (try? engine.db.all("access")) ?? [] {
+                if let seal = row["seal"] as? String { engine.vault.remove(seal) }
+            }
+            for row in (try? engine.db.all("resource")) ?? [] {
+                if let id = row["credentialRef"] as? String { engine.vault.remove(id) }
+            }
+            try? FileManager.default.removeItem(at:root)
+        }
+        func resource(_ slug: String) throws -> String {
+            let created = try engine.handle(["action":"add","provider":"deepseek","slug":slug,
+                                             "secret":"test-meter-token"],admin:true)
+            let uri = try field(created,"uri")
+            _ = try engine.handle(["action":"access","uri":uri,"enabled":true,
+                                   "options":["operations":["models","chat"],"tokenLimit":40]],admin:true)
+            return uri
+        }
+        let input: Object = ["model":"deepseek-flash","prompt":"受控请求"]
+        let uri = try resource("metered")
+        let call: Object = ["action":"invoke","uri":uri,"operation":"chat","input":input]
+        try require(try engine.handle(call,admin:false)["text"] as? String == "合成模型结果","模型输出不符")
+        let restart = try Engine(root:root,service:service,transport:engine.transport)
+        func reject(_ engine: Engine,_ request: Object,_ code: String) throws {
+            do { _ = try engine.handle(request,admin:false); throw Failure("超过额度后仍有调用") }
+            catch let error as Failure { try require(error.code == code,"返回了错误的额度状态") }
+        }
+        try reject(restart,call,"token_quota_exceeded")
+        try require(outbound == 1,"额度拦截时有出站请求")
+        let historical = try resource("historical")
+        try restart.db.put("audit","last-week",["uri":historical,"operation":"chatStream","model":"earlier-model",
+                           "status":"成功","at":now()-7*86400,"inputTokens":35,"outputTokens":5])
+        let historicCall: Object = ["action":"invoke","uri":historical,"operation":"chat","input":input]
+        try reject(restart,historicCall,"token_quota_exceeded")
+        try require(outbound == 1,"上周另一模型的用量没有计入累计额度")
+        _ = try restart.handle(["action":"invoke","uri":uri,"operation":"models"],admin:false)
+        let aggregate = try restart.handle(["action":"usageDashboard","uri":uri,"model":"deepseek-flash"],admin:true)
+        let group = (aggregate["groups"] as? [Object])?.first
+        try require(group?["inputTokens"] as? Int == 30 && group?["outputTokens"] as? Int == 12 &&
+                    group?["cacheReadTokens"] as? Int == 8 && (group?["estimatedUSD"] as? Double ?? 0) > 0,
+                    "模型用量、缓存或官方单价汇总错误")
+        let calls = try restart.handle(["action":"usageDashboard","uri":uri,"operation":"chat","withoutModel":true,"details":true],admin:true)
+        let rows = calls["calls"] as? [Object] ?? []
+        try require(rows.count == 1 && rows.first?["code"] as? String == "token_quota_exceeded","未记录额度拦截或混入其他模型")
+        let past = try restart.handle(["action":"usageDashboard","end":now()-86400],admin:true)
+        let earlier = past["groups"] as? [Object] ?? []
+        try require(earlier.count == 1 && earlier.first?["model"] as? String == "earlier-model","日期筛选没有生效")
+        let audit = try bytes(aggregate)
+        try require(audit.range(of:Data("test-meter-token".utf8)) == nil && audit.range(of:Data("受控请求".utf8)) == nil,"计量保留了密钥或提示词")
+        includeUsage = false
+        let unreported = try resource("unreported")
+        let noUsage: Object = ["action":"invoke","uri":unreported,"operation":"chat","input":input]
+        _ = try restart.handle(noUsage,admin:false)
+        try reject(restart,noUsage,"token_usage_unconfirmed")
+        try require(outbound == 2,"未确认的受限请求被再次发送")
+        let held = try restart.db.resourceModelTokens(unreported)
+        try require(held.used == 0 && held.reserved == 40,"未确认的请求没有保留剩余额度")
+        _ = try restart.handle(["action":"access","uri":unreported,"enabled":true,
+                                "options":["operations":["models","chat"],"tokenLimit":80]],admin:true)
+        includeUsage = true
+        _ = try restart.handle(noUsage,admin:false)
+        try reject(restart,noUsage,"token_usage_unconfirmed")
+        try require(outbound == 3,"调整累计额度后没有保留原预留或未放行新增额度")
+        _ = try restart.handle(["action":"retire","uri":demoURI,"undoable":true],admin:true)
+        try denied { _ = try restart.handle(["action":"describe","uri":demoURI],admin:false) }
+        _ = try restart.handle(["action":"restoreRetiredResource","uri":demoURI],admin:true)
+        try require(try restart.handle(["action":"describe","uri":demoURI],admin:false)["uri"] as? String == demoURI,"演示资源撤销失败")
+        print("PASS 渠道、日期和模型用量归组、缓存和定价、Token 超额跨重启拦截、未确认用量阻断及演示删除撤销")
     }
 }

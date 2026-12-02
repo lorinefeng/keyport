@@ -27,7 +27,11 @@ struct Failure: Error {
     #endif
 }
 func require(_ value: Bool, _ message: String) throws { if !value { throw Failure(message) } }
-func bytes(_ object: Any) throws -> Data { try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) }
+func bytes(_ object: Any, fragments: Bool = false) throws -> Data {
+    var options: JSONSerialization.WritingOptions = [.sortedKeys,.withoutEscapingSlashes]
+    if fragments { options.insert(.fragmentsAllowed) }
+    return try JSONSerialization.data(withJSONObject:object,options:options)
+}
 func decode(_ data: Data) throws -> Object {
     guard let object = try JSONSerialization.jsonObject(with: data) as? Object else { throw Failure("需要 JSON 对象") }
     return object
@@ -51,6 +55,7 @@ let macDir: URL = {
 }()
 let assets = macDir.deletingLastPathComponent().appendingPathComponent("Resources")
 let now: () -> Int = { Int(Date().timeIntervalSince1970) }
+let provisionNotification = Notification.Name(label + ".provision")
 
 enum GatewayRegistration: String {
     case notRegistered = "not_registered"
@@ -158,7 +163,8 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
         throw GatewayRegistration.current.connectionFailure
     }
     remote.exchange(try bytes(message)) { data = $0; done.signal() }
-    let fast = ["list","describe","result","overview","prepareForUpdate","cancelUpdatePreparation"]
+    let fast = ["list","describe","result","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
+                "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionStatus","provisionCancel","provisionQueue"]
         .contains(message["action"] as? String ?? "")
     #if KEYPORT_DESKTOP_RECOVERY
     let completed = done.wait(timeout: .now() + (fast ? 5 : 100)) == .success

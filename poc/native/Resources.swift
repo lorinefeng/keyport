@@ -26,7 +26,9 @@ func descriptor(_ resource: Object) -> Object {
     func op(_ name: String, _ method: String, _ path: String, _ input: Object, _ cost: String) {
         ops.append(["name":name,"method":method,"path":path,"input":input,"cost":cost])
     }
-    if provider == "vidu" {
+    if provider == manifestProvider {
+        ops = resource["manifestOperations"] as? [Object] ?? []
+    } else if provider == "vidu" {
         op("createVideo","POST","/ent/v2/text2video",["prompt":"string, 1…500"],"付费；全阶段一次，最多 1 美元")
         op("getVideo","GET","/ent/v2/tasks/{id}/creations",[:],"查询本资源最近一次提交，完成后返回本机产物")
     } else if provider == "quickchart" {
@@ -50,8 +52,10 @@ func descriptor(_ resource: Object) -> Object {
     }
     var description: Object = ["version":1,"uri":resource["uri"] ?? "", "provider":provider,
                                "origin":resource["origin"] ?? "", "docs":resource["docs"] ?? "", "operations":ops]
-    if usesCustomURL(provider) || resource["version"] as? Int == 2 { description["basePath"] = resource["path"] }
-    for field in ["providerName","endpoint","icon","protocol"] { description[field] = resource[field] }
+    if usesCustomURL(provider) || provider == manifestProvider || resource["version"] as? Int == 2 {
+        description["basePath"] = resource["path"]
+    }
+    for field in ["providerName","endpoint","icon","protocol","manifestVersion"] { description[field] = resource[field] }
     return description
 }
 

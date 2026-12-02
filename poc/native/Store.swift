@@ -8,6 +8,10 @@ final class Store {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try require(sqlite3_open(directory.appendingPathComponent("catalog.sqlite").path, &db) == SQLITE_OK, "无法打开本地数据库")
         try require(sqlite3_exec(db, "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS entries(kind TEXT,id TEXT,json BLOB NOT NULL,PRIMARY KEY(kind,id))", nil,nil,nil) == SQLITE_OK, "数据库初始化失败")
+        try require(sqlite3_exec(db, """
+            CREATE INDEX IF NOT EXISTS audit_at ON entries(json_extract(json,'$.at')) WHERE kind='audit';
+            CREATE INDEX IF NOT EXISTS audit_uri_at ON entries(json_extract(json,'$.uri'),json_extract(json,'$.at')) WHERE kind='audit';
+            """, nil,nil,nil) == SQLITE_OK, "用量索引初始化失败")
     }
     deinit { sqlite3_close(db) }
     private func query(_ sql: String, _ params: [String]) throws -> [Object] {
@@ -48,6 +52,74 @@ final class Store {
         }
     }
     func remove(_ kind: String, _ id: String) throws { _ = try query("DELETE FROM entries WHERE kind=? AND id=?", [kind,id]) }
+    func provisionRequests(before time: Int) throws -> [Object] {
+        try query("""
+            SELECT json_object('id',id) FROM entries WHERE kind='provision-request'
+                AND json_extract(json,'$.createdAt') <= CAST(? AS INTEGER)
+            """, [String(time)])
+    }
+    func resourceModelTokens(_ uri: String) throws -> (used: Int, reserved: Int) {
+        let row = try query("""
+            SELECT json_object('used',COALESCE(SUM(json_extract(json,'$.inputTokens') + json_extract(json,'$.outputTokens')),0),
+                               'reserved',COALESCE(SUM(json_extract(json,'$.tokenReservation')),0))
+            FROM entries WHERE kind='audit' AND json_extract(json,'$.uri')=?
+            """, [uri]).first
+        return (row?["used"] as? Int ?? 0,row?["reserved"] as? Int ?? 0)
+    }
+    func demoHidden() throws -> Bool { try get("preferences","studio-demo")?["hidden"] as? Bool == true }
+    func recentAudit() throws -> [Object] {
+        let hidden = try demoHidden()
+        return try query("SELECT json FROM entries WHERE kind='audit'" +
+                         (hidden ? " AND json_extract(json,'$.uri')<>?" : "") +
+                         " ORDER BY rowid DESC LIMIT 40",hidden ? [demoURI] : [])
+    }
+
+    func usageDashboard(_ request: Object) throws -> Object {
+        var conditions = ["kind='audit'"]
+        var values = [String]()
+        if try demoHidden() {
+            conditions.append("json_extract(json,'$.uri')<>?")
+            values.append(demoURI)
+        }
+        if request["withoutModel"] as? Bool == true { conditions.append("json_extract(json,'$.model') IS NULL") }
+        for (name,key,operatorSQL) in [("uri","uri","="),("model","model","="),("operation","operation","=")] {
+            if let value = request[name] as? String, !value.isEmpty {
+                conditions.append("json_extract(json,'$." + key + "')" + operatorSQL + "?")
+                values.append(value)
+            }
+        }
+        for (key,op) in [("start",">="),("end","<")] {
+            if let time = request[key] as? Int {
+                conditions.append("json_extract(json,'$.at')" + op + "CAST(? AS INTEGER)")
+                values.append(String(time))
+            }
+        }
+        let source = " FROM entries WHERE " + conditions.joined(separator:" AND ")
+        if request["details"] as? Bool == true {
+            let page = min(40_000,max(0,request["offset"] as? Int ?? 0))
+            let rows = try query("SELECT json_set(json,'$.id',id)" + source +
+                                 " ORDER BY json_extract(json,'$.at') DESC,rowid DESC LIMIT 26 OFFSET CAST(? AS INTEGER)",
+                                 values + [String(page)])
+            return ["calls":Array(rows.prefix(25)), "hasMore":rows.count > 25]
+        }
+        let groups = try query("""
+            SELECT json_object(
+                'uri',uri,'provider',MAX(provider),'model',model,'operation',operation,
+                'count',COUNT(*),'latest',MAX(at),'success',SUM(CASE WHEN status='成功' THEN 1 ELSE 0 END),
+                'inputTokens',SUM(input),'outputTokens',SUM(output),'metered',COUNT(input),
+                'cacheReadTokens',SUM(cache), 'cacheInputTokens',SUM(CASE WHEN cache IS NOT NULL THEN input END),
+                'firstTokenMS',AVG(first), 'tokensPerSecond',AVG(tps),
+                'estimatedUSD',SUM(cost),'priced',COUNT(cost)
+            ) FROM (
+                SELECT json_extract(json,'$.uri') AS uri, json_extract(json,'$.provider') AS provider,
+                    json_extract(json,'$.model') AS model, json_extract(json,'$.operation') AS operation,
+                    json_extract(json,'$.at') AS at, json_extract(json,'$.status') AS status,
+                    json_extract(json,'$.inputTokens') AS input, json_extract(json,'$.outputTokens') AS output,
+                    json_extract(json,'$.cacheReadTokens') AS cache, json_extract(json,'$.firstTokenMS') AS first,
+                    json_extract(json,'$.tokensPerSecond') AS tps, json_extract(json,'$.estimatedUSD') AS cost
+            """ + source + ") GROUP BY uri,model,operation ORDER BY MAX(at) DESC,uri,model,operation", values)
+        return ["groups":groups]
+    }
     func usage(_ uri: String) throws -> Object {
         let condition = " FROM entries WHERE kind='audit' AND json_extract(json,'$.uri')=?"
         let summaries = try query("""

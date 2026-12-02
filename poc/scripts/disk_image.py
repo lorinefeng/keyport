@@ -79,9 +79,10 @@ def verify_copied_runtime(app):
         raise UpgradeError("从磁盘映像复制后的 CLI 无法启动 MCP")
     init, listing = (json.loads(line) for line in result.stdout.splitlines())
     tools = {item["name"] for item in listing["result"]["tools"]}
-    if init["result"]["serverInfo"]["name"] != "keyport" or tools != {
-        "keyport_list", "keyport_describe", "keyport_invoke", "keyport_result",
-    }:
+    expected = {"keyport_list","keyport_describe","keyport_invoke","keyport_result"} | {
+        f"keyport_resource_{verb}" for verb in ("spec","capabilities","validate","submit","status","cancel")
+    }
+    if init["result"]["serverInfo"]["name"] != "keyport" or tools != expected:
         raise UpgradeError("从磁盘映像复制后的 MCP 工具清单不一致")
     version = checked(binaries / "keyport-node", "--version").strip()
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
