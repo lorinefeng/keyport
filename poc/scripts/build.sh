@@ -31,8 +31,8 @@ python3 - "$app" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","18")
-version=os.environ.get("KEYPORT_VERSION","0.4.2")
+build=os.environ.get("KEYPORT_BUILD","19")
+version=os.environ.get("KEYPORT_VERSION","0.4.3")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]

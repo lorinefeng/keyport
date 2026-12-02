@@ -310,13 +310,22 @@ async function recoverSync(lock, target, name, cwd) {
   await discardTransaction(lock);
 }
 
-async function changeSkill(config, parent, name, action, cwd, withMCP) {
+async function changeSkill(config, parent, name, action, cwd, withMCP, managedOnly = false) {
   const target = join(parent, 'keyport');
   const lock = join(parent, '.keyport-syncing');
   await recoverSync(lock, target, name, cwd);
-  const previous = await ownedSkill(target);
+  let previous;
+  try {
+    previous = await ownedSkill(target);
+  } catch (error) {
+    if (managedOnly && error instanceof SyncError) return;
+    throw error;
+  }
+  // 探索构建或另一份应用正在运行时，不接管原安装路径同步的 Skill。
+  if (managedOnly && !previous?.includes(Buffer.from('"' + cli + '"'))) return;
   const mcp = withMCP ? await mcpPlan(name, action, cwd) : null;
   const template = action === 'install' ? await expectedSkill() : previous;
+  if (managedOnly && previous.equals(template)) return;
   const preparation = await mkdtemp(join(parent, '.keyport-preparing.'));
   const journal = join(lock, 'transaction.json');
   try {
@@ -353,6 +362,18 @@ async function changeSkill(config, parent, name, action, cwd, withMCP) {
   }
 }
 
+async function integrationStatus(client, name, cwd, target) {
+  let skill = 'missing';
+  try {
+    const current = await ownedSkill(target);
+    if (current) skill = current.equals(await expectedSkill()) ? 'synced' : 'outdated';
+  } catch {
+    skill = 'conflict';
+  }
+  return { agent: name, detected: await detectClient(client, cwd), installed: skill === 'synced' || skill === 'outdated',
+    skill, target, sdk: version, ...await mcpInfo(name) };
+}
+
 async function sync(action, name, project, withMCP) {
   const client = clients[name];
   const config = client.sdk ? getSupportedAgents().find((agent) => agent.id === client.sdk)
@@ -362,17 +383,14 @@ async function sync(action, name, project, withMCP) {
   const cwd = project ?? homedir();
   const base = project ? join(project, config.projectSkillsDir) : config.globalSkillsDir;
   if (!base || !isAbsolute(base)) fail('无法解析 Agent 的 Skill 目录');
-  if (action === 'detect') {
-    const target = join(base, 'keyport');
-    let skill = 'missing';
-    try {
-      const current = await ownedSkill(target);
-      if (current) skill = current.equals(await expectedSkill()) ? 'synced' : 'outdated';
-    } catch {
-      skill = 'conflict';
+  if (action === 'detect' || action === 'refresh') {
+    if (action === 'refresh' && (await stat(base))) {
+      const parent = await realpath(base);
+      // 保持用户对 MCP 的选择。已有托管配置从同一个路径启动新版 CLI，
+      // 所以原位升级只需要验证入口，避免中断 Agent 或重写客户端配置。
+      await withSyncLock(parent, () => changeSkill(config, parent, name, 'install', cwd, false, true));
     }
-    return { agent: name, detected: await detectClient(client, cwd), installed: skill === 'synced' || skill === 'outdated',
-      skill, target, sdk: version, ...await mcpInfo(name) };
+    return integrationStatus(client, name, cwd, join(base, 'keyport'));
   }
   if (action === 'install' && !project && !await detectClient(client, cwd)) fail('尚未检测到此 Agent');
   if (action === 'install') await mkdir(base, { recursive: true, mode: 0o700 });
@@ -388,9 +406,9 @@ try {
   const [, , action, agent, ...args] = process.argv;
   const withMCP = args.includes('--mcp');
   const options = args.filter((arg) => arg !== '--mcp');
-  if (!['detect','install','remove'].includes(action)
+  if (!['detect','refresh','install','remove'].includes(action)
     || !Object.hasOwn(clients, agent) || (options.length && (options.length !== 2 || options[0] !== '--project'))) {
-    fail('用法：sync.mjs detect|install|remove codex|claude|opencode|deepseek|workbuddy [--mcp] [--project 目录]');
+    fail('用法：sync.mjs detect|refresh|install|remove codex|claude|opencode|deepseek|workbuddy [--mcp] [--project 目录]');
   }
   const project = options.length ? resolve(options[1]) : null;
   const result = await sync(action, agent, project, withMCP);

@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import ServiceManagement
 import SwiftUI
 #if canImport(Sparkle)
@@ -40,8 +41,53 @@ enum ReleaseInfo {
     static let repository = URL(string:"https://github.com/lorinefeng/keyport")!
     static let releases = repository.appendingPathComponent("releases")
     static let changelog = repository.appendingPathComponent("blob/main/CHANGELOG.md")
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.2"
-    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "18"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.3"
+    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "19"
+}
+
+// launchctl 的输出只作启动失败证据。无法确认时继续使用 ServiceManagement 和签名 XPC。
+enum GatewayLaunchRepair {
+    private static var target: String { "gui/\(getuid())/" + label }
+
+    private static func launchctl(_ arguments: [String]) -> (Int32,String)? {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath:"/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus,String(decoding:data,as:UTF8.self))
+    }
+
+    static func isStaleJob(_ output: String,bundleID: String) -> Bool {
+        let properties = output.split(separator:"\n").filter { $0.hasPrefix("\t") && !$0.hasPrefix("\t\t") }
+        func contains(_ line: String) -> Bool { properties.contains { $0.trimmingCharacters(in:.whitespaces) == line } }
+        return contains("managed_by = com.apple.xpc.ServiceManagement") &&
+            contains("parent bundle identifier = " + bundleID) &&
+            properties.contains { $0.hasPrefix("\tprogram identifier = Contents/MacOS/keyportd (") } &&
+            contains("active count = 0") && contains("job state = spawn failed") &&
+            contains("last exit code = 78: EX_CONFIG") && !properties.contains { $0.hasPrefix("\tpid = ") }
+    }
+
+    static func hasStaleJob() -> Bool {
+        guard let id = Bundle.main.bundleIdentifier,
+              let (code, output) = launchctl(["print",target]), code == 0 else { return false }
+        return isStaleJob(output,bundleID:id)
+    }
+
+    static func refreshBundleRegistration() {
+        _ = LSRegisterURL(Bundle.main.bundleURL as CFURL,true)
+    }
+
+    static func removeStaleJob() -> Bool {
+        guard GatewayRegistration.current == .registered, hasStaleJob() else { return false }
+        refreshBundleRegistration()
+        // 核对两次，避免刚启动的进程被误卸载。
+        guard GatewayRegistration.current == .registered, hasStaleJob() else { return false }
+        return launchctl(["bootout",target])?.0 == 0
+    }
 }
 
 enum DesktopAppearance: String, CaseIterable {
@@ -201,6 +247,7 @@ enum DesktopAppearance: String, CaseIterable {
                     DispatchQueue.global(qos:.utility).async {
                         let registration = GatewayRegistration.current
                         let idle = registration != .registered ||
+                            GatewayLaunchRepair.hasStaleJob() ||
                             ((try? rpc(["action":"updateReadiness"],admin:true))?["idle"] as? Bool == true)
                         result.resume(returning:idle)
                     }
@@ -222,6 +269,10 @@ enum DesktopAppearance: String, CaseIterable {
         guard terminatingForUpdate, GatewayRegistration.current == .registered else { return .terminateNow }
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
+                if GatewayLaunchRepair.removeStaleJob() {
+                    UserDefaults.standard.set(true,forKey:Self.resumeGatewayKey)
+                    return
+                }
                 _ = try rpc(["action":"prepareForUpdate"],admin:true)
                 UserDefaults.standard.set(true,forKey:Self.resumeGatewayKey)
                 do { try GatewayRegistration.service.unregister() }

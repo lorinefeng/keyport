@@ -106,8 +106,10 @@ private struct ActionIcon: View {
     @Published var agents = [String:AgentStatus]()
     @Published var agentNotes = [String:String]()
     @Published var syncing = Set<String>()
+    private var gatewayTimer: Timer?
     private var fetching = false
     private var rejectedProbes = 0
+    private var failedProbes = 0
     private var registrationAttempts = 0
     private var nextRegistration = 0.0
     var status: String {
@@ -115,8 +117,16 @@ private struct ActionIcon: View {
         switch gatewayRegistration {
         case .requiresApproval: return GatewayRegistration.requiresApproval.summary
         case .notFound: return GatewayRegistration.notFound.summary
-        default: return registrationAttempts >= 3 && !configuringGateway ? "网关暂未连接" : "正在连接网关"
+        default: return failedProbes >= 3 && !configuringGateway ? "网关暂未连接" : "正在连接网关"
         }
+    }
+    func start() {
+        guard gatewayTimer == nil else { return }
+        gatewayTimer = Timer.scheduledTimer(withTimeInterval:3,repeats:true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        refresh()
+        for (agent, _) in Self.supportedAgents { integration("refresh",agent,false,retries:2) }
     }
     func refresh() {
         guard !fetching, !configuringGateway, !restoringKeychain,
@@ -136,6 +146,7 @@ private struct ActionIcon: View {
                 self.online = unavailable == nil
                 if case .failure(let error) = result {
                     let rejected = (error as? Failure)?.transportRejected == true
+                    self.failedProbes += 1
                     self.rejectedProbes = unavailable == .registered && rejected ? self.rejectedProbes + 1 : 0
                     self.recoverGateway()
                     return
@@ -143,6 +154,7 @@ private struct ActionIcon: View {
                 guard case .success(let value) = result else { return }
                 self.hasLoadedCatalog = true
                 self.rejectedProbes = 0
+                self.failedProbes = 0
                 self.registrationAttempts = 0
                 self.nextRegistration = 0
                 KeyPortUpdates.shared.gatewayDidConnect()
@@ -182,10 +194,11 @@ private struct ActionIcon: View {
         }
     }
     private func recoverGateway() {
-        let stale = gatewayRegistration == .registered && rejectedProbes >= 2
+        let registered = gatewayRegistration == .registered && failedProbes >= 2
+        let rejected = rejectedProbes >= 2
         let missing = gatewayRegistration == .notRegistered || gatewayRegistration == .notDiscovered
         let uptime = ProcessInfo.processInfo.systemUptime
-        guard stale || missing, uptime >= nextRegistration else { return }
+        guard registered || missing, uptime >= nextRegistration else { return }
         registrationAttempts = min(registrationAttempts + 1,4)
         nextRegistration = uptime + 6 * Double(1 << (registrationAttempts - 1))
         rejectedProbes = 0
@@ -197,16 +210,19 @@ private struct ActionIcon: View {
                 let service = GatewayRegistration.service
                 switch registration {
                 case .notRegistered, .notDiscovered:
-                    _ = LSRegisterURL(Bundle.main.bundleURL as CFURL,true)
+                    GatewayLaunchRepair.refreshBundleRegistration()
                     try service.register()
-                case .registered where stale:
-                    // 只处理持续被拒绝的 XPC 握手。超时可能是当前网关在处理请求。
-                    guard case .failure(let failure) = Result(catching: { try rpc(["action":"overview"],admin:true) }),
+                case .registered where registered:
+                    if GatewayLaunchRepair.removeStaleJob() {
+                        reprobeDelay = 1
+                        break
+                    }
+                    // 单纯超时可能是网关繁忙。只有确认启动失败或握手拒绝才撤销登记。
+                    guard rejected, case .failure(let failure) = Result(catching: { try rpc(["action":"overview"],admin:true) }),
                           (failure as? Failure)?.transportRejected == true,
                           GatewayRegistration(service.status) == .registered else { break }
                     try service.unregister()
-                    // 让系统先撤下旧后台项，再用当前应用包注册。
-                    _ = LSRegisterURL(Bundle.main.bundleURL as CFURL,true)
+                    GatewayLaunchRepair.refreshBundleRegistration()
                     reprobeDelay = 1
                 default: break
                 }
@@ -219,9 +235,10 @@ private struct ActionIcon: View {
             }
         }
     }
-    func integration(_ verb: String,_ agent: String,_ mcp: Bool) {
+    func integration(_ verb: String,_ agent: String,_ mcp: Bool,retries: Int = 0) {
         guard syncing.insert(agent).inserted else { return }
-        if verb != "detect" { agentNotes[agent] = nil }
+        let readsStatus = verb == "detect" || verb == "refresh"
+        if !readsStatus { agentNotes[agent] = nil }
         DispatchQueue.global().async {
             let p = Process(), output = Pipe()
             p.executableURL = macDir.appendingPathComponent("keyport-node")
@@ -234,10 +251,15 @@ private struct ActionIcon: View {
                 DispatchQueue.main.async {
                     self.syncing.remove(agent)
                     guard p.terminationStatus == 0, let data = try? decode(value) else {
+                        if verb == "refresh", retries > 0 {
+                            self.retryIntegrationRefresh(agent,retries:retries)
+                            return
+                        }
                         self.agentNotes[agent] = p.terminationStatus == 0 ? "无法读取同步结果" : "同步失败，请核对客户端配置后重试"
+                        if verb == "refresh" { self.integration("detect",agent,false) }
                         return
                     }
-                    if verb == "detect" {
+                    if readsStatus {
                         if self.agentNotes[agent] == "无法读取同步结果" { self.agentNotes[agent] = nil }
                         self.agents[agent] = AgentStatus(detected:data["detected"] as? Bool == true,
                             skill:data["skill"] as? String ?? "missing",mcp:data["mcp"] as? String ?? "missing",
@@ -258,8 +280,14 @@ private struct ActionIcon: View {
                 }
             } catch { DispatchQueue.main.async {
                 self.syncing.remove(agent)
-                self.agentNotes[agent] = "客户端同步程序启动失败"
+                if verb == "refresh", retries > 0 { self.retryIntegrationRefresh(agent,retries:retries) }
+                else { self.agentNotes[agent] = "客户端同步程序启动失败" }
             } }
+        }
+    }
+    private func retryIntegrationRefresh(_ agent: String,retries: Int) {
+        DispatchQueue.main.asyncAfter(deadline:.now() + .seconds(3 * (3 - retries))) {
+            self.integration("refresh",agent,false,retries:retries - 1)
         }
     }
 }
@@ -673,7 +701,6 @@ private struct ResourceInspector: View {
     @State private var copiedAgentPrompt = false
     @State private var showingResourceGuide = false
     @State private var copiedResourcePrompt = false
-    let timer = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
     @State private var catalogQuery = ""
@@ -773,7 +800,6 @@ private struct ResourceInspector: View {
             .clipped()
         }
         .frame(minWidth:800,minHeight:530)
-        .onReceive(timer) { _ in model.refresh() }
         .onAppear {
             if tab == "调用记录" { tab = "用量统计" }
             if !["资源","Agent 接入","授权","用量统计","设置"].contains(tab) { tab = "资源" }
@@ -1800,6 +1826,7 @@ private struct ResourceInspector: View {
     }
 }
 @MainActor final class KeyPortLifecycle: NSObject, NSApplicationDelegate {
+    let model = Model()
     weak var catalogWindow: NSWindow?
     private var closeObserver: NSObjectProtocol?
     let provisioning = ProvisioningPanelCoordinator()
@@ -1811,11 +1838,13 @@ private struct ResourceInspector: View {
         }
         NSApp.appearance = DesktopSettings.shared.appearance.nativeAppearance
         DesktopSettings.shared.refreshLogin()
+        model.start()
         KeyPortUpdates.shared.start()
         provisioning.start()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         DesktopSettings.shared.refreshLogin()
+        model.refresh()
         provisioning.refresh()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1863,7 +1892,6 @@ private struct CatalogWindowReader: NSViewRepresentable {
 
 @main struct KeyPortApp: App {
     @NSApplicationDelegateAdaptor(KeyPortLifecycle.self) private var lifecycle
-    @StateObject var model = Model()
     @ObservedObject private var settings = DesktopSettings.shared
     private var menuLogo: Image {
         guard let image = NSImage(contentsOf:assets.appendingPathComponent("AppIcon.icns")) else { return Image(systemName:"key") }
@@ -1872,14 +1900,14 @@ private struct CatalogWindowReader: NSViewRepresentable {
     }
     var body: some Scene {
         Window("KeyPort",id:"catalog") {
-            Content(model:model)
+            Content(model:lifecycle.model)
                 .ignoresSafeArea(.container,edges:.top)
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .background(CatalogWindowReader(track:lifecycle.trackWindow))
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width:990,height:625)
-        MenuBarExtra { Tray(model:model,showProvisioning:lifecycle.provisioning.showPending) } label: { menuLogo.accessibilityLabel("KeyPort") }
+        MenuBarExtra { Tray(model:lifecycle.model,showProvisioning:lifecycle.provisioning.showPending) } label: { menuLogo.accessibilityLabel("KeyPort") }
     }
 }
 struct Tray: View {

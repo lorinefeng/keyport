@@ -28,6 +28,20 @@ import Foundation
     let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as! String
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let stale = [
+            "state = spawn scheduled",
+            "managed_by = com.apple.xpc.ServiceManagement",
+            "parent bundle identifier = org.keyport.poc.desktop",
+            "program identifier = Contents/MacOS/keyportd (mode: 2)",
+            "active count = 0",
+            "last exit code = 78: EX_CONFIG",
+            "job state = spawn failed"
+        ].map { "\t" + $0 }.joined(separator:"\n")
+        precondition(GatewayLaunchRepair.isStaleJob(stale,bundleID:"org.keyport.poc.desktop"))
+        precondition(!GatewayLaunchRepair.isStaleJob(stale,bundleID:"org.keyport.other"))
+        precondition(!GatewayLaunchRepair.isStaleJob(stale + "\n\tpid = 123",bundleID:"org.keyport.poc.desktop"))
+        precondition(!GatewayLaunchRepair.isStaleJob(stale.replacingOccurrences(of:"spawn failed",with:"running"),
+                                                    bundleID:"org.keyport.poc.desktop"))
         try! String(ProcessInfo.processInfo.processIdentifier).write(
             to:root.appendingPathComponent("pid-" + build),atomically:true,encoding:.utf8)
         if build == "2" {
@@ -214,7 +228,7 @@ def main():
             ROOT / "poc/native/Wire.swift", ROOT / "poc/native/Release.swift", source, "-o", binary)
         good = trial(root / "signed", binaries, framework, binary, public_key, private_key, False)
         tampered = trial(root / "tampered", binaries, framework, binary, public_key, private_key, True)
-        result = {**good, **tampered, "isolatedAppAndTestSigningKey": True}
+        result = {**good, **tampered, "isolatedAppAndTestSigningKey": True, "launchFailureClassification": True}
         args.evidence.parent.mkdir(parents=True, exist_ok=True)
         args.evidence.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))

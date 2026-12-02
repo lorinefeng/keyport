@@ -113,6 +113,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-desktop-sync-") as tmp:
         initial = sync("detect")
         assert initial["detected"] and not initial["installed"]
         assert initial["skill"] == initial["mcp"] == "missing"
+        assert sync("refresh")["skill"] == "missing" and not md.exists() and not config_path.exists()
         installed = pathlib.Path(sync("install")["target"])
         assert installed.resolve() == md.parent.resolve(), (agent, installed, md.parent)
         status = sync("detect")
@@ -123,16 +124,25 @@ with tempfile.TemporaryDirectory(prefix="keyport-desktop-sync-") as tmp:
         if agent == "codex":
             config_path.write_text(config + "\nenabled = false\n")
             assert sync("detect")["mcp"] == "disabled"
-            sync("install")
-            assert sync("detect")["mcp"] == "disabled"
+            original_disabled = config_path.read_bytes()
+            assert sync("refresh")["mcp"] == "disabled"
+            assert config_path.read_bytes() == original_disabled
             config_path.write_text(config)
         first = md.read_bytes()
         prior = first + b"\nPrevious version\n"
         md.write_bytes(prior)
         (md.parent / ".keyport-owned").write_text(hashlib.sha256(prior).hexdigest() + "\n")
         assert sync("detect")["skill"] == "outdated"
-        sync("install")
-        assert md.read_bytes() == first and sync("detect")["skill"] == "synced"
+        assert sync("refresh")["skill"] == "synced"
+        assert md.read_bytes() == first and config_path.read_text() == config
+        alternate = first.replace(str(app/"MacOS/keyport-cli").encode(), b"/other/KeyPort.app/Contents/MacOS/keyport-cli")
+        md.write_bytes(alternate)
+        (md.parent / ".keyport-owned").write_text(hashlib.sha256(alternate).hexdigest() + "\n")
+        assert sync("refresh")["skill"] == "outdated" and md.read_bytes() == alternate
+        md.write_bytes(first + b"\nuser changes\n")
+        (md.parent / ".keyport-owned").write_text(hashlib.sha256(first).hexdigest() + "\n")
+        assert sync("refresh")["skill"] == "conflict" and md.read_bytes() == first + b"\nuser changes\n"
+        md.write_bytes(first)
         sync("remove")
         assert not md.exists() and not sync("detect")["installed"]
         assert "keyport" not in decode(config_path.read_text()).get(server_key,{})
@@ -146,6 +156,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-desktop-sync-") as tmp:
         assert md.read_bytes() == first and config_path.read_text() == foreign
         assert sync("remove")["mcp"] == "conflict"
         assert not md.exists() and config_path.read_text() == foreign
+        assert sync("refresh")["skill"] == "missing" and config_path.read_text() == foreign
         print("PASS",agent,"桌面全局安装、Skill 和 MCP 状态、更新和保留用户同名配置的卸载")
 
 with tempfile.TemporaryDirectory(prefix="keyport-extra-agents-") as tmp:
@@ -169,7 +180,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-extra-agents-") as tmp:
             return json.loads(subprocess.run([runtime,script,action,agent,"--mcp"], cwd=home, env=env,
                                              capture_output=True,text=True,check=True,timeout=20).stdout)
 
-        first = sync_extra("detect")
+        first = sync_extra("refresh")
         assert first["detected"] and first["skill"] == "missing" and not md.exists()
         directory.mkdir(parents=True)
         config = None
@@ -185,9 +196,10 @@ with tempfile.TemporaryDirectory(prefix="keyport-extra-agents-") as tmp:
         md.write_bytes(prior)
         (md.parent/".keyport-owned").write_text(hashlib.sha256(prior).hexdigest() + "\n")
         assert sync_extra("detect")["skill"] == "outdated"
-        sync_extra("install")
-        assert md.read_bytes() == initial and sync_extra("detect")["skill"] == "synced"
+        previous_config = config.read_bytes() if config else None
+        assert sync_extra("refresh")["skill"] == "synced" and md.read_bytes() == initial
         if config:
+            assert config.read_bytes() == previous_config
             assert "side" in config.read_text() and "keyport" in config.read_text()
         if agent == "opencode":
             assert "// 保留注释" in config.read_text()
