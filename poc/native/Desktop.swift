@@ -671,6 +671,8 @@ private struct ResourceInspector: View {
     @State private var importQuote = false
     @State private var showingAgentPrompt = false
     @State private var copiedAgentPrompt = false
+    @State private var showingResourceGuide = false
+    @State private var copiedResourcePrompt = false
     let timer = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
@@ -787,6 +789,15 @@ private struct ResourceInspector: View {
                                requestedOperation:item.value["requestedOperation"] as? String) {
                 limitedApproval = nil
             }.frame(width:460,height:510).tint(accent)
+        }
+        .sheet(isPresented:$showingResourceGuide) {
+            ResourceBuilderGuide(source:choosingProvider ? catalogQuery : docs,accent:accent,
+                                 cliPath:macDir.appendingPathComponent("keyport-cli").path) {
+                showingResourceGuide = false
+            } copied: {
+                copiedResourcePrompt = true
+                showingResourceGuide = false
+            }
         }
         .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
             Button("删除",role:.destructive,action:removeResource)
@@ -971,6 +982,7 @@ private struct ResourceInspector: View {
                 }
         }
         return VStack(alignment:.leading,spacing:15) {
+            agentImportEntry
             searchField("搜索品牌或 API 域名",text:$catalogQuery)
             providerChoice("自定义 API",icon:nil,id:"custom")
             if visible.isEmpty { Text("暂无匹配服务商").foregroundStyle(.secondary).font(.callout) }
@@ -980,6 +992,32 @@ private struct ResourceInspector: View {
                 }
             }
         }
+    }
+
+    private var agentImportEntry: some View {
+        Button {
+            copiedResourcePrompt = false
+            showingResourceGuide = true
+        } label: {
+            HStack(spacing:12) {
+                Image(systemName:"doc.text.magnifyingglass")
+                    .font(.system(size:17,weight:.medium)).foregroundStyle(accent)
+                    .frame(width:34,height:34)
+                    .background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
+                    .accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("让 Agent 接入").font(.callout.weight(.semibold))
+                    Text("给一个文档链接或服务商名称，Agent 会把接口配置好。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                Spacer(minLength:6)
+                Image(systemName:"chevron.right").font(.caption2)
+                    .foregroundStyle(accent).accessibilityHidden(true)
+            }.padding(.vertical,5).frame(maxWidth:.infinity,alignment:.leading)
+        }
+        .buttonStyle(ResourceActionStyle(accent:accent,selected:true))
+        .accessibilityLabel("让 Agent 接入")
+        .accessibilityHint("打开窗口并生成可复制的接入提示词")
     }
 
     private func providerChoice(_ name: String,icon: String?,id: String) -> some View {
@@ -1027,7 +1065,11 @@ private struct ResourceInspector: View {
             }.padding(.horizontal,22).padding(.vertical,17)
             Divider()
             ScrollView {
-                Group {
+                VStack(alignment:.leading,spacing:12) {
+                    if copiedResourcePrompt {
+                        Label("已复制提示词，粘贴到你的 Agent 对话。",systemImage:"checkmark.circle")
+                            .font(.callout).foregroundStyle(accent)
+                    }
                     if choosingProvider { providerLibrary }
                     else { form }
                 }.padding(22).frame(maxWidth:.infinity,alignment:.leading)
@@ -1051,7 +1093,7 @@ private struct ResourceInspector: View {
     private func showCreate(_ show: Bool) {
         guard !saving else { return }
         if show { tab = "资源"; setResourceEditor(nil) }
-        else { clearTest() }
+        else { clearTest(); copiedResourcePrompt = false }
         withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) { creatingResource = show }
     }
 
@@ -1210,6 +1252,7 @@ private struct ResourceInspector: View {
 
     var form: some View {
         VStack(alignment:.leading,spacing:15) {
+            if usesCustomURL(provider) { agentImportEntry.disabled(saving || testing) }
             panel {
                 VStack(alignment:.leading,spacing:16) {
                     if let preset = ProviderCatalog.provider(provider) {

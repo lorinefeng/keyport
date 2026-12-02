@@ -31,8 +31,8 @@ python3 - "$app" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","16")
-version=os.environ.get("KEYPORT_VERSION","0.4.0")
+build=os.environ.get("KEYPORT_BUILD","17")
+version=os.environ.get("KEYPORT_VERSION","0.4.1")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
@@ -50,7 +50,7 @@ clang -O2 -c Network.c -o ../../.build/network.o
 common=(-swift-version 5 -O -import-objc-header Bridge.h ../../.build/network.o "$root/.build/onecli-core/release/libkeyport_onecli.a" -lsqlite3 -lcurl)
 swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift Provisioning.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
 swiftc -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
-swiftc "${common[@]}" -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ProvisioningPanel.swift UsageDashboard.swift -o "$bin/KeyPort"
+swiftc "${common[@]}" -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift -o "$bin/KeyPort"
 cd ../..
 cp poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"

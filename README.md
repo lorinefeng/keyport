@@ -30,7 +30,7 @@ GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次�
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.4.0-macOS-arm64-development.dmg'
+dmg='KeyPort-0.4.1-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 
@@ -92,6 +92,6 @@ kp=/Applications/KeyPort.app/Contents/MacOS/keyport-cli
 
 ## 让 Agent 根据文档接入 API
 
-v0.4.0 支持 Resource Builder。把官方 API 文档和要做的事发给已同步 KeyPort Skill 的 Agent，即可由它生成资源定义。KeyPort 自动显示目标服务和权限，凭证只需在本机弹窗填一次。批准后，Agent 可以继续执行任务。 [规范与复验](docs/resource-manifest.md)
+打开「新建资源 → 让 Agent 接入」，贴上官方文档链接，或只写服务商名称。复制提示词到能访问这台 Mac 的 Agent。它会查文档、整理接口定义并提交，KeyPort 会弹出授权窗口。填入 API Key 并确认，Agent 就能继续。没有同步 Skill 的本机 Agent 也可按提示词调用 CLI。 [规范与复验](docs/resource-manifest.md)
 
 继续阅读 [贡献与源码构建](CONTRIBUTING.md) · [文档索引](docs/README.md) · [上游源码研究](docs/upstream.md) · [第三方归属](THIRD_PARTY_NOTICES.md)

@@ -40,8 +40,8 @@ enum ReleaseInfo {
     static let repository = URL(string:"https://github.com/lorinefeng/keyport")!
     static let releases = repository.appendingPathComponent("releases")
     static let changelog = repository.appendingPathComponent("blob/main/CHANGELOG.md")
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.0"
-    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "16"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.1"
+    static let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "17"
 }
 
 enum DesktopAppearance: String, CaseIterable {
