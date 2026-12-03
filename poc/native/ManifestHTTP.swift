@@ -1,38 +1,101 @@
 import Foundation
 
 func executeManifestRequest(operation: ManifestOperation, input: Object, endpoint: CustomEndpoint, secret: String,
-                            header: String?) throws -> Object {
+                            header: String?,requestID: String?,root: URL,progress: ((Object) -> Void)?) throws -> Object {
     let request = try operation.request(input,endpoint:endpoint)
+    var header = header
+    if let name = operation.idempotencyHeader, let requestID,
+       let id = UUID(uuidString:requestID) {
+        let idempotency = name + ": " + id.uuidString
+        header = header.map { $0 + "\n" + idempotency } ?? idempotency
+    }
+    if let media = operation.mediaType {
+        let asset = try retrieveMedia(url:request.url,method:operation.method,body:request.body,contentType:request.contentType,
+                                      endpoint:endpoint,header:header,secret:secret,mediaType:media,root:root,
+                                      limit:operation.maxResponseBytes ?? maximumMediaFileBytes,progress:progress)
+        var envelope = asset
+        envelope["data"] = asset
+        envelope["assets"] = [asset]
+        return envelope
+    }
     var pointer: UnsafeMutablePointer<UInt8>?
     var length = 0, status = 0
-    var format: Int32 = 0
+    var metadata = kp_response_metadata()
     let payload = request.body.map(Array.init)
     func transfer(_ body: UnsafePointer<UInt8>?) -> Int32 {
         kp_http_request(request.url,header,operation.method,body,payload?.count ?? 0,
                         request.contentType.map { "Content-Type: " + $0 },
-                        endpoint.literalIP,endpoint.port,1_048_576,&pointer,&length,&status,&format)
+                        endpoint.literalIP,endpoint.port,1_048_576,&pointer,&length,&status,&metadata)
     }
     // libcurl uses a non-null pointer even for an explicitly empty form.
     let result = payload.map { ($0.isEmpty ? [0] : $0).withUnsafeBufferPointer { transfer($0.baseAddress) } } ?? transfer(nil)
     defer { free(pointer) }
-    guard result == 0 else { throw Failure("上游传输失败或响应超过体积限制",code:"upstream_transport") }
-    guard (200..<300).contains(status) else { throw upstreamHTTPFailure(status) }
+    if status > 0 && !(200..<300).contains(status) { throw upstreamHTTPFailure(status) }
+    if operation.response != "empty", (200..<300).contains(status),
+       let detected = metadata.media_type.map({ String(cString:$0) }) {
+        let mode = manifestMediaTypes[detected] == nil ? "按官方文档声明相应的 mediaType" : "声明 mediaType=\(detected)"
+        throw Failure("上游返回二进制内容。请原地修订此操作为 responseFormat=file，并\(mode)。",
+                      code:"upstream_binary_requires_file")
+    }
+    if metadata.limit_exceeded == 1 { throw responseLimitFailure(metadata,limit:1_048_576,media:false) }
+    guard result == 0, (200..<300).contains(status) else {
+        throw Failure("上游传输失败",code:"upstream_transport")
+    }
     let data = pointer.map { Data(bytes:$0,count:length) } ?? Data()
     let output: Any
+    var assets = [Object]()
+    var assetErrors = [String]()
+    var taskResult = Object()
     if operation.response == "empty" {
         guard data.isEmpty else { throw Failure("上游返回了未声明的响应体",code:"upstream_format") }
         output = NSNull()
-    } else if operation.response == "text", format == 2, let text = String(data:data,encoding:.utf8) {
+    } else if operation.response == "text", metadata.format == 2, let text = String(data:data,encoding:.utf8) {
         try inspectManifestResponse(text,secret:secret)
         output = redactManifestText(text)
-    } else if operation.response == "json", format == 1,
+    } else if operation.response == "json", metadata.format == 1,
               let value = try? JSONSerialization.jsonObject(with:data,options:[.fragmentsAllowed]) {
         try inspectManifestResponse(value,secret:secret)
         output = projectResponse(value)
+        if let task = operation.task { taskResult = try task.response(value,input:input) }
+        if let links = operation.assetLinks, operation.task == nil || taskResult["state"] as? String == "succeeded" {
+            let candidates = links.links(in:value)
+            if candidates.isEmpty { assetErrors.append("asset_link_missing") }
+            let downloadsExpire = DispatchTime.now() + .seconds(270)
+            for raw in candidates {
+                do {
+                    let target = try manifestAssetTarget(raw,links:links,endpoint:endpoint)
+                    assets.append(try retrieveMedia(url:raw,method:"GET",body:nil,contentType:nil,endpoint:target,header:nil,
+                                                    secret:secret,mediaType:links.mediaType,root:root,
+                                                    limit:operation.maxResponseBytes ?? maximumMediaFileBytes,
+                                                    progress:progress,deadline:downloadsExpire))
+                } catch {
+                    assetErrors.append((error as? Failure)?.code ?? "asset_transport")
+                }
+            }
+        }
     } else {
         throw Failure("响应的媒体类型或正文与 Manifest 声明不一致",code:"upstream_format")
     }
-    return ["data":output]
+    var answer = taskResult
+    answer["data"] = output
+    if !assets.isEmpty { answer["assets"] = assets }
+    if !assetErrors.isEmpty { answer["assetErrors"] = assetErrors }
+    return answer
+}
+
+private func manifestAssetTarget(_ raw: String,links: ManifestAssetLinks,endpoint: CustomEndpoint) throws -> CustomEndpoint? {
+    let invalid = Failure("媒体地址不属于已批准的下载端点",code:"asset_host_mismatch")
+    guard var url = URLComponents(string:raw), let host = url.host?.lowercased(),
+          url.fragment == nil, url.user == nil, url.password == nil else { throw invalid }
+    url.query = nil
+    let base = endpoint.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+    if links.hosts.contains("same-origin"), let clean = url.string, let target = try? CustomEndpoint(clean),
+       target.origin == endpoint.origin,
+       base.isEmpty || target.path.hasPrefix("/" + base + "/") {
+        return target
+    }
+    guard links.hosts.contains(host), (try? mediaURL(raw)) != nil else { throw invalid }
+    return nil
 }
 
 private func inspectManifestResponse(_ value: Any, secret: String) throws {

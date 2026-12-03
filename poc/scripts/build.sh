@@ -1,7 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-export MACOSX_DEPLOYMENT_TARGET=13.0
 cd "$(dirname "$0")/../.."
+export MACOSX_DEPLOYMENT_TARGET
+MACOSX_DEPLOYMENT_TARGET=$(cat poc/release/minimum-macos.txt)
+swift_target="arm64-apple-macosx$MACOSX_DEPLOYMENT_TARGET"
 root="$PWD"
 signing_identity="${KEYPORT_SIGN_IDENTITY:--}"
 signing_options=(--force --sign "$signing_identity" --options runtime)
@@ -31,10 +33,10 @@ python3 - "$app" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","19")
-version=os.environ.get("KEYPORT_VERSION","0.4.3")
+build=os.environ.get("KEYPORT_BUILD","25")
+version=os.environ.get("KEYPORT_VERSION","0.4.4")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
-info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion="13.0",NSHighResolutionCapable=True)
+info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion=os.environ["MACOSX_DEPLOYMENT_TARGET"],NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
 public_key=pathlib.Path("poc/release/update-public-key.txt").read_text().strip()
 assert len(base64.b64decode(public_key,validate=True)) == 32
@@ -47,10 +49,10 @@ agent=dict(Label=label,BundleProgram="Contents/MacOS/keyportd",MachServices={lab
 PY
 cd poc/native
 clang -O2 -c Network.c -o ../../.build/network.o
-common=(-swift-version 5 -O -import-objc-header Bridge.h ../../.build/network.o "$root/.build/onecli-core/release/libkeyport_onecli.a" -lsqlite3 -lcurl)
-swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift Provisioning.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
-swiftc -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
-swiftc "${common[@]}" -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift -o "$bin/KeyPort"
+common=(-target "$swift_target" -swift-version 5 -O -import-objc-header Bridge.h ../../.build/network.o "$root/.build/onecli-core/release/libkeyport_onecli.a" -lsqlite3 -lcurl)
+swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift MediaTransfer.swift Provisioning.swift ResourceTransfer.swift CallReceipts.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
+swiftc -target "$swift_target" -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
+swiftc "${common[@]}" -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift -o "$bin/KeyPort"
 cd ../..
 cp poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
@@ -82,6 +84,7 @@ if [ "$signing_identity" = - ]; then
 fi
 codesign "${desktop_signing_options[@]}" "$app"
 codesign --verify --deep --strict "$app"
+python3 poc/scripts/compatibility.py "$app"
 if [ -d "$output" ]; then mv "$output" "$staging/previous.app"; fi
 if ! mv "$app" "$output"; then
   if [ -d "$staging/previous.app" ]; then mv "$staging/previous.app" "$output"; fi

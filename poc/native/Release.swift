@@ -310,6 +310,10 @@ enum DesktopAppearance: String, CaseIterable {
         if !editingFinished { message = "更新已下载，编辑结束后重启" }
         checkRelaunchReadiness()
     }
+
+    fileprivate func showUpdateFailure() {
+        message = installing ? "更新未完成，可重试" : "暂时无法检查更新"
+    }
 }
 
 #if canImport(Sparkle)
@@ -326,7 +330,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater,didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,error: Error?) {
         checking = false
         if error != nil && !foundNone {
-            message = installing ? "更新未完成，可重试" : "暂时无法检查更新"
+            showUpdateFailure()
             terminatingForUpdate = false
             readinessTask?.cancel()
             pendingRelaunch = nil
@@ -337,6 +341,10 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
 
 @MainActor private final class KeyPortUpdateDriver: SPUStandardUserDriver {
     weak var owner: KeyPortUpdates?
+    override func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        owner?.showUpdateFailure()
+        acknowledgement()
+    }
     override func showUpdateFound(with appcastItem: SUAppcastItem,state: SPUUserUpdateState,
                                   reply: @escaping (SPUUserUpdateChoice) -> Void) {
         reply(owner?.installing == true && !appcastItem.isInformationOnlyUpdate ? .install : .dismiss)
@@ -353,6 +361,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     @ObservedObject var preferences: DesktopSettings
     @ObservedObject var updates: KeyPortUpdates
     let accent: Color
+    let exportDiagnostics: () -> Void
 
     var body: some View {
         VStack(alignment:.leading,spacing:23) {
@@ -418,6 +427,19 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                 Divider()
                 row("更新日志") {
                     Link("查看更新日志",destination:ReleaseInfo.changelog)
+                }
+                Divider()
+                row("连接与调用故障",detail:"包含版本、出错环节和脱敏回执。") {
+                    Button("导出诊断…",action:exportDiagnostics)
+                }
+            }
+            group("本机历史") {
+                row("调用明细保留 \(detailedHistoryDays) 天",detail:"到期后保留额度汇总与调用去重记录。待确认请求可继续核对。") {
+                    EmptyView()
+                }
+                Divider()
+                row("审批有效期",detail:"资源接入申请 15 分钟，单次调用申请 24 小时。") {
+                    EmptyView()
                 }
             }
         }.tint(accent).frame(maxWidth:640,alignment:.leading)

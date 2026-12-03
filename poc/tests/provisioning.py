@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import struct
 import subprocess
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
@@ -11,6 +12,7 @@ def main():
     token = "keyport-provision-fixture-secret"
     requests = []
     task = "/tenant/v1/tasks/job-7-8"
+    video = (Path(__file__).resolve().parent / "fixtures/controlled.mp4").read_bytes()
 
     class Upstream(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -50,6 +52,21 @@ def main():
                 self.send_header("Location", "/unexpected")
                 self.end_headers()
                 return
+            if path.path == "/tenant/v1/video-echo":
+                return self.reply(200, video + token.encode(), "video/mp4")
+            if path.path == "/tenant/v1/video":
+                size = 100 * 1024 * 1024
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                self.wfile.write(video)
+                pad = size - len(video)
+                self.wfile.write(struct.pack(">I4s", pad, b"free"))
+                zeros = b"\0" * 1_048_576
+                for offset in range(8, pad, len(zeros)):
+                    self.wfile.write(zeros[:pad - offset])
+                return
             self.reply(404, b"")
 
         do_POST = do_GET = do_PATCH = do_PUT = do_DELETE = do_HEAD = serve
@@ -71,7 +88,8 @@ def main():
             subprocess.run([repo / ".build/checks/MacOS/boundary", "--provisioning", str(server.server_port)], check=True)
         finally:
             server.shutdown()
-    assert [method for method, _ in requests] == ["POST", "POST", "GET", "GET", "PATCH", "PUT", "DELETE", "HEAD", "GET", "GET"]
+    assert [method for method, _ in requests] == ["POST", "POST", "GET", "GET", "PATCH", "PUT", "DELETE", "HEAD",
+                                                   "GET", "GET", "GET", "GET"]
 
 
 if __name__ == "__main__":

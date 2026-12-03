@@ -81,15 +81,23 @@ extension Engine {
         let id = try field(m,"id")
         guard let p = try db.get("pending",id) else { throw Failure("提案不存在") }
         let r = try resource(field(p,"uri")), op = try field(p,"operation"), input = p["input"] as? Object ?? [:]
-        try require(now() - (p["created"] as? Int ?? 0) < 86400, "提案已过期")
+        try require(now() - (p["created"] as? Int ?? 0) < approvalLifetime, "提案已过期")
         try require(p["resourceHash"] as? String == digest(bytes(r)), "资源版本发生变化，请重新申请")
         if p["kind"] as? String == "invoke" {
             try db.remove("pending",id)
+            let receipt = p["receiptID"] as? String
             do {
-                let value = try audited(r,op,input,paid:false)
+                let call = try prepareAudited(r,op,input,paid:false)
+                if let receipt { try markReceiptSending(receipt) }
+                var value = try call.run()
+                if let receipt { value = try finishReceipt(receipt,.success(value)) }
                 try db.put("result",id,["state":"done","result":value])
                 return ["state":"done"]
-            } catch { try db.put("result",id,["state":"failed"]); throw error }
+            } catch {
+                try db.put("result",id,["state":"failed"])
+                if let receipt { _ = try? finishReceipt(receipt,.failure(error)) }
+                throw error
+            }
         }
         let paid = op == "createVideo"
         if paid { try require(m["quoteConfirmed"] as? Bool == true, "请先核实账户区域、现有余额及含税总价不超过 1 美元") }
@@ -148,9 +156,17 @@ extension Engine {
         }
     }
     func tick() throws {
+        let currentTime = now()
+        if nextHistoryMaintenance <= currentTime {
+            try db.compactHistory(before:currentTime - detailedHistoryDays * 86400)
+            nextHistoryMaintenance = currentTime + 3600
+        }
         try finalizeRetiredResources()
         try pruneProvisioning()
-        for p in try db.all("pending") where now() - (p["created"] as? Int ?? 0) >= 86400 {
+        for p in try db.all("pending") where currentTime - (p["created"] as? Int ?? 0) >= approvalLifetime {
+            if let receipt = p["receiptID"] as? String {
+                _ = try? finishReceipt(receipt,.failure(Failure("等待批准已过期",code:"approval_expired")))
+            }
             try db.remove("pending",field(p,"id"))
         }
         for grant in try db.all("grant") {

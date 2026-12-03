@@ -14,7 +14,7 @@ KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己�
 
 ## 支持哪些 Mac？要付费吗？
 
-目前提供 **Apple Silicon（M 系列）** 的开发预览版，要求 **macOS 13 或更新版本**。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。
+GitHub 上的 **v0.4.3 开发预览版**面向 **Apple Silicon（M 系列）**。该发布包的应用、网关和 CLI 最低要求 **macOS 26.0**。更低版本的支持范围以对应安装包的实测结果为准。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。
 
 **KeyPort 本身完全免费，采用 MIT 许可证，无需注册账号。** 外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
 
@@ -30,7 +30,7 @@ GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次�
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.4.1-macOS-arm64-development.dmg'
+dmg='KeyPort-0.4.3-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 

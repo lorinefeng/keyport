@@ -16,7 +16,7 @@ description: 当用户提供 API 文档并要求接入新服务，或给出 keyp
 
 1. 缺参数或操作时，确认该能力出现在官方 API 文档中。用 describe 取同一个 URI 的 `manifest` 和 `manifestRevision`。在原定义上做最小修改，保留 Base URL、鉴权、服务信息、其他操作名和已限定的模型。比如在图片接口补上 `background`，或添加同一资源的另一项图像操作。
 2. 校验后用 `keyport_resource_revise`（参数 `uri`、`revision`、`manifest`、`requestID`），或运行 `"__KEYPORT_CLI__" resource revise URI manifest.json --revision HASH --request-id UUID`。结果为 `ready` 时用原 URI 调用。原授权范围内的修改自动生效。遇到 `resource_revision_conflict` 时重新 describe、合并修改，然后换一个 UUID 提交。若资源被限制为指定接口或授权已失效，说明具体原因。工具不可用且本机 CLI 也不支持时，说明需要更新 KeyPort，避免新建重复资源。
-3. 大载荷用 `"__KEYPORT_CLI__" invoke URI OP --input FILE` 或 `--input -`。例如把参考图片按官方 API 支持的格式编码到请求 JSON。较大的 JSON 字段需要显式声明 `maxLength`，以 capabilities 返回的体积限制为准。若上游结果带有需要额外授权的下载链接或超出响应限制，说明具体阻塞，避免再次提交付费生成请求。
+3. 大载荷用 `"__KEYPORT_CLI__" invoke URI OP --input FILE` 或 `--input -`。例如把参考图片按官方 API 支持的格式编码到请求 JSON。较大的 JSON 字段需要显式声明 `maxLength`，以 capabilities 返回的体积限制为准。语音合成等直接返回媒体的接口使用 `responseFormat: "file"` 和实际 `mediaType`，例如 MP3 使用 `audio/mpeg`。从 `data.file` 使用本机产物。收到 `upstream_binary_requires_file` 时，按官方文档原地修订原资源并沿用凭证。已有付费调用结果待确认时，先查看原回执和任务状态，避免重复提交。
 
 ## 调用已有资源
 

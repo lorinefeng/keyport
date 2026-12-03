@@ -3,8 +3,12 @@ import Foundation
 let verbSchemas: [(String,String,[String],Object)] = [
     ("list","发现本机 API 资源",[],[:]),
     ("describe","读取资源操作、输入与计价",["uri"],["uri":["type":"string"]]),
-    ("invoke","调用指定操作；需要批准时返回 ticket",["uri","operation","input"],["uri":["type":"string"],"operation":["type":"string"],"input":["type":"object"]]),
-    ("result","读取该提案或调用的结果",["ticket"],["ticket":["type":"string"]])
+    ("invoke","调用指定操作，可传 UUID 作为 requestID；同一 ID 只执行一次",["uri","operation","input"],["uri":["type":"string"],"operation":["type":"string"],"input":["type":"object"],"requestID":["type":"string","format":"uuid"]]),
+    ("result","读取该提案或调用的结果",["ticket"],["ticket":["type":"string"]]),
+    ("calls","查看本机 KeyPort 实时调用及最近回执",[],["uri":["type":"string"]]),
+    ("call_status","按 receiptID 查询调用结果和本机产物",["receiptID"],["receiptID":["type":"string","format":"uuid"]]),
+    ("call_refresh","重新读取已有上游任务。只查询原任务，不会重新提交。",["receiptID"],["receiptID":["type":"string","format":"uuid"]]),
+    ("doctor","免费调用本机示例。传入资源 URI 时只读取连接和钥匙串状态。",[],["uri":["type":"string"]])
 ]
 private let manifestArgument: Object = ["type":"object"]
 private let identifierArgument: Object = ["type":"string","format":"uuid"]
@@ -21,6 +25,7 @@ private let provisionSchemas: [(String,String,String,[String],Object)] = [
     ("cancel","provisionCancel","取消尚未批准的资源申请",["ticket"],["ticket":identifierArgument])
 ]
 func serveMCP() {
+    var client = "MCP"
     while let line = readLine() {
         var id: Any = NSNull()
         var reply: Object
@@ -32,7 +37,12 @@ func serveMCP() {
             var result: Object
             switch method {
             case "initialize":
-                let requested = (msg["params"] as? Object)?["protocolVersion"] as? String ?? ""
+                let params = msg["params"] as? Object
+                let name = ((params?["clientInfo"] as? Object)?["name"] as? String ?? "").lowercased()
+                let supported = [("codex","Codex"),("claude","Claude Code"),("opencode","OpenCode"),
+                                 ("workbuddy","WorkBuddy"),("deepseek","DeepSeek Harness")]
+                client = supported.first { name.contains($0.0) }?.1 ?? "MCP"
+                let requested = params?["protocolVersion"] as? String ?? ""
                 let versions = ["2025-11-25","2025-06-18","2025-03-26","2024-11-05"]
                 result = ["protocolVersion":versions.contains(requested) ? requested : versions[0],"capabilities":["tools":Object()],"serverInfo":["name":"keyport","version":"0.1"]]
             case "ping": result = [:]
@@ -47,7 +57,8 @@ func serveMCP() {
                 guard let action = verbSchemas.first(where:{ "keyport_" + $0.0 == name })?.0 ??
                         provisionSchemas.first(where:{ "keyport_resource_" + $0.0 == name })?.1 else { throw Failure("未知工具") }
                 var args = params["arguments"] as? Object ?? [:]
-                args["action"] = action
+                args["action"] = ["call_status":"callStatus","call_refresh":"refreshCall"][action] ?? action
+                if action == "invoke" { args["client"] = client }
                 do {
                     var progress: ((Object) -> Void)?
                     if args["operation"] as? String == "chatStream",
@@ -121,19 +132,30 @@ private func resourceCommand(_ args: [String]) throws -> Object {
 @main struct CLI {
     static func main() {
         do {
-            let args = Array(CommandLine.arguments.dropFirst())
+            var args = Array(CommandLine.arguments.dropFirst())
+            var requestID: String?
+            if args.first == "invoke", args.count >= 5, args[args.count - 2] == "--request-id" {
+                requestID = args.last
+                args.removeLast(2)
+            }
             var msg: Object
             switch (args.first ?? "",args.count) {
             case ("mcp",1): serveMCP(); return
             case ("resource",_): msg = try resourceCommand(args)
             case ("stream",3):
-                msg = ["action":"invoke","uri":args[1],"operation":"chatStream","input":try decode(Data(args[2].utf8))]
+                msg = ["action":"invoke","uri":args[1],"operation":"chatStream","input":try decode(Data(args[2].utf8)),"client":"CLI"]
                 let result = try rpc(msg,progress:printJSON)
                 printJSON(["event":"result","result":result])
                 return
             case ("list",1): msg = ["action":"list"]
             case ("describe",2): msg = ["action":"describe","uri":args[1]]
             case ("result",2): msg = ["action":"result","ticket":args[1]]
+            case ("calls",1): msg = ["action":"calls"]
+            case ("calls",2): msg = ["action":"calls","uri":args[1]]
+            case ("call-status",2): msg = ["action":"callStatus","receiptID":args[1]]
+            case ("call-refresh",2): msg = ["action":"refreshCall","receiptID":args[1]]
+            case ("doctor",1): msg = ["action":"doctor"]
+            case ("doctor",2): msg = ["action":"doctor","uri":args[1]]
             case ("invoke",3),("invoke",4):
                 msg = ["action":"invoke","uri":args[1],"operation":args[2],"input":try decode(Data((args.count == 4 ? args[3] : "{}").utf8))]
             case ("invoke",5) where args[3] == "--input":
@@ -143,7 +165,11 @@ private func resourceCommand(_ args: [String]) throws -> Object {
                 let url = URL(fileURLWithPath:args[4])
                 let source = try String(contentsOf:url,encoding:.utf8)
                 msg = ["action":"propose","uri":args[1],"operation":args[2],"input":try decode(Data(args[3].utf8)),"source":source]
-            default: throw Failure("用法：keyport list | describe URI | invoke URI OP [JSON | --input FILE|-] | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | mcp")
+            default: throw Failure("用法：keyport doctor [URI] | list | describe URI | invoke URI OP [JSON | --input FILE|-] [--request-id UUID] | calls [URI] | call-status ID | call-refresh ID | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | mcp")
+            }
+            if msg["action"] as? String == "invoke" {
+                msg["client"] = "CLI"
+                msg["requestID"] = requestID
             }
             print(String(decoding:try bytes(rpc(msg)),as:UTF8.self))
         } catch {

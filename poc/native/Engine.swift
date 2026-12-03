@@ -30,10 +30,11 @@ final class Engine {
     let grantCancellation = GrantCancellation()
     let runtime: URL
     let fixtureSecret = UUID().uuidString + UUID().uuidString
-    let fixtureSocket: String
-    var fixture: Process?
-    var control: Pipe?
+    private var fixtureDirectory: URL?
+    private var fixture: Process?
+    private var control: Pipe?
     let queue = DispatchQueue(label: "org.keyport.decision")
+    var nextHistoryMaintenance = 0
     let fixtureResource: Object = ["uri":demoURI,"provider":"fixture","origin":"本机独立 HTTP 测试服务","path":"/studio","operation":"inspect","docs":"随应用提供的合成工作室目录"]
     init(root: URL = home, service: String = label, provisionTime: @escaping () -> Int = now,
          transport: @escaping Transport = request) throws {
@@ -45,25 +46,56 @@ final class Engine {
         let paths = [macDir.appendingPathComponent("keyport-node").path,"/opt/homebrew/bin/node","/usr/local/bin/node"]
         guard let path = paths.first(where: { FileManager.default.isExecutableFile(atPath:$0) }) else { throw Failure("PoC 需要本机 Node 22.20 或更高版本") }
         runtime = URL(fileURLWithPath:path).resolvingSymlinksInPath()
-        fixtureSocket = root.appendingPathComponent("fixture.sock").path
         try recoverProvisionStaging()
+        try recoverCallReceipts()
+        try recoverMediaSpool(root)
     }
     func fetch(_ url: String, header: String? = nil, body: Object? = nil, socket: String? = nil,
                limit: Int = 1_048_576, endpoint: CustomEndpoint? = nil) throws -> Data {
         try transport(url,header,body,socket,limit,endpoint)
     }
-    func startFixture() throws {
-        if fixture?.isRunning == true { return }
-        try? FileManager.default.removeItem(atPath:fixtureSocket)
+    func prepareDoctor() throws -> Execution {
+        let fixture = try prepareExecution(fixtureResource,"inspect",[:],paid:false,progress:nil)
+        return Execution(background:true) {
+            let result = try fixture.perform()
+            guard let sample = result["receipt"] as? String, UUID(uuidString:sample) != nil else {
+                throw Failure("本机示例暂时无法返回回执",code:"gateway_fixture_unavailable")
+            }
+            return ["stage":"complete","receipt":sample,"upstream":"localFixture"]
+        }
+    }
+    private func startFixture() throws -> String {
+        if fixtureDirectory == nil {
+            // Darwin 的 Unix socket 路径不适合放在可能很长的用户目录下。
+            var template = Array("/tmp/keyport-fixture.XXXXXXXX".utf8CString)
+            guard mkdtemp(&template) != nil else {
+                throw Failure("无法创建本机试用目录",code:"gateway_fixture_unavailable")
+            }
+            fixtureDirectory = URL(fileURLWithPath:String(cString:template),isDirectory:true)
+        }
+        let socket = fixtureDirectory!.appendingPathComponent("loop.sock").path
+        if fixture?.isRunning == true { return socket }
+        try? FileManager.default.removeItem(atPath:socket)
         let p = Process(), pipe = Pipe()
         p.executableURL = runtime
-        p.arguments = [assets.appendingPathComponent("fixture-server.mjs").path,fixtureSocket]
+        p.arguments = [assets.appendingPathComponent("fixture-server.mjs").path,socket]
         p.standardInput = pipe; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         p.environment = [:]
-        try p.run()
+        do {
+            try p.run()
+            try pipe.fileHandleForWriting.write(contentsOf: Data((fixtureSecret + "\n").utf8))
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath:socket) { Thread.sleep(forTimeInterval:0.01) }
+            try require(FileManager.default.fileExists(atPath:socket),"本机示例未启动")
+        } catch {
+            if p.isRunning { p.terminate() }
+            throw Failure("本机示例未启动，请重开 KeyPort 后重试",code:"gateway_fixture_unavailable")
+        }
         fixture = p; control = pipe
-        try pipe.fileHandleForWriting.write(contentsOf: Data((fixtureSecret + "\n").utf8))
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath:fixtureSocket) { Thread.sleep(forTimeInterval:0.01) }
+        return socket
+    }
+    deinit {
+        try? control?.fileHandleForWriting.close()
+        if let fixtureDirectory { try? FileManager.default.removeItem(at:fixtureDirectory) }
     }
     func resource(_ uri: String) throws -> Object {
         if uri == demoURI, try !db.demoHidden() { return fixtureResource }
@@ -110,6 +142,8 @@ final class Engine {
         if includeConfiguration {
             d["endpointConfiguration"] = credentialScope(r)
             d["hasCredential"] = uri != demoURI && r["credentialRef"] is String
+            d["credentialRequired"] = requiresStoredCredential(r) && r["credentialRef"] == nil
+            d["suggestedAccessSettings"] = try db.get("imported-access",uri)
             d["connectionURL"] = (r["origin"] as? String ?? "") + (r["path"] as? String ?? "")
             d["allowsAddressEdit"] = usesCustomURL(r["provider"] as? String ?? "") || ModelWire.forResource(r) != nil
             d["configurationRevision"] = digest(try bytes(r))
@@ -332,7 +366,7 @@ final class Engine {
         if let prior {
             if addressChanged || operationsChanged || authenticationChanged {
                 policy = m["localAccess"] as? Bool == true ? try localAccessPolicy(r,options:m["options"] as? Object) : nil
-            } else if m["localAccess"] as? Bool != false, var saved = try? accessPolicy(prior) {
+            } else if m["localAccess"] as? Bool != false, var saved = try accessPolicy(prior) {
                 let operations = accessOperations(saved).filter { $0["name"] as? String != "createVideo" }
                 saved.removeValue(forKey:"operations")
                 saved["version"] = saved["tokenLimit"] == nil ? 3 : 4
@@ -345,7 +379,7 @@ final class Engine {
             policy = m["localAccess"] as? Bool == true ? try localAccessPolicy(r,paid:m["quoteConfirmed"] as? Bool == true) : nil
         }
         var shared: (String,String)?
-        let storesCredential = provider != "quickchart" && r["authKind"] as? String != "none"
+        let storesCredential = requiresStoredCredential(r)
         if storesCredential {
             let reference: (secret: String, shared: (String,String)?)
             if operationsChanged, !addressChanged, let prior, trimmed(m["secret"] as? String ?? "").isEmpty {
@@ -583,7 +617,7 @@ final class Engine {
     }
     func prepareExecution(_ r: Object, _ op: String, _ input: Object, paid: Bool,
                           progress: ((Object) -> Void)?, meter: ModelCallMeter? = nil,
-                          outputLimit: Int = modelOutputLimit) throws -> Execution {
+                          outputLimit: Int = modelOutputLimit, requestID: String? = nil) throws -> Execution {
         try validate(r,op,input)
         let uri = try field(r,"uri")
         if let raw = r["manifest"] as? Object {
@@ -593,15 +627,16 @@ final class Engine {
             }
             let secret = manifest.authentication == "none" ? "" : try credential(r).secret
             let header = manifest.authentication == "none" ? nil : try authHeader(r,secret)
-            return Execution(background:true) {
-                try executeManifestRequest(operation:operation,input:input,endpoint:manifest.endpoint,secret:secret,header:header)
+            return Execution(background:true) { [root] in
+                try executeManifestRequest(operation:operation,input:input,endpoint:manifest.endpoint,secret:secret,
+                                           header:header,requestID:requestID,root:root,progress:progress)
             }
         }
         if uri == demoURI {
-            try startFixture()
+            let socket = try startFixture()
             let header = try checkedHeader("Authorization","Bearer " + fixtureSecret)
             return Execution(background:true) { [self] in
-                let data = try fetch("http://fixture.invalid/studio",header:header,socket:fixtureSocket)
+                let data = try fetch("http://fixture.invalid/studio",header:header,socket:socket)
                 return try verifiedJSON(data,secret:fixtureSecret)
             }
         }
@@ -737,7 +772,8 @@ final class Engine {
         return id
     }
     func prepareAudited(_ r: Object, _ op: String, _ input: Object, paid: Bool,
-                        progress: ((Object) -> Void)? = nil, callPolicy: Object? = nil) throws -> AuditedCall {
+                        progress: ((Object) -> Void)? = nil, callPolicy: Object? = nil,
+                        requestID: String? = nil) throws -> AuditedCall {
         let id = UUID().uuidString
         let at = now()
         let uri = try field(r,"uri")
@@ -791,7 +827,8 @@ final class Engine {
                 outputLimit = min(outputLimit,remaining)
                 reservation = remaining
             }
-            let execution = try prepareExecution(r,op,input,paid:paid,progress:progress,meter:meter,outputLimit:outputLimit)
+            let execution = try prepareExecution(r,op,input,paid:paid,progress:progress,meter:meter,
+                                                 outputLimit:outputLimit,requestID:requestID ?? id)
             if let callPolicy, op != "createVideo" { try reserveLocalCall(r,op,policy:callPolicy) }
             entry["tokenReservation"] = reservation
             try db.put("audit",id,entry)
@@ -802,17 +839,22 @@ final class Engine {
             throw error
         }
     }
-    func audited(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
-        try prepareAudited(r,op,input,paid:paid,progress:progress).run()
+    func audited(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil,
+                 requestID: String? = nil) throws -> Object {
+        try prepareAudited(r,op,input,paid:paid,progress:progress,requestID:requestID).run()
     }
     func invocation(_ m: Object, progress: ((Object) -> Void)? = nil) throws -> Invocation {
         let action = try field(m,"action"), uri = try field(m,"uri")
         let r = try resource(uri), op = try field(m,"operation"), input = m["input"] as? Object ?? [:]
         try validate(r,op,input)
+        if requiresStoredCredential(r), r["credentialRef"] == nil {
+            throw Failure("此资源需要先在 KeyPort 编辑页保存 API Key",code:"credential_required")
+        }
         if action == "invoke", uri == demoURI { return .call(try prepareAudited(r,op,input,paid:false)) }
         if let policy = try preauthorized(r,op) {
             if action == "propose" { return .answer(["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"]) }
-            return .call(try prepareAudited(r,op,input,paid:true,progress:progress,callPolicy:policy))
+            return .call(try prepareAudited(r,op,input,paid:true,progress:progress,callPolicy:policy,
+                                            requestID:m["_receiptID"] as? String))
         }
         try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
         guard try bytes(m).count <= controlMessageLimit else {
@@ -822,6 +864,7 @@ final class Engine {
         let id = UUID().uuidString
         var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action,
                                 "resourceHash":digest(try bytes(r))]
+        if action == "invoke" { proposal["receiptID"] = m["_receiptID"] }
         if action == "propose" {
             let source = try field(m,"source")
             try require(source.utf8.count <= 16_384, "程序超出 16 KiB")
@@ -851,9 +894,27 @@ final class Engine {
         case "result":
             let id = try field(m,"ticket")
             return try db.get("result",id) ?? ["state":"pending_or_unknown"]
+        case "calls": return try listReceipts(m)
+        case "callStatus": return try readReceipt(m)
+        case "refreshCall": return try requestTaskRefresh(m)
+        case "doctor":
+            if m["uri"] == nil || uri == demoURI { return try prepareDoctor().perform() }
+            let r = try resource(uri)
+            if requiresStoredCredential(r) {
+                guard r["credentialRef"] is String else {
+                    throw Failure("请先在资源编辑页保存 API Key",code:"credential_required")
+                }
+                _ = try credential(r)
+            }
+            _ = try accessPolicy(r)
+            return ["stage":"ready","gateway":"connected","credentialAccess":"available","upstream":"notTested"]
         default: try require(admin, "此操作只允许桌面端执行")
         }
         switch action {
+        case "exportResourceArchive": return try exportResourceArchive(m)
+        case "diagnosticReport": return try diagnostics()
+        case "inspectResourceArchive","importResourceArchive":
+            return try importResourceArchive(m,commit:action == "importResourceArchive")
         case "provisionQueue": return try nextProvision()
         case "provisionApprove": return try approveProvision(m)
         case "editResource" where m["provider"] as? String == manifestProvider:
@@ -876,10 +937,15 @@ final class Engine {
         case "access":
             let r = try resource(uri)
             try require(uri != demoURI,"演示资源固定")
+            if m["enabled"] as? Bool == true, requiresStoredCredential(r), r["credentialRef"] == nil {
+                throw Failure("请先保存 API Key，再设置授权",code:"credential_required")
+            }
             let options = m["options"] as? Object
             try require(m["options"] == nil || options != nil,"授权选项格式无效")
             let policy = m["enabled"] as? Bool == true ? try localAccessPolicy(r,options:options) : nil
-            try changeResource(r,policy:policy)
+            try changeResource(r,policy:policy) {
+                try db.remove("imported-access",uri)
+            }
             return try info(r)
         case "rename":
             let r = try resource(uri)
@@ -909,6 +975,9 @@ final class Engine {
         case "approve": return try approve(m)
         case "reject":
             let id = try field(m,"id")
+            if let receipt = try db.get("pending",id)?["receiptID"] as? String {
+                _ = try? finishReceipt(receipt,.failure(Failure("用户未批准调用",code:"approval_denied")))
+            }
             try db.remove("pending",id); try db.put("result",id,["state":"denied"]); return ["state":"denied"]
         case "run": return try runGrant(field(m,"id"))
         case "revoke":

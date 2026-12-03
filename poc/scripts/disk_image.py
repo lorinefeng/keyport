@@ -12,7 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from upgrade import APP, BUNDLE_ID, UpgradeError, checked, exchange, inspect_bundle, run, sha256
+from upgrade import APP, BUNDLE_ID, UpgradeError, checked, exchange, expected_hash, inspect_bundle, run, sha256, stage_archive
 
 
 def developer_identity(selection):
@@ -79,7 +79,7 @@ def verify_copied_runtime(app):
         raise UpgradeError("从磁盘映像复制后的 CLI 无法启动 MCP")
     init, listing = (json.loads(line) for line in result.stdout.splitlines())
     tools = {item["name"] for item in listing["result"]["tools"]}
-    expected = {"keyport_list","keyport_describe","keyport_invoke","keyport_result"} | {
+    expected = {"keyport_list","keyport_describe","keyport_invoke","keyport_result","keyport_calls","keyport_call_status","keyport_call_refresh","keyport_doctor"} | {
         f"keyport_resource_{verb}" for verb in ("spec","capabilities","validate","submit","revise","status","cancel")
     }
     if init["result"]["serverInfo"]["name"] != "keyport" or tools != expected:
@@ -174,15 +174,51 @@ def make_image(app, output, signing):
     return evidence
 
 
+def verify_existing_image(image, archive):
+    image_hash = sha256(image)
+    if image_hash != expected_hash(image):
+        raise UpgradeError("磁盘映像的 SHA-256 不匹配")
+    checked("/usr/bin/hdiutil", "verify", image)
+    with TemporaryDirectory(prefix="keyport-verify-image-") as temporary:
+        root = Path(temporary)
+        zipped, build = stage_archive(archive, root)
+        archive_inventory = bundle_inventory(zipped)
+        with mounted_image(image, root / "volume") as mount:
+            source = mount / APP
+            alias = mount / "Applications"
+            if not alias.is_symlink() or os.readlink(alias) != "/Applications":
+                raise UpgradeError("磁盘映像缺少 Applications 快捷方式")
+            if inspect_bundle(source) != build or bundle_inventory(source) != archive_inventory:
+                raise UpgradeError("DMG 与 ZIP 中的签名应用内容不一致")
+            installed = root / "Installed App" / APP
+            installed.parent.mkdir()
+            checked("/usr/bin/ditto", source, installed)
+        if inspect_bundle(installed) != build or bundle_inventory(installed) != archive_inventory:
+            raise UpgradeError("复制后的应用与候选包不一致")
+        runtime = verify_copied_runtime(installed)
+    return {"build":build,"imageSHA256":image_hash,"zipSHA256":expected_hash(archive),
+            "macOS":checked("/usr/bin/sw_vers","-productVersion").strip(),
+            "macOSBuild":checked("/usr/bin/sw_vers","-buildVersion").strip(),
+            "architecture":checked("/usr/bin/uname","-m").strip(),
+            "archiveAndInstalledAppMatched":True,"runtimeFromCopiedApp":runtime}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=Path(".build/KeyPort.app"))
     parser.add_argument("--out", type=Path, default=Path(".build/disk-image"))
     parser.add_argument("--developer-id", help="已安装的 Developer ID Application 身份名称或 SHA-1")
+    parser.add_argument("--verify-image", type=Path, help="复验已有候选 DMG，不重新打包")
+    parser.add_argument("--archive", type=Path, help="同版本的候选 ZIP")
     args = parser.parse_args()
-    signing = developer_identity(args.developer_id) if args.developer_id else None
-    output = args.out.resolve() / ("signed" if signing else "development")
-    result = make_image(args.app.resolve(strict=True), output, signing)
+    if args.verify_image or args.archive:
+        if not (args.verify_image and args.archive):
+            parser.error("--verify-image 与 --archive 需一起使用")
+        result = verify_existing_image(args.verify_image.resolve(strict=True), args.archive.resolve(strict=True))
+    else:
+        signing = developer_identity(args.developer_id) if args.developer_id else None
+        output = args.out.resolve() / ("signed" if signing else "development")
+        result = make_image(args.app.resolve(strict=True), output, signing)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

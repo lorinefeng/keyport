@@ -36,7 +36,7 @@ private struct OpenAPIPreview: View {
     }
 }
 
-private func operationTitle(_ name: String) -> String {
+func operationTitle(_ name: String) -> String {
     let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
                   "getVideo":"查询视频任务","renderQR":"生成二维码"]
     return titles[name] ?? name
@@ -248,9 +248,13 @@ private struct ActionIcon: View {
                 try p.run()
                 let value = output.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
+                let synchronized = p.terminationStatus == 0 ? try? decode(value) : nil
+                let verification: Result<String,Error>? = verb == "install" && synchronized != nil
+                    ? Result { try verifyAgentEntryPoint(mcp:synchronized?["mcp"] as? String == "configured") }
+                    : nil
                 DispatchQueue.main.async {
                     self.syncing.remove(agent)
-                    guard p.terminationStatus == 0, let data = try? decode(value) else {
+                    guard let data = synchronized else {
                         if verb == "refresh", retries > 0 {
                             self.retryIntegrationRefresh(agent,retries:retries)
                             return
@@ -272,7 +276,15 @@ private struct ActionIcon: View {
                             case "conflict": self.agentNotes[agent] = "Skill 已同步，保留现有同名 MCP 配置。请在新会话中使用。"
                             case "unavailable": self.agentNotes[agent] = "Skill 已同步，客户端的 MCP 配置暂时无法读取。"
                             case "disabled": self.agentNotes[agent] = "Skill 已同步。MCP 仍在客户端停用。"
-                            default: self.agentNotes[agent] = "已同步 KeyPort 接入。请在新会话中使用。"
+                            default:
+                                switch verification {
+                                case .success(let receipt):
+                                    let entryPoint = data["mcp"] as? String == "configured" ? "MCP" : "CLI"
+                                    self.agentNotes[agent] = "已通过 \(entryPoint) 本机试用 · 回执 \(receipt.prefix(8))"
+                                case .failure(let error):
+                                    self.agentNotes[agent] = failure(error)["error"] as? String ?? "本机试用失败"
+                                case nil: self.agentNotes[agent] = "已同步 KeyPort 接入。请在新会话中使用。"
+                                }
                             }
                         }
                         self.integration("detect",agent,false)
@@ -290,6 +302,36 @@ private struct ActionIcon: View {
             self.integration("refresh",agent,false,retries:retries - 1)
         }
     }
+}
+
+private func verifyAgentEntryPoint(mcp: Bool) throws -> String {
+    let process = Process(), output = Pipe()
+    process.executableURL = macDir.appendingPathComponent("keyport-cli")
+    process.arguments = [mcp ? "mcp" : "doctor"]
+    process.standardOutput = output
+    process.standardError = output
+    let input = Pipe()
+    if mcp { process.standardInput = input }
+    try process.run()
+    if mcp {
+        let request: Object = ["jsonrpc":"2.0","id":1,"method":"tools/call",
+                               "params":["name":"keyport_doctor","arguments":Object()]]
+        try input.fileHandleForWriting.write(contentsOf:bytes(request) + Data([10]))
+        try input.fileHandleForWriting.close()
+    }
+    let response = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard let object = try? decode(response) else {
+        throw Failure("客户端入口没有返回试用回执，请检查 KeyPort 接入设置。",code:"client_response_invalid")
+    }
+    let result = mcp ? (object["result"] as? Object)?["structuredContent"] as? Object ?? [:] : object
+    if let error = result["error"] as? String {
+        throw Failure(error,code:result["code"] as? String ?? "client_response_invalid")
+    }
+    guard let receipt = result["receipt"] as? String, UUID(uuidString:receipt) != nil else {
+        throw Failure("本机试用缺少回执，请重新打开 KeyPort 后检查接入设置。",code:"client_response_invalid")
+    }
+    return receipt
 }
 private struct DirectAccessEditor: View {
     let model: Model
@@ -316,7 +358,7 @@ private struct DirectAccessEditor: View {
         let available = (resource["operations"] as? [Object] ?? [])
             .compactMap { $0["name"] as? String }.filter { $0 != "createVideo" }
         operations = available
-        let settings = resource["localAccessSettings"] as? Object
+        let settings = resource["localAccessSettings"] as? Object ?? resource["suggestedAccessSettings"] as? Object
         let expiry = settings?["expiresAt"] as? Int
         let unexpired = expiry.flatMap { $0 > now() ? $0 : nil }
         currentExpiry = unexpired
@@ -438,6 +480,7 @@ private struct ResourceInspector: View {
     let accent: Color
     let close: (Bool) -> Void
     let share: () -> Void
+    let export: () -> Void
     @State private var name: String
     @State private var baseURL: String
     @State private var token = ""
@@ -454,13 +497,14 @@ private struct ResourceInspector: View {
     @FocusState private var credentialFocused: Bool
 
     init(model: Model,uri: String,resource: Object,accent: Color,
-         close: @escaping (Bool) -> Void,share: @escaping () -> Void) {
+         close: @escaping (Bool) -> Void,share: @escaping () -> Void,export: @escaping () -> Void) {
         self.model = model
         self.uri = uri
         self.resource = resource
         self.accent = accent
         self.close = close
         self.share = share
+        self.export = export
         _name = State(initialValue:resource["displayName"] as? String ?? "")
         _baseURL = State(initialValue:resource["connectionURL"] as? String ?? "")
     }
@@ -468,7 +512,8 @@ private struct ResourceInspector: View {
     private var addressChanged: Bool { trimmed(baseURL) != (resource["connectionURL"] as? String ?? "") }
     private var hasCredential: Bool { resource["hasCredential"] as? Bool == true }
     private var acceptsOptionalKey: Bool { usesCustomURL(resource["provider"] as? String ?? "") }
-    private var replacesAuthority: Bool { addressChanged || (!hasCredential && !trimmed(token).isEmpty) }
+    private var requiresCredential: Bool { saved["credentialRequired"] as? Bool == true }
+    private var replacesAuthority: Bool { addressChanged || (!hasCredential && !requiresCredential && !trimmed(token).isEmpty) }
     private var editableAddress: Bool { resource["allowsAddressEdit"] as? Bool == true }
     private var supportsModels: Bool {
         (resource["operations"] as? [Object])?.contains { $0["name"] as? String == "models" } == true
@@ -509,10 +554,11 @@ private struct ResourceInspector: View {
                         entry("Base URL") {
                             TextField("Base URL",text:$baseURL).labelsHidden().disabled(!editableAddress)
                         }
-                        if hasCredential || acceptsOptionalKey {
+                        if hasCredential || requiresCredential || acceptsOptionalKey {
                             entry("API Token") {
                                 SecureField(addressChanged && hasCredential ? "填入新地址的 Token" :
-                                                hasCredential ? "留空保留已保存的 Token" : "填入 API Key（可选）",text:$token)
+                                                hasCredential ? "留空保留已保存的 Token" :
+                                                requiresCredential ? "填入此设备使用的 API Key" : "填入 API Key（可选）",text:$token)
                                     .accessibilityLabel("API Token")
                                     .focused($credentialFocused)
                             }
@@ -580,7 +626,7 @@ private struct ResourceInspector: View {
         return VStack(alignment:.leading,spacing:10) {
             Text("授权").font(.headline)
             HStack {
-                Label(needsRecovery ? "待恢复钥匙串" : authorized ? "本机 Agent 已授权" : "按请求批准",
+                Label(needsRecovery ? "待恢复钥匙串" : requiresCredential ? "待保存 API Key" : authorized ? "本机 Agent 已授权" : "按请求批准",
                       systemImage:needsRecovery ? "key" : "lock.shield")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
@@ -589,7 +635,7 @@ private struct ResourceInspector: View {
                         model.send(["action":"access","uri":uri,"enabled":false])
                     }
                 }
-                Button("设置授权范围") { editingAccess = true }.disabled(needsRecovery || hasChanges)
+                Button("设置授权范围") { editingAccess = true }.disabled(needsRecovery || requiresCredential || hasChanges)
             }
             if let limit = (saved["localAccessSettings"] as? Object)?["tokenLimit"] as? Int {
                 Text("累计上限 \(limit.formatted()) Token").font(.caption).foregroundStyle(.secondary)
@@ -610,6 +656,7 @@ private struct ResourceInspector: View {
                 if hasCredential && resource["provider"] as? String != "vidu" {
                     Button("复用凭证",action:share).disabled(hasChanges)
                 }
+                Button("导出配置…",action:export).disabled(hasChanges || !model.online)
                 if let docs = resource["docs"] as? String, let url = URL(string:docs), url.scheme == "https" {
                     Link("接口文档",destination:url)
                 }
@@ -670,6 +717,26 @@ private struct ResourceInspector: View {
     }
 }
 
+private struct ExportedResources: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw Failure("无法读取配置文件") }
+        data = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents:data)
+    }
+}
+
+private struct ResourceImportPreview: Identifiable {
+    let id = UUID()
+    let archive: Object
+    let items: [Object]
+    let ready: Int
+}
+
 @MainActor struct Content: View {
     @ObservedObject var model: Model
     @ObservedObject private var settings = DesktopSettings.shared
@@ -700,6 +767,10 @@ private struct ResourceInspector: View {
     @State private var showingAgentPrompt = false
     @State private var copiedAgentPrompt = false
     @State private var showingResourceGuide = false
+    @State private var importingResourceArchive = false
+    @State private var exportingResourceArchive = false
+    @State private var exportedResources: ExportedResources?
+    @State private var resourceImportPreview: ResourceImportPreview?
     @State private var copiedResourcePrompt = false
     @Environment(\.colorScheme) private var appearance
     @State private var query = ""
@@ -724,7 +795,7 @@ private struct ResourceInspector: View {
     @FocusState private var connectionFocus: ConnectionField?
     private enum ConnectionField { case address, key }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let libraryPages = [("资源","square.stack")]
+    private let libraryPages = [("资源","square.stack"),("生成状态与资产","waveform.path.ecg")]
     private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("用量统计","list.bullet.rectangle"), ("设置","gearshape")]
     var accent: Color { appearance == .dark ? Color(red:0.35,green:0.75,blue:0.65) : Color(red:0.06,green:0.38,blue:0.31) }
     var lineColor: Color { .primary.opacity(appearance == .dark ? 0.12 : 0.09) }
@@ -743,10 +814,11 @@ private struct ResourceInspector: View {
                             if !model.note.isEmpty { feedback(model.note,success:nil) }
                             switch tab {
                             case "资源": resources
+                            case "生成状态与资产": GenerationDashboard(model:model,accent:accent)
                             case "授权": approvals
                             case "用量统计": history
                             case "设置":
-                                ReleaseSettingsView(preferences:settings,updates:updates,accent:accent)
+                                ReleaseSettingsView(preferences:settings,updates:updates,accent:accent,exportDiagnostics:exportDiagnostics)
                             default: integrations
                             }
                         }.frame(maxWidth:820,alignment:.leading)
@@ -771,6 +843,8 @@ private struct ResourceInspector: View {
                         } share: {
                             setResourceEditor(nil)
                             shareCredential(item.value,uri:item.uri)
+                        } export: {
+                            exportResourceArchive(uris:[item.uri])
                         }
                         .id(item.uri)
                         .frame(width:min(geometry.size.width,500))
@@ -802,7 +876,7 @@ private struct ResourceInspector: View {
         .frame(minWidth:800,minHeight:530)
         .onAppear {
             if tab == "调用记录" { tab = "用量统计" }
-            if !["资源","Agent 接入","授权","用量统计","设置"].contains(tab) { tab = "资源" }
+            if !(libraryPages + managementPages).contains(where:{ $0.0 == tab }) { tab = "资源" }
             model.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
@@ -824,6 +898,18 @@ private struct ResourceInspector: View {
                 copiedResourcePrompt = true
                 showingResourceGuide = false
             }
+        }
+        .fileImporter(isPresented:$importingResourceArchive,allowedContentTypes:[.json]) { result in
+            do { try inspectResourceArchive(result.get()) }
+            catch { model.note = failure(error)["error"] as? String ?? "无法读取资源配置" }
+        }
+        .fileExporter(isPresented:$exportingResourceArchive,document:exportedResources,
+                      contentType:.json,defaultFilename:"KeyPort 资源配置") { result in
+            if case .success = result { model.note = "资源配置已导出，可在其他设备导入。" }
+            else { model.note = "配置文件保存失败。" }
+        }
+        .sheet(item:$resourceImportPreview) { preview in
+            resourceArchiveSheet(preview)
         }
         .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
             Button("删除",role:.destructive,action:removeResource)
@@ -918,6 +1004,12 @@ private struct ResourceInspector: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if tab == "资源" {
+                Menu {
+                    Button("导入配置…") { importingResourceArchive = true }
+                    Button("导出全部资源…") { exportResourceArchive() }
+                } label: {
+                    Label("配置",systemImage:"arrow.up.arrow.down")
+                }.disabled(!model.online)
                 Button { showCreate(true) } label: {
                     HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text("新建资源") }
                 }.buttonStyle(.borderedProminent).tint(accent).accessibilityLabel("新建 API 资源")
@@ -926,8 +1018,112 @@ private struct ResourceInspector: View {
         }.padding(.horizontal,28).padding(.vertical,18)
     }
 
+    private func exportResourceArchive(uris: [String]? = nil) {
+        var request: Object = ["action":"exportResourceArchive"]
+        request["uris"] = uris
+        model.request(request) { result in
+            do {
+                let reply = try result.get()
+                guard let archive = reply["archive"] as? Object else { throw Failure("无法读取资源配置") }
+                try require((reply["count"] as? Int ?? 0) > 0,"暂无可导出的资源")
+                exportedResources = ExportedResources(data:try bytes(archive))
+                exportingResourceArchive = true
+            } catch {
+                model.note = failure(error)["error"] as? String ?? "配置导出失败"
+            }
+        }
+    }
+
+    private func exportDiagnostics() {
+        model.request(["action":"diagnosticReport"]) { result in
+            var report: Object
+            switch result {
+            case .success(let value): report = value
+            case .failure(let error):
+                report = ["schemaVersion":1,"gateway":"offline","stage":"gateway",
+                          "code":(error as? Failure)?.code ?? "gateway_unavailable","receipts":[]]
+                report["registration"] = (error as? Failure)?.registration?.rawValue
+            }
+            report["version"] = ReleaseInfo.version
+            report["build"] = ReleaseInfo.build
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            report["macOS"] = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+            let dialog = NSSavePanel()
+            dialog.allowedContentTypes = [.json]
+            dialog.nameFieldStringValue = "KeyPort-诊断.json"
+            dialog.begin { reply in
+                guard reply == .OK, let url = dialog.url else { return }
+                do {
+                    try bytes(report).write(to:url,options:.atomic)
+                    model.note = "已导出诊断"
+                } catch { model.note = "无法保存诊断文件" }
+            }
+        }
+    }
+
+    private func inspectResourceArchive(_ url: URL) throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let file = try FileHandle(forReadingFrom:url)
+        defer { try? file.close() }
+        var data = Data()
+        while let chunk = try file.read(upToCount:resourceArchiveLimit + 1 - data.count), !chunk.isEmpty {
+            data.append(chunk)
+            try require(data.count <= resourceArchiveLimit,"资源配置文件超过 8 MiB")
+        }
+        let archive = try decode(data)
+        model.request(["action":"inspectResourceArchive","archive":archive]) { result in
+            switch result {
+            case .success(let reply):
+                resourceImportPreview = ResourceImportPreview(archive:archive,items:reply["items"] as? [Object] ?? [],
+                                                              ready:reply["importable"] as? Int ?? 0)
+            case .failure(let error): model.note = failure(error)["error"] as? String ?? "无法读取资源配置"
+            }
+        }
+    }
+
+    private func resourceArchiveSheet(_ preview: ResourceImportPreview) -> some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("导入资源配置").font(.title2.weight(.semibold))
+            Text("将保留文件中的资源链接。需要凭证的资源可在导入后填写本机 API Key。")
+                .font(.callout).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment:.leading,spacing:12) {
+                    ForEach(preview.items.indices,id:\.self) { index in
+                        let row = preview.items[index]
+                        let uri = row["uri"] as? String ?? ""
+                        let name = row["name"] as? String ?? ""
+                        HStack {
+                            Text(!name.isEmpty ? name : uri.isEmpty ? "第 \(index + 1) 项" : uri)
+                            Spacer()
+                            if row["status"] as? String == "existing" { Text("标识已使用，跳过").foregroundStyle(.secondary) }
+                            else if let problem = row["reason"] as? String { Text(problem).foregroundStyle(.secondary) }
+                            else if row["requiresKey"] as? Bool == true { Text("待保存 API Key").foregroundStyle(.secondary) }
+                        }.font(.callout)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+            HStack {
+                Spacer()
+                Button("取消",role:.cancel) { resourceImportPreview = nil }.keyboardShortcut(.cancelAction)
+                Button("导入 \(preview.ready) 条资源") {
+                    resourceImportPreview = nil
+                    model.request(["action":"importResourceArchive","archive":preview.archive]) { result in
+                        switch result {
+                        case .success(let reply):
+                            model.note = "已导入 \(reply["importable"] as? Int ?? 0) 条资源"
+                            model.refresh()
+                        case .failure(let error): model.note = failure(error)["error"] as? String ?? "资源导入失败"
+                        }
+                    }
+                }.buttonStyle(.borderedProminent).tint(accent).disabled(preview.ready == 0)
+            }
+        }.padding(22).frame(width:490,height:350)
+    }
+
     var resources: some View {
         let filter = trimmed(query)
+        let needsRecovery = model.catalog.filter { $0["accessNeedsRecovery"] as? Bool == true }
         let visible = model.catalog.filter { item in
             let access = item["access"] as? String == "localAgents"
             let matchesAccess = resourceAccess == "全部" || (resourceAccess == "已授权" ? access : !access)
@@ -947,6 +1143,15 @@ private struct ResourceInspector: View {
                     Text(model.status).foregroundStyle(.secondary)
                 }.padding(.vertical,12)
             } else {
+            if model.online, let resource = needsRecovery.first, let uri = resource["uri"] as? String {
+                panel {
+                    HStack(spacing:12) {
+                        Label("\(needsRecovery.count) 个资源需要恢复钥匙串访问",systemImage:"key")
+                        Spacer()
+                        Button("查看资源") { setResourceEditor(CatalogEntry(uri:uri,value:resource)) }
+                    }.font(.callout)
+                }
+            }
             if let undoRemoval, undoRemoval.until > Date() {
                 HStack {
                     Label("已删除资源",systemImage:"checkmark.circle")

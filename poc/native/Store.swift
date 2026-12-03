@@ -11,6 +11,7 @@ final class Store {
         try require(sqlite3_exec(db, """
             CREATE INDEX IF NOT EXISTS audit_at ON entries(json_extract(json,'$.at')) WHERE kind='audit';
             CREATE INDEX IF NOT EXISTS audit_uri_at ON entries(json_extract(json,'$.uri'),json_extract(json,'$.at')) WHERE kind='audit';
+            CREATE INDEX IF NOT EXISTS call_next_poll ON entries(json_extract(json,'$.pollAt')) WHERE kind='call-receipt';
             """, nil,nil,nil) == SQLITE_OK, "用量索引初始化失败")
     }
     deinit { sqlite3_close(db) }
@@ -66,16 +67,79 @@ final class Store {
             """, [uri]).first
         return (row?["used"] as? Int ?? 0,row?["reserved"] as? Int ?? 0)
     }
+    func compactHistory(before cutoff: Int) throws {
+        let selection = """
+            kind='audit' AND json_extract(json,'$.at') < CAST(? AS INTEGER)
+            AND json_extract(json,'$.archivedMeter') IS NULL
+            AND COALESCE(json_extract(json,'$.status'),'') <> '已开始'
+            """
+        let args = [String(cutoff)]
+        try transaction {
+            let totals = try query("""
+                SELECT json_object('uri',json_extract(json,'$.uri'),
+                    'tokens',COALESCE(SUM(json_extract(json,'$.inputTokens') + json_extract(json,'$.outputTokens')),0),
+                    'reserved',COALESCE(SUM(json_extract(json,'$.tokenReservation')),0))
+                FROM entries WHERE \(selection)
+                GROUP BY json_extract(json,'$.uri')
+                """,args)
+            for total in totals {
+                let tokens = total["tokens"] as? Int ?? 0
+                let reserved = total["reserved"] as? Int ?? 0
+                guard let uri = total["uri"] as? String, tokens > 0 || reserved > 0 else { continue }
+                // 保留旧网关可读取的计量字段，回滚后累计授权上限继续生效。
+                let id = "retained-meter-" + digest(Data(uri.utf8))
+                let previous = try get("audit",id)
+                try put("audit",id,["uri":uri,"inputTokens":tokens + (previous?["inputTokens"] as? Int ?? 0),
+                    "outputTokens":0,"tokenReservation":reserved + (previous?["tokenReservation"] as? Int ?? 0),
+                    "archivedMeter":true,"at":cutoff - 1,"status":"历史用量汇总"])
+            }
+            _ = try query("DELETE FROM entries WHERE " + selection,args)
+            _ = try query("""
+                UPDATE entries SET json=json_object('receiptID',json_extract(json,'$.receiptID'),
+                    'uri',json_extract(json,'$.uri'),'state',json_extract(json,'$.state'),
+                    'fingerprint',json_extract(json,'$.fingerprint'),'detailsExpired',json('true'))
+                WHERE kind='call-receipt' AND json_extract(json,'$.updatedAt') < CAST(? AS INTEGER)
+                    AND json_extract(json,'$.state') IN ('succeeded','failed','not_sent')
+                    AND json_extract(json,'$.pollAt') IS NULL
+                """,args)
+        }
+    }
+
     func demoHidden() throws -> Bool { try get("preferences","studio-demo")?["hidden"] as? Bool == true }
     func recentAudit() throws -> [Object] {
         let hidden = try demoHidden()
-        return try query("SELECT json FROM entries WHERE kind='audit'" +
+        return try query("SELECT json FROM entries WHERE kind='audit' AND json_extract(json,'$.archivedMeter') IS NULL" +
                          (hidden ? " AND json_extract(json,'$.uri')<>?" : "") +
                          " ORDER BY rowid DESC LIMIT 40",hidden ? [demoURI] : [])
     }
+    func unfinishedReceipts() throws -> [Object] {
+        try query("SELECT json FROM entries WHERE kind='call-receipt' AND json_extract(json,'$.state') IN ('queued','sending')",[])
+    }
+    func tasksDue(at time: Int) throws -> [Object] {
+        try query("""
+            SELECT json FROM entries WHERE kind='call-receipt'
+                AND json_extract(json,'$.pollAt') <= CAST(? AS INTEGER)
+            ORDER BY json_extract(json,'$.pollAt') LIMIT 24
+            """,[String(time)])
+    }
+    func trackedTask(uri: String,task: String,binding: String,operation: String) throws -> Object? {
+        try query("""
+            SELECT json FROM entries WHERE kind='call-receipt' AND json_extract(json,'$.uri')=?
+                AND json_extract(json,'$.upstreamTask')=? AND json_extract(json,'$.taskBinding')=?
+                AND json_extract(json,'$.statusOperation')=?
+            ORDER BY rowid DESC LIMIT 1
+            """,[uri,task,binding,operation]).first
+    }
+    func recentCallReceipts(_ uri: String?) throws -> [Object] {
+        let filter = uri == nil ? "" : " AND json_extract(json,'$.uri')=?"
+        return try query("""
+            SELECT json FROM entries WHERE kind='call-receipt' AND json_extract(json,'$.detailsExpired') IS NULL\(filter)
+            ORDER BY CASE WHEN json_extract(json,'$.state') IN ('queued','sending','submitted','running') THEN 0 ELSE 1 END,rowid DESC LIMIT 240
+            """,uri.map { [$0] } ?? [])
+    }
 
     func usageDashboard(_ request: Object) throws -> Object {
-        var conditions = ["kind='audit'"]
+        var conditions = ["kind='audit'","json_extract(json,'$.archivedMeter') IS NULL"]
         var values = [String]()
         if try demoHidden() {
             conditions.append("json_extract(json,'$.uri')<>?")
@@ -121,7 +185,7 @@ final class Store {
         return ["groups":groups]
     }
     func usage(_ uri: String) throws -> Object {
-        let condition = " FROM entries WHERE kind='audit' AND json_extract(json,'$.uri')=?"
+        let condition = " FROM entries WHERE kind='audit' AND json_extract(json,'$.uri')=? AND json_extract(json,'$.archivedMeter') IS NULL"
         let summaries = try query("""
             SELECT json_object('operation',json_extract(json,'$.operation'),'status',json_extract(json,'$.status'),'count',count(*))
             """ + condition + " GROUP BY json_extract(json,'$.operation'), json_extract(json,'$.status') ORDER BY 1", [uri])

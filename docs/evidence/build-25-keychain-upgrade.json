@@ -1,0 +1,17 @@
+{
+  "isolatedAppAndTestSigningKey": true,
+  "launchFailureClassification": true,
+  "resourceContinuity": {
+    "previousSourceCommit": "cf53ad5",
+    "sparkleChangedGateway": true,
+    "interruptedOldResourceCallable": true,
+    "sameURICallAfterReplacement": true,
+    "explicitKeychainRecoveryRequired": true,
+    "keychainRecoveryConfirmed": true,
+    "gatewayFlaggedAffectedResource": true,
+    "blockedEditPreservedResource": true,
+    "originalAuthorizationAndQuotaAfterRollback": true,
+    "outboundCalls": 4,
+    "observedQuotaRejection": true
+  }
+}

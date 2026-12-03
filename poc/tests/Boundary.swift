@@ -67,6 +67,10 @@ func denied(_ body: () throws -> Void) throws {
             try fixedProgramRevocation()
             return
         }
+        if args.dropFirst() == ["--resource-archive"] {
+            try resourceArchive()
+            return
+        }
         if args.count == 3 && args[1] == "--provisioning" {
             try provisioningContract(args[2])
             return
@@ -103,7 +107,6 @@ func denied(_ body: () throws -> Void) throws {
             submissions += 1
             throw Failure("模拟上游在接收后超时")
         }
-        defer { try? engine.control?.fileHandleForWriting.close() }
         let r = try engine.handle(["action":"invoke","uri":demoURI,"operation":"inspect","input":Object()],admin:false)
         try require(r["studio"] as? String == "青禾","独立上游未收到合成凭证")
         try require(try bytes(r).range(of:Data(engine.fixtureSecret.utf8)) == nil,"公开响应包含凭证")
@@ -286,18 +289,21 @@ func denied(_ body: () throws -> Void) throws {
         let secret = UUID().uuidString
         let resource = "keyport://api/main-model", unrelated = "keyport://api/other-model"
         let started = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+        let sentLock = NSLock()
         var sent = [String]()
         let engine = try Engine(root:root,service:service) { _,header,body,_,_,_ in
             try require(header == "Authorization: Bearer " + secret,"排队调用未使用绑定凭证")
             guard let prompt = (body?["messages"] as? [Object])?.first?["content"] as? String else { throw Failure("无有效输入") }
+            sentLock.lock()
             sent.append(prompt)
+            sentLock.unlock()
             if prompt == "阻塞中的请求" {
                 started.signal()
                 try require(release.wait(timeout:.now() + .seconds(6)) == .success,"测试未释放上游")
             }
             return try bytes(["choices":[["message":["content":prompt]]]])
         }
-        let gateway = GatewayDispatch(engine)
+        let gateway = GatewayDispatch(engine,resourceLimit:1)
         defer {
             release.signal()
             try? engine.queue.sync {
@@ -338,11 +344,10 @@ func denied(_ body: () throws -> Void) throws {
         try require(cancelled.wait(timeout:.now() + .seconds(1)) == .success,"撤销未清除待执行请求")
         guard case .failure(let error) = deniedResult else { throw Failure("撤销后仍向排队请求返回成功") }
         try require((error as? Failure)?.code == "authorization_revoked","没有返回明确的撤销状态")
-        try require(live.wait(timeout:.now()) == .timedOut && outside.wait(timeout:.now()) == .timedOut,
-                    "撤销完成时原上游请求应该仍在等待")
+        try require(live.wait(timeout:.now()) == .timedOut && outside.wait(timeout:.now() + .seconds(2)) == .success,
+                    "慢请求阻塞了其他资源")
         release.signal()
-        try require(live.wait(timeout:.now() + .seconds(2)) == .success && outside.wait(timeout:.now() + .seconds(2)) == .success,
-                    "释放上游后其他请求未完成")
+        try require(live.wait(timeout:.now() + .seconds(2)) == .success,"释放上游后原请求未完成")
         try require(try runningResult?.get()["text"] as? String == "阻塞中的请求" &&
                     otherResult?.get()["text"] as? String == "另一资源的排队请求","撤销错误影响了其他调用")
         try engine.queue.sync {
@@ -361,6 +366,59 @@ func denied(_ body: () throws -> Void) throws {
         try require(sent.count == 2,"更新准备期间有新请求出站")
         print("PASS 更新准备等待活跃调用、阻止新出站并支持取消恢复")
         print("PASS 上游仍在等待时已撤销；排队请求未出站、未占用额度，其他资源正常")
+    }
+
+    static func resourceArchive() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let key = "Synthetic-" + UUID().uuidString
+        let first = try Engine(root:root.appendingPathComponent("one"),service:"org.keyport.archive." + UUID().uuidString)
+        let second = try Engine(root:root.appendingPathComponent("two"),service:"org.keyport.archive." + UUID().uuidString)
+        defer {
+            for engine in [first,second] {
+                for row in (try? engine.db.all("access")) ?? [] {
+                    if let seal = row["seal"] as? String { engine.vault.remove(seal) }
+                }
+                for row in (try? engine.db.all("resource") + engine.db.all(manifestResourceKind)) ?? [] {
+                    if let ref = row["credentialRef"] as? String { engine.vault.remove(ref) }
+                }
+            }
+            try? FileManager.default.removeItem(at:root)
+        }
+        let custom = "keyport://api/custom-saved"
+        let manifestURI = "keyport://api/api-example-com"
+        _ = try first.handle(["action":"add","provider":"custom","slug":"custom-saved","displayName":"我的接口",
+                              "origin":"https://custom.example.com/v1","secret":key,"localAccess":true,
+                              "operations":[["name":"find","method":"GET","path":"/items","fields":["q":"string"]]]],admin:true)
+        _ = try first.handle(["action":"access","uri":custom,"enabled":true,"options":["operations":["find"],"dailyLimit":3]],admin:true)
+        let spec = ResourceManifest.specification
+        let manifest = spec["example"] as? Object ?? [:]
+        let created = try first.handle(["action":"provisionSubmit","manifest":manifest,"requestID":UUID().uuidString],admin:false)
+        let pending = try first.nextProvision()["draft"] as? Object ?? [:]
+        _ = try first.approveProvision(["ticket":try field(created,"ticket"),"revision":try field(pending,"hash"),
+                                        "operations":["readTask"],"secret":key])
+        let command: Object = ["action":"exportResourceArchive"]
+        try denied { _ = try first.handle(command,admin:false) }
+        let exported = try first.handle(command,admin:true)["archive"] as? Object ?? [:]
+        let serialized = try bytes(exported)
+        for value in [key,"credentialRef","resourceHash"] {
+            try require(serialized.range(of:Data(value.utf8)) == nil,"资源导出包含凭证或托管引用")
+        }
+        let importCommand: Object = ["action":"importResourceArchive","archive":exported]
+        try denied { _ = try second.handle(importCommand,admin:false) }
+        let preview = try second.handle(["action":"inspectResourceArchive","archive":exported],admin:true)
+        try require(preview["importable"] as? Int == 2 && second.db.get("resource",custom) == nil,
+                    "预览丢失资源或写入数据")
+        try require(try second.handle(importCommand,admin:true)["importable"] as? Int == 2,"批量导入未保留资源")
+        try require(try second.handle(importCommand,admin:true)["importable"] as? Int == 0,"重复导入覆盖了已有资源")
+        let restored = try second.resource(custom)
+        let ops = restored["customOperations"] as? [Object]
+        try require(ops?.first?["path"] as? String == "/v1/items" && restored["credentialRef"] == nil &&
+                    second.db.get("access",custom) == nil,"导入改变了操作路径或自动获取了授权")
+        try require(try second.info(restored,includeConfiguration:true)["credentialRequired"] as? Bool == true &&
+                    second.db.get("imported-access",custom)?["dailyLimit"] as? Int == 3,"缺少本机绑定状态或原授权设置")
+        _ = try second.handle(["action":"editResource","provider":manifestProvider,"uri":manifestURI,"secret":key],admin:true)
+        try require(try second.credential(second.resource(manifestURI)).secret == key,"导入的 Manifest 无法绑定本机钥匙串")
+        print("PASS 资源跨库导出导入、原链接、操作与授权设置迁移、重复保护和本机凭证重绑")
     }
 
     static func fixedProgramRevocation() throws {
@@ -1044,6 +1102,40 @@ extension Boundary {
         _ = try restart.handle(noUsage,admin:false)
         try reject(restart,noUsage,"token_usage_unconfirmed")
         try require(outbound == 3,"调整累计额度后没有保留原预留或未放行新增额度")
+        let cutoff = now() - detailedHistoryDays * 86400
+        let aged = try resource("retention")
+        try restart.db.put("audit","aged-meter",["at":cutoff - 2,"uri":aged,"operation":"chat","status":"成功",
+                                               "inputTokens":21,"outputTokens":4,"tokenReservation":5])
+        try restart.db.put("audit","current-meter",["at":cutoff + 2,"uri":aged,"operation":"chat","status":"成功",
+                                                  "inputTokens":3,"outputTokens":2])
+        let id = UUID().uuidString
+        let replay: Object = ["action":"invoke","uri":aged,"operation":"chat","input":input,"requestID":id]
+        _ = try restart.beginReceipt(replay)
+        var receipt = try restart.db.get(callReceiptKind,id) ?? [:]
+        receipt["state"] = "succeeded"
+        receipt["updatedAt"] = cutoff - 2
+        receipt["assets"] = [["file":"本机试验路径"]]
+        try restart.db.put(callReceiptKind,id,receipt)
+        let unresolvedID = UUID().uuidString
+        try restart.db.put(callReceiptKind,unresolvedID,["receiptID":unresolvedID,"uri":aged,"state":"outcome_unknown",
+                                                       "upstreamTask":"unresolved-task","updatedAt":cutoff - 2])
+        try restart.db.compactHistory(before:cutoff)
+        try restart.db.compactHistory(before:cutoff)
+        let retained = try restart.db.resourceModelTokens(aged)
+        try require(retained == (30,5),"历史压缩改变了累计用量或预留")
+        let historicalRecords = try restart.db.usageDashboard(["uri":aged,"details":true])["calls"] as? [Object]
+        try require(historicalRecords?.count == 1 && historicalRecords?.first?["id"] as? String == "current-meter",
+                    "历史压缩丢失了近期记录或仍暴露旧明细")
+        switch try restart.beginReceipt(replay) {
+        case .existing(let expired):
+            try require(expired["detailsExpired"] as? Bool == true && expired["assets"] == nil,
+                        "过期回执未清除详细产物")
+        case .queued: throw Failure("历史压缩允许相同请求再次出站")
+        }
+        let remaining = try restart.db.recentCallReceipts(aged)
+        try require(remaining.count == 1 && remaining.first?["upstreamTask"] as? String == "unresolved-task",
+                    "待确认的付费任务被清理")
+        print("PASS 过期明细压缩、累计与预留额度、幂等回执和待确认任务")
         _ = try restart.handle(["action":"retire","uri":demoURI,"undoable":true],admin:true)
         try denied { _ = try restart.handle(["action":"describe","uri":demoURI],admin:false) }
         _ = try restart.handle(["action":"restoreRetiredResource","uri":demoURI],admin:true)

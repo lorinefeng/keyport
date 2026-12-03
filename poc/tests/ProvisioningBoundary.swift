@@ -1,3 +1,5 @@
+import AVFoundation
+import CryptoKit
 import Foundation
 
 extension Boundary {
@@ -15,6 +17,10 @@ extension Boundary {
             ["name":name,"method":method,"path":path,"requestEncoding":encoding,"responseFormat":response,"inputSchema":schema(input)]
         }
         let id = schema(["id":["type":"string"]])
+        let video = make("saveVideo","GET","/video","none","file")
+            .merging(["mediaType":"video/mp4"]) { _, value in value }
+        let videoEcho = make("videoEcho","GET","/video-echo","none","file")
+            .merging(["mediaType":"video/mp4"]) { _, value in value }
         let manifest: Object = ["version":1,"name":"资料处理","baseURL":"http://127.0.0.1:\(port)/tenant/v1/",
                                 "docsURL":"https://example.org/api#tasks","authentication":["type":"apiKeyHeader","name":"X-Api-Key"],
                                 "operations":[
@@ -34,7 +40,8 @@ extension Boundary {
                                     make("removeTask","DELETE","/tasks/{id}","none","empty",["path":id]),
                                     make("headTask","HEAD","/tasks/{id}","none","empty",["path":id]),
                                     make("credentialEcho","GET","/echo","none","json"),
-                                    make("redirected","GET","/redirect","none","text")
+                                    make("redirected","GET","/redirect","none","text"),
+                                    video,videoEcho
                                 ]]
         func publicCall(_ engine: Engine,_ action: String,_ args: Object = [:]) throws -> Object {
             try engine.handle(args.merging(["action":action]) { _, right in right },admin:false)
@@ -73,7 +80,8 @@ extension Boundary {
         let draft = try admin(restarted,"provisionQueue")["draft"] as? Object ?? [:]
         try require(draft["ticket"] as? String == ticket,"重启未恢复待批草案")
         let approval: Object = ["ticket":ticket,"revision":try field(draft,"hash"),
-                                "operations":["createTask","readTask","patchTask","replaceTask","removeTask","headTask","credentialEcho","redirected"],
+                                "operations":["createTask","readTask","patchTask","replaceTask","removeTask","headTask","credentialEcho","redirected",
+                                              "saveVideo","videoEcho"],
                                 "secret":"keyport-provision-fixture-secret"]
         try denied { _ = try admin(restarted,"provisionApprove",approval.merging(["secret":"bad key"]){ _, right in right }) }
         try require(try publicCall(restarted,"provisionStatus",["ticket":ticket])["state"] as? String == "awaiting_approval",
@@ -93,7 +101,7 @@ extension Boundary {
         }
         let expiry = now() + 3600
         _ = try admin(restarted,"access",["uri":uri,"enabled":true,
-                                         "options":["operations":approval["operations"]!,"dailyLimit":11,"expiresAt":expiry]])
+                                         "options":["operations":approval["operations"]!,"dailyLimit":13,"expiresAt":expiry]])
         if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
         let created = try invoke("createTask",["body":["jobs":[["value":7],["value":8]],"model":"approved-model"]]) as? Object
         try require(created?["receipt"] as? String == "job-7-8","嵌套 JSON 请求被改写")
@@ -136,7 +144,7 @@ extension Boundary {
         cleanup.append(try field(patchedResource,"credentialRef"))
         if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
         let policy = try restarted.accessPolicy(patchedResource)
-        try require(policy?["dailyLimit"] as? Int == 11 && policy?["expiresAt"] as? Int == expiry,"修订改变了用量限制或授权期限")
+        try require(policy?["dailyLimit"] as? Int == 13 && policy?["expiresAt"] as? Int == expiry,"修订改变了用量限制或授权期限")
         let transparent = try invoke("createTask",transparentInput) as? Object
         try require(transparent?["receipt"] as? String == "transparent-image-received","参考图与透明字段未抵达上游")
         let patchHash = try field(publicCall(restarted,"describe",["uri":uri]),"manifestRevision")
@@ -171,6 +179,25 @@ extension Boundary {
             throw Failure("响应回显没有被阻断")
         } catch let error as Failure { try require(error.code == "credential_echo","响应回显错误码不符") }
         try denied { _ = try invoke("redirected") }
+        let media = try invoke("saveVideo") as? Object ?? [:]
+        let file = URL(fileURLWithPath:try field(media,"file"))
+        let stream = try FileHandle(forReadingFrom:file)
+        defer { try? stream.close() }
+        var checksum = SHA256(), total = 0
+        while let chunk = try stream.read(upToCount:1_048_576), !chunk.isEmpty {
+            total += chunk.count
+            checksum.update(data:chunk)
+        }
+        try require(total == 100 * 1024 * 1024 && media["bytes"] as? Int == total,"媒体体积不符")
+        try require(checksum.finalize().map { String(format:"%02x",$0) }.joined() == media["sha256"] as? String,
+                    "媒体回执哈希不符")
+        try require(AVURLAsset(url:file).isPlayable,"保存的视频无法播放")
+        do {
+            _ = try invoke("videoEcho")
+            throw Failure("媒体凭证回显未被阻断")
+        } catch let error as Failure { try require(error.code == "credential_echo","媒体凭证回显诊断不符") }
+        let files = try FileManager.default.contentsOfDirectory(atPath:file.deletingLastPathComponent().path)
+        try require(files == [file.lastPathComponent],"失败的媒体请求留下了文件")
         let visible = try bytes(admin(restarted,"overview"))
         try require(visible.range(of:Data("keyport-provision-fixture-secret".utf8)) == nil,"资源或审计包含明文凭证")
         _ = try admin(restarted,"access",["uri":uri,"enabled":true,"options":["operations":["headTask"]]])
@@ -196,5 +223,6 @@ extension Boundary {
         try require(try publicCall(restarted,"provisionStatus",["ticket":expiring])["state"] as? String == "expired","过期草案仍待审批")
         print("PASS Manifest 校验、审批事务、持久票据、原生传输、额度授权、响应脱敏、取消和过期")
         print("PASS Manifest 无感补参数和接口，复用原凭证，保留用量和授权期限，拒绝变更目标模型与已收紧的权限")
+        print("PASS 100 MiB 可播放视频写入与 SHA-256 校验，拒绝保存包含凭证的媒体")
     }
 }

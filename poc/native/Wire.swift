@@ -7,9 +7,18 @@ import ServiceManagement
 typealias Object = [String: Any]
 let controlMessageLimit = 32 * 1024
 let invokeMessageLimit = 1024 * 1024
+let resourceArchiveLimit = 8 * 1024 * 1024
+let detailedHistoryDays = 90
+let approvalLifetime = 24 * 3600
 
 func checkMessageSize(_ count: Int, action: String) throws {
-    guard count <= (action == "invoke" ? invokeMessageLimit : controlMessageLimit) else {
+    let maximum: Int
+    switch action {
+    case "invoke": maximum = invokeMessageLimit
+    case "inspectResourceArchive","importResourceArchive": maximum = resourceArchiveLimit + controlMessageLimit
+    default: maximum = controlMessageLimit
+    }
+    guard count <= maximum else {
         throw Failure("请求超出消息体积上限",code:"request_too_large")
     }
 }
@@ -18,20 +27,24 @@ struct Failure: Error {
     let message: String
     let code: String
     let registration: GatewayRegistration?
+    let receiptID: String?
     #if KEYPORT_DESKTOP_RECOVERY
     let transportRejected: Bool
     init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil,
-         transportRejected: Bool = false) {
+         transportRejected: Bool = false, receiptID: String? = nil) {
         self.message = message
         self.code = code
         self.registration = registration
         self.transportRejected = transportRejected
+        self.receiptID = receiptID
     }
     #else
-    init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil) {
+    init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil,
+         receiptID: String? = nil) {
         self.message = message
         self.code = code
         self.registration = registration
+        self.receiptID = receiptID
     }
     #endif
 }
@@ -140,7 +153,17 @@ func failure(_ error: Error) -> Object {
     let known = error as? Failure
     var result: Object = ["error":known?.message ?? "操作失败","code":known?.code ?? "operation_failed"]
     result["registration"] = known?.registration?.rawValue
+    result["receiptID"] = known?.receiptID
+    if let code = known?.code { result["stage"] = diagnosticStage(code) }
     return result
+}
+func diagnosticStage(_ code: String) -> String {
+    if code.hasPrefix("gateway_") || code == "caller_disconnected" { return "gateway" }
+    if code.hasPrefix("keychain_") || code == "credential_required" { return "keychain" }
+    if code.hasPrefix("upstream_") || code == "credential_echo" || code.hasPrefix("asset_") { return "upstream" }
+    if code.hasPrefix("client_") { return "client" }
+    if code.contains("quota") || code.hasPrefix("authorization_") || code.hasPrefix("token_") { return "policy" }
+    return "request"
 }
 func upstreamHTTPFailure(_ status: Int) -> Failure {
     switch status {
@@ -174,25 +197,28 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     let payload = try bytes(message)
     try checkMessageSize(payload.count,action:message["action"] as? String ?? "")
     remote.exchange(payload) { data = $0; done.signal() }
-    let fast = ["list","describe","result","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
+    let fast = ["list","describe","result","calls","callStatus","refreshCall","diagnosticReport","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
                 "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel","provisionQueue"]
         .contains(message["action"] as? String ?? "")
+    let action = message["action"] as? String
+    let timeout = fast ? 5 : action == "invoke" ? 330 : action == "doctor" ? 8 : 100
     #if KEYPORT_DESKTOP_RECOVERY
-    let completed = done.wait(timeout: .now() + (fast ? 5 : 100)) == .success
+    let completed = done.wait(timeout: .now() + .seconds(timeout)) == .success
     guard completed, let data else {
         let unavailable = GatewayRegistration.current.connectionFailure
         throw Failure(unavailable.message,code:unavailable.code,registration:unavailable.registration,
                       transportRejected:completed)
     }
     #else
-    guard done.wait(timeout: .now() + (fast ? 5 : 100)) == .success, let data else {
+    guard done.wait(timeout: .now() + .seconds(timeout)) == .success, let data else {
         throw GatewayRegistration.current.connectionFailure
     }
     #endif
     let result = try decode(data)
     if let message = result["error"] as? String {
         let registration = (result["registration"] as? String).flatMap(GatewayRegistration.init(rawValue:))
-        throw Failure(message,code:result["code"] as? String ?? "operation_failed",registration:registration)
+        throw Failure(message,code:result["code"] as? String ?? "operation_failed",registration:registration,
+                      receiptID:result["receiptID"] as? String)
     }
     return result
 }

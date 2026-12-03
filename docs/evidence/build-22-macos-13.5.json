@@ -1,0 +1,18 @@
+{
+  "zipSHA256": "edfbd409c129881a79617612f94698a83395562865615a43b08b13d72004b465",
+  "imageSHA256": "4569d2fc7b154d5fb5e4e8fa37229115b3bef23f46a579ce074fe45fbd3e6f9c",
+  "macOS": "13.5",
+  "macOSBuild": "22G74",
+  "architecture": "arm64",
+  "installedBundleBuild": "22",
+  "codexVersion": "codex-cli 0.171.0",
+  "nativeConfigReadback": true,
+  "skillPresent": true,
+  "configuredEntryPointReachedLocalUpstream": true,
+  "independentCLICallProducedNewReceipt": true,
+  "cleanUserAccount": true,
+  "readOnlyDMGMount": true,
+  "installedCodeSignatureVerified": true,
+  "automaticGatewayConnectionAfterFirstLaunch": true,
+  "desktopAgentSyncAndMCPReceiptObserved": true
+}

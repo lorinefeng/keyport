@@ -59,11 +59,20 @@ import Foundation
         updates.start()
         Task { @MainActor in
             var requested = false
+            var retried = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds:100_000_000)
+                if NSApp.modalWindow != nil || NSApp.windows.contains(where:{ $0.attachedSheet != nil }) {
+                    try? Data().write(to:root.appendingPathComponent("modal-window"))
+                }
                 if FileManager.default.fileExists(atPath:root.appendingPathComponent("editing-finished").path) {
                     updates.setEditingFinished(true)
                     return
+                }
+                if !retried && !updates.installing && !updates.checking &&
+                    FileManager.default.fileExists(atPath:root.appendingPathComponent("retry-download").path) {
+                    retried = true
+                    requested = false
                 }
                 if !requested && updates.availableVersion != nil && !updates.checking && !updates.installing {
                     // 等待信息请求释放 Sparkle 的检查会话，再模拟用户点击一次。
@@ -81,6 +90,18 @@ import Foundation
 
 @main struct UpdateTrial {
     @MainActor static func main() {
+        #if KEYPORT_RESOURCE_TRIAL
+        if CommandLine.arguments.dropFirst().first == "--manage-trial" {
+            do {
+                let message = try decode(FileHandle.standardInput.readDataToEndOfFile())
+                try FileHandle.standardOutput.write(contentsOf:bytes(rpc(message,admin:true)))
+            } catch {
+                try? FileHandle.standardError.write(contentsOf:bytes(failure(error)))
+                exit(1)
+            }
+            return
+        }
+        #endif
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = TrialDelegate()
@@ -95,15 +116,19 @@ def run(*command, **kwargs):
     return subprocess.run(command, check=True, capture_output=True, text=True, timeout=90, **kwargs).stdout
 
 
-def make_app(path, framework, executable, build, key, feed, identifier):
+def make_app(path, framework, executable, build, key, feed, identifier, gateway=None):
     contents = path / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Frameworks").mkdir()
-    shutil.copy2(executable, contents / "MacOS/KeyPortUpdateTrial")
+    name = "KeyPort" if gateway else "KeyPortUpdateTrial"
+    shutil.copy2(executable, contents / "MacOS" / name)
+    if gateway:
+        for part in gateway.iterdir():
+            shutil.copy2(part, contents / "MacOS" / part.name)
     run("ditto", framework, contents / "Frameworks/Sparkle.framework")
     info = {
         "CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL",
-        "CFBundleName": "KeyPort Update Trial", "CFBundleExecutable": "KeyPortUpdateTrial",
+        "CFBundleName": "KeyPort Update Trial", "CFBundleExecutable": name,
         "CFBundleVersion": str(build), "CFBundleShortVersionString": f"0.0.{build}",
         "LSMinimumSystemVersion": "13.0", "LSUIElement": True,
         "SUPublicEDKey": key, "SUFeedURL": feed, "SUEnableAutomaticChecks": True,
@@ -116,7 +141,7 @@ def make_app(path, framework, executable, build, key, feed, identifier):
     run("codesign", "--verify", "--strict", "--deep", path)
 
 
-def trial(root, binaries, framework, executable, public_key, private_key, tamper):
+def trial(root, binaries, framework, executable, public_key, private_key, tamper=False, interruption=False, migration=None):
     root.mkdir()
     feed_dir = root / "feed"
     feed_dir.mkdir()
@@ -128,6 +153,15 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
 
         def do_GET(self):
             requests.append(self.path.split("?", 1)[0])
+            if interruption and self.path == "/update.zip" and not (root / "retry-download").exists():
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(archive.stat().st_size))
+                self.end_headers()
+                with archive.open("rb") as payload:
+                    self.wfile.write(payload.read(4096))
+                self.close_connection = True
+                return
             super().do_GET()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=feed_dir))
@@ -138,8 +172,10 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
         identifier = "org.keyport.update-trial." + uuid.uuid4().hex
         app = root / "KeyPortUpdateTrial.app"
         candidate = root / "staging" / app.name
-        make_app(app, framework, executable, 1, public_key, prefix + "appcast.xml", identifier)
-        make_app(candidate, framework, executable, 2, public_key, prefix + "appcast.xml", identifier)
+        make_app(app, framework, executable, 1, public_key, prefix + "appcast.xml", identifier,
+                 gateway=migration.previous if migration else None)
+        make_app(candidate, framework, executable, 2, public_key, prefix + "appcast.xml", identifier,
+                 gateway=migration.current if migration else None)
         archive = feed_dir / "update.zip"
         run("ditto", "-c", "-k", "--keepParent", candidate, archive)
         signature = run(binaries / "sign_update", "--ed-key-file", "-", "-p", archive,input=private_key).strip()
@@ -162,11 +198,15 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
             damaged = original.replace(b"0.0.2", b"0.0.3", 1)
             assert damaged != original
             appcast.write_bytes(damaged)
+        if migration:
+            migration.seed_previous(app)
         with (root / "process.log").open("w") as log:
-            process = subprocess.Popen([app / "Contents/MacOS/KeyPortUpdateTrial"], stdout=log, stderr=log)
+            name = "KeyPort" if migration else "KeyPortUpdateTrial"
+            process = subprocess.Popen([app / "Contents/MacOS" / name], stdout=log, stderr=log)
             try:
-                deadline = time.monotonic() + (22 if tamper else 65)
+                deadline = time.monotonic() + (22 if tamper else 85 if interruption else 65)
                 waitedForEditing = False
+                keptOldAfterInterruption = False
                 while time.monotonic() < deadline:
                     if process.poll() not in (None,0):
                         break
@@ -174,10 +214,20 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                         break
                     if tamper and (root / "status").exists() and (root / "status").read_text() == "暂时无法检查更新":
                         break
+                    if interruption and not keptOldAfterInterruption and (root / "status").exists() and (root / "status").read_text() == "更新未完成，可重试":
+                        assert "/update.zip" in requests and process.poll() is None
+                        assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"] == "1"
+                        run("codesign", "--verify", "--strict", "--deep", app)
+                        if migration:
+                            migration.verify_interrupted_download(app)
+                        keptOldAfterInterruption = True
+                        (root / "retry-download").touch()
                     if not tamper and not waitedForEditing and (root / "status").exists() and (root / "status").read_text() == "更新已下载，编辑结束后重启":
                         assert "/update.zip" in requests and process.poll() is None
                         assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"] == "1"
                         waitedForEditing = True
+                        if migration:
+                            migration.stop_gateway()
                         (root / "editing-finished").touch()
                     time.sleep(0.15)
                 installed = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"]
@@ -191,6 +241,13 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                     raise RuntimeError((root / "process.log").read_text(errors="replace")[-2500:])
                 assert (root / "offered").read_text() == "0.0.2" and "/update.zip" in requests and waitedForEditing
                 assert installed == "2" and (root / "pid-1").read_text() != (root / "pid-2").read_text()
+                if migration:
+                    return migration.verify_upgrade_and_rollback(app, keptOldAfterInterruption)
+                if interruption:
+                    assert keptOldAfterInterruption and requests.count("/update.zip") >= 2
+                    assert not (root / "modal-window").exists(), "中断或重试打开了模态更新窗口"
+                    return {"partialDownloadKeptSignedOldApp":True,"retryAfterInterruptionRelaunched":True,
+                            "noModalWindowDuringInterruption":True}
                 return {"signedFeedRead": True, "archiveDownloaded": True, "installedInPlace": True, "relaunched": True,
                         "waitedForEditingAfterDownload": True}
             finally:
@@ -198,6 +255,8 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                     process.terminate()
                 process.wait(timeout=8)
     finally:
+        if migration:
+            migration.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -206,7 +265,11 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", required=True, type=Path)
+    parser.add_argument("--resource-migration", action="store_true", help="用实际新旧网关源码复验合成凭证、授权与额度")
+    parser.add_argument("--confirm-keychain", action="store_true", help="允许 macOS 为隔离测试条目显示钥匙串确认")
     args = parser.parse_args()
+    if args.confirm_keychain and not args.resource_migration:
+        parser.error("--confirm-keychain 须与 --resource-migration 一起使用")
     distribution = ROOT / ".build/sparkle-2.10.1/dist"
     binaries = distribution / "bin"
     framework = ROOT / ".build/KeyPort.app/Contents/Frameworks/Sparkle.framework"
@@ -222,13 +285,24 @@ def main():
             """).splitlines()
         source = root / "Trial.swift"
         source.write_text(HARNESS)
-        binary = root / "KeyPortUpdateTrial"
-        run("swiftc", "-swift-version", "5", "-F", framework.parent, "-framework", "Sparkle",
-            "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-            ROOT / "poc/native/Wire.swift", ROOT / "poc/native/Release.swift", source, "-o", binary)
-        good = trial(root / "signed", binaries, framework, binary, public_key, private_key, False)
-        tampered = trial(root / "tampered", binaries, framework, binary, public_key, private_key, True)
-        result = {**good, **tampered, "isolatedAppAndTestSigningKey": True, "launchFailureClassification": True}
+        result = {"isolatedAppAndTestSigningKey": True, "launchFailureClassification": True}
+        if args.resource_migration:
+            from update_resource_trial import ResourceContinuity
+            migration = ResourceContinuity(root / "migration-support", confirm_keychain=args.confirm_keychain)
+            migration_binary = root / "KeyPort"
+            run("swiftc", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "-F", framework.parent, "-framework", "Sparkle",
+                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+                migration.current_wire, ROOT / "poc/native/Release.swift", source, "-o", migration_binary)
+            result["resourceContinuity"] = trial(root / "resource-upgrade", binaries, framework, migration_binary,
+                                                 public_key, private_key, interruption=True, migration=migration)
+        else:
+            binary = root / "KeyPortUpdateTrial"
+            run("swiftc", "-swift-version", "5", "-F", framework.parent, "-framework", "Sparkle",
+                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+                ROOT / "poc/native/Wire.swift", ROOT / "poc/native/Release.swift", source, "-o", binary)
+            result.update(trial(root / "signed", binaries, framework, binary, public_key, private_key))
+            result.update(trial(root / "tampered", binaries, framework, binary, public_key, private_key,tamper=True))
+            result.update(trial(root / "interrupted", binaries, framework, binary, public_key, private_key,interruption=True))
         args.evidence.parent.mkdir(parents=True, exist_ok=True)
         args.evidence.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))

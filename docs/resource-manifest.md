@@ -73,8 +73,18 @@ keyport invoke "$uri" generateImage --input input.json
 | 鉴权 | `none`、`bearer` 或 `apiKeyHeader`。最后一项声明 `name`，支持 `api-key`、`apikey` 和专用 `X-…Key/Token` 请求头。 |
 | 请求 | GET、HEAD、POST、PUT、PATCH、DELETE。编码为 `none`、`json` 或 `form`。查询和表单数组使用重复键。JSON 保留对象、数组和标量。 |
 | 输入 | 顶层为对象，属性限 `path`、`query`、`body`。所有对象明确关闭额外属性。支持必填、可选、标量枚举、数值和长度限制。每份定义最多 12 个操作、24 KiB，Schema 最多 10 层。 |
-| 响应 | `json` 读取 JSON，`text` 读取 UTF-8 的 `text/plain`，`empty` 要求无响应体。统一返回 `{"data": ...}`。两个独立操作可以分别提交和查询异步任务。 |
-| 后续扩展 | OAuth、签名鉴权、上传下载、流式响应、运行时跳转和远程 Schema 引用。Agent 可根据诊断识别不支持的定义。 |
+| 响应 | `json` 支持 JSON，`text` 支持 UTF-8 的 `text/plain`，`empty` 要求无响应体，`file` 将已声明的媒体响应保存为本机文件。结果保留 `data` 字段。 |
+| 后续扩展 | OAuth、签名鉴权、文件上传、通用流式响应、运行时跳转和远程 Schema 引用。Agent 可根据诊断识别不支持的定义。 |
+
+## 异步任务与媒体
+
+提交操作可声明 `"task": {"kind":"submit","idPointer":"/job/id","statusOperation":"readJob"}`。KeyPort 从 JSON 提取上游任务编号，将查询绑定到原资源和查询定义。查询操作使用 GET，可声明 `"task": {"kind":"status","idInput":"/path/id","statePointer":"/job/status","states":{"pending":"submitted","working":"running","done":"succeeded","error":"failed"},"progressPointer":"/job/percent"}`。查询输入只要求任务编号，它可以放在 `path` 或 `query`。百分比是可选字段，只有上游返回 0 至 100 的数值时才显示。
+
+已有持续查询权限时，网关每 15 秒查询原任务，持续最多 24 小时。查询使用资源的现有调用额度，失败会延长间隔，重启后从存档接续。撤销授权、替换端点或改变查询定义会停止出站查询。Agent 可通过 `call-status` 和 `keyport_call_status` 查看上游任务、进度及文件。对支持幂等的上游，写操作可声明 `idempotencyHeader` 为 `Idempotency-Key` 或 `X-Idempotency-Key`。用原 UUID 调用会返回已经保存的回执。结果待确认时，网关不会自动重发写请求。
+
+直接接收文件时用 `responseFormat: "file"` 与 `mediaType`。JSON 返回的媒体地址使用 `assetLinks`，例如 `{"pointer":"/output/*/url","mediaType":"video/mp4","hosts":["cdn.example.com"]}`。也可以用 `same-origin` 指定 Base URL 下的文件。网关会先确认域名或同源路径，再单独下载。下载请求省略上游凭证，回执保留本机路径、大小和 SHA-256，签名查询参数不进入回执。每次最多提取 8 个地址，每个文件最高 512 MiB。异步状态操作只有在上游报告成功后才读取媒体地址。格式不符或检测到凭证回显时，网关清除未完成文件并返回状态。
+
+例如 OpenAI 兼容的 `POST /audio/speech` 若返回 MP3，将原操作的 `responseFormat` 改为 `file`，并声明 `mediaType: "audio/mpeg"`。`data` 包含本机 `file`、`bytes`、`sha256` 和 `contentType`。`application/octet-stream` 也可落盘，网关会检查内容是否符合声明的格式。需要限制单个文件时给操作设置 `maxResponseBytes`。超过限制返回 `asset_too_large`，提示上限和上游声明的大小，或已收到的字节数。在旧资源上通过 `resource revise` 更新响应格式，可以沿用现有 URI 和钥匙串凭证。 [Issue #1](https://github.com/lorinefeng/keyport/issues/1)
 
 ## 授权与兼容
 
@@ -86,6 +96,7 @@ keyport invoke "$uri" generateImage --input input.json
 
 ```sh
 bash poc/scripts/verify.sh
+python3 poc/scripts/agent_resource_trial.py --probe-only --evidence .build/gateway-probe.json
 python3 poc/scripts/provisioning_trial.py --evidence .build/provisioning-smoke.json
 python3 poc/scripts/provisioning_trial.py --client claude --evidence .build/provisioning-claude.json
 python3 poc/scripts/provisioning_trial.py --client codex --evidence .build/provisioning-codex.json

@@ -15,7 +15,7 @@ try:
     assert call(1,"initialize",{"protocolVersion":"2025-11-25"})["protocolVersion"] == "2025-11-25"
     send({"jsonrpc":"2.0","method":"notifications/initialized"})
     names={t["name"] for t in call(2,"tools/list",{})["tools"]}
-    assert names == {"keyport_list","keyport_describe","keyport_invoke","keyport_result"} | {
+    assert names == {"keyport_list","keyport_describe","keyport_invoke","keyport_result","keyport_calls","keyport_call_status","keyport_call_refresh","keyport_doctor"} | {
         f"keyport_resource_{verb}" for verb in ("spec","capabilities","validate","submit","revise","status","cancel")
     }
     out = call(3,"tools/call",{"name":"keyport_invoke","arguments":{"uri":uri,"operation":"inspect","input":{}}})

@@ -18,17 +18,27 @@ python3 poc/scripts/agent_resource_trial.py --probe-only \
   --evidence .build/gateway-probe.json
 ```
 
+CI 使用同一份 macOS 26 构建的 DMG 和 ZIP，在 macOS 26 和 27 复验首次启动、同步 Codex 和一次本机调用。复验记录包含文件哈希、系统版本、签名应用内容一致性和随包程序运行结果。原位更新与换签另有隔离试验。macOS 15 继续跑现有 CI 回归。 [GitHub macOS 27 运行环境](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)
+
+2026 年 11 月 3 日至 12 月 3 日，macOS 26 和 27 合计占 Homebrew macOS 上报事件约 80%。旧系统按需复验，取消 13.5 专项验收。 [Homebrew 数据](https://formulae.brew.sh/analytics/os-version/30d/) · [构建 22 兼容性回执](evidence/build-22-macos-13.5.json)
+
+```sh
+python3 poc/scripts/disk_image.py --verify-image "$dmg" --archive "$zip"
+```
+
 ## GitHub 更新通道
 
 Sparkle 2.10.1 按官方归档 SHA-256 固定。应用内置发布公钥和 GitHub Appcast 地址。启动时只检查版本，点击下载图标后才开始安装。Sparkle 验证更新清单与 ZIP 签名，先校验再解包。进入重启前，网关等待已接受的调用处理完成，再停止后台进程。新应用恢复原已启用的后台项。
 
 ```sh
 bash poc/scripts/verify.sh
+bash poc/scripts/candidate.sh
+python3 poc/scripts/disk_image.py
 python3 poc/tests/update_trial.py --evidence .build/update-trial.json
 bash poc/scripts/release.sh
 ```
 
-发布脚本用本机钥匙串中的 `org.keyport.release` 签署 ZIP 和 Appcast，核对签名公钥与应用内置公钥一致。明文私钥不会写入仓库。将输出目录的 DMG、ZIP、Appcast、SBOM 和校验和同时附到对应 GitHub Release。版本号与构建号递增，发布后核对 `releases/latest/download/appcast.xml` 和资产校验和。维护者应按组织约定备份更新签名身份。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
+发布脚本复制候选 ZIP 和 DMG，重新核对校验和、构建号和包内签名文件，再用本机钥匙串中的 `org.keyport.release` 为原 ZIP 和 Appcast 生成签名。发布公钥须与应用内置公钥一致。发布验收和 GitHub 发布使用输出目录中的同一份 DMG 和 ZIP，以文件 SHA-256 对照验收回执。版本号与构建号递增，发布后核对 `releases/latest/download/appcast.xml` 和资产校验和。维护者应按组织约定备份更新签名身份。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
 
 ad-hoc 开发预览的桌面进程使用单独的库加载权利以载入随包的 Sparkle。网关、CLI 和 Developer ID 应用继续启用库校验。开发包重签后，macOS 可能要求恢复此前钥匙串授权。[Apple 库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
 

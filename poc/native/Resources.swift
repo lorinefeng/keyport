@@ -6,6 +6,10 @@ let demoURI = "keyport://api/studio-demo"
 let modelProvider = "openai-compatible"
 let modelOutputLimit = 512
 func usesCustomURL(_ provider: String) -> Bool { provider == "custom" || provider == modelProvider }
+func requiresStoredCredential(_ resource: Object) -> Bool {
+    !["fixture","quickchart"].contains(resource["provider"] as? String ?? "") &&
+        resource["authKind"] as? String != "none"
+}
 let states = ["created","queueing","processing","success","failed"]
 func field(_ o: Object, _ key: String) throws -> String {
     guard let s = o[key] as? String, !s.isEmpty else { throw Failure("缺少字段 " + key) }

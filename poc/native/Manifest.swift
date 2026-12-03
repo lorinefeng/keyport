@@ -4,7 +4,10 @@ import CoreFoundation
 let manifestProvider = "manifest"
 let manifestMethods = ["GET","HEAD","POST","PUT","PATCH","DELETE"]
 let manifestEncodings = ["none","json","form"]
-let manifestResponses = ["json","text","empty"]
+let manifestResponses = ["json","text","empty","file"]
+let manifestMediaTypes = ["image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif",
+                          "video/mp4":"mp4","video/quicktime":"mov","audio/mpeg":"mp3","audio/mp4":"m4a","audio/wav":"wav"]
+let maximumMediaFileBytes = 512 * 1024 * 1024
 private let schemaTypes = ["object","array","string","integer","number","boolean","null"]
 private let schemaKeywords = ["type","properties","required","additionalProperties","items","enum","minLength","maxLength","minItems","maxItems","minimum","maximum"]
 private let builtinOperations = ["createVideo","getVideo","renderQR","models","chat","chatStream","inspect"]
@@ -169,21 +172,35 @@ struct ManifestOperation {
     let inputSchema: Object
     let encoding: String
     let response: String
+    let mediaType: String?
+    let maxResponseBytes: Int?
+    let assetLinks: ManifestAssetLinks?
+    let idempotencyHeader: String?
+    let task: ManifestTask?
 
     var descriptor: Object {
         let output: Object
         switch response {
         case "text": output = ["type":"string"]
         case "empty": output = ["type":"null"]
+        case "file": output = schema(["file":["type":"string"],"sha256":["type":"string"],"bytes":["type":"integer"],
+                                      "mediaType":["type":"string"],"contentType":["type":"string"]])
         default: output = [:]
         }
-        return ["name":name,"method":method,"path":path,"inputSchema":inputSchema,
+        var contract: Object = ["name":name,"method":method,"path":path,"inputSchema":inputSchema,
                 "outputSchema":schema(["data":output]),"requestEncoding":encoding,"responseFormat":response,
                 "cost":"按服务商计费"]
+        contract["mediaType"] = mediaType
+        contract["maxResponseBytes"] = maxResponseBytes
+        contract["assetLinks"] = assetLinks?.value
+        contract["idempotencyHeader"] = idempotencyHeader
+        contract["task"] = task?.value
+        return contract
     }
 
     init(_ value: Object,_ pointer: String, credentialName: String?) throws {
-        try noExtra(value,["name","method","path","inputSchema","requestEncoding","responseFormat"],pointer)
+        try noExtra(value,["name","method","path","inputSchema","requestEncoding","responseFormat","mediaType",
+                           "maxResponseBytes","assetLinks","idempotencyHeader","task"],pointer)
         guard let name = value["name"] as? String, matches(name,#"[a-z][A-Za-z0-9]{0,31}"#), !builtinOperations.contains(name) else {
             throw ManifestIssue(at(pointer,"name"),"操作名称无效或为内置保留名称")
         }
@@ -191,6 +208,27 @@ struct ManifestOperation {
         method = try supported(value["method"] as? String,manifestMethods,at(pointer,"method"))
         encoding = try supported(value["requestEncoding"] as? String,manifestEncodings,at(pointer,"requestEncoding"))
         response = try supported(value["responseFormat"] as? String,manifestResponses,at(pointer,"responseFormat"))
+        if response == "file" {
+            mediaType = try supported(value["mediaType"] as? String,manifestMediaTypes.keys.sorted(),at(pointer,"mediaType"))
+        } else {
+            try accepts(value["mediaType"] == nil,at(pointer,"mediaType"),"仅文件响应可声明媒体类型")
+            mediaType = nil
+        }
+        if let links = value["assetLinks"] {
+            try accepts(response == "json",at(pointer,"assetLinks"),"媒体链接只能从 JSON 响应提取")
+            assetLinks = try ManifestAssetLinks(links,at(pointer,"assetLinks"))
+        } else { assetLinks = nil }
+        if let limit = value["maxResponseBytes"] {
+            guard mediaType != nil || assetLinks != nil, !isBoolean(limit), let size = limit as? Int,
+                  (1...maximumMediaFileBytes).contains(size) else {
+                throw ManifestIssue(at(pointer,"maxResponseBytes"),"仅媒体响应支持最大文件大小，范围为 1 至 \(maximumMediaFileBytes) 字节")
+            }
+            maxResponseBytes = size
+        } else { maxResponseBytes = nil }
+        if let raw = value["idempotencyHeader"] {
+            try accepts(["POST","PUT","PATCH","DELETE"].contains(method),at(pointer,"idempotencyHeader"),"只有写操作可声明幂等头")
+            idempotencyHeader = try supported(raw as? String,["Idempotency-Key","X-Idempotency-Key"],at(pointer,"idempotencyHeader"))
+        } else { idempotencyHeader = nil }
         if method == "HEAD" { try accepts(response == "empty",at(pointer,"responseFormat"),"HEAD 使用 empty 响应") }
         let pathLocation = at(pointer,"path")
         guard let path = value["path"] as? String, path.utf8.count <= 1024, path.hasPrefix("/"), !path.contains("//") else {
@@ -224,6 +262,9 @@ struct ManifestOperation {
         try accepts(encoding == "none" ? parts["body"] == nil : parts["body"] != nil && !["GET","HEAD"].contains(method),
                     at(inputLocation,"body"),"请求体必须匹配编码，GET 和 HEAD 不接受请求体")
         inputSchema = input
+        if let rawTask = value["task"] {
+            task = try ManifestTask(rawTask,at(pointer,"task"),method:method,response:response,input:input)
+        } else { task = nil }
     }
 
     private static func wireScalar(_ schema: Object) -> Bool {
@@ -283,6 +324,143 @@ struct ManifestOperation {
     }
 }
 
+struct ManifestTask {
+    enum Kind: String { case submit, status }
+    static let states = ["submitted","running","succeeded","failed"]
+    let kind: Kind
+    let value: Object
+    let field: String
+    let statusOperation: String?
+
+    init(_ raw: Any,_ pointer: String,method: String,response: String,input: Object) throws {
+        guard let value = raw as? Object, let kind = (value["kind"] as? String).flatMap(Kind.init(rawValue:)),
+              response == "json" else { throw ManifestIssue(pointer,"异步任务需要声明 kind 和 JSON 响应") }
+        self.kind = kind
+        self.value = value
+        switch kind {
+        case .submit:
+            try noExtra(value,["kind","idPointer","statusOperation"],pointer)
+            try accepts(["POST","PUT","PATCH"].contains(method),pointer,"提交任务只支持 POST、PUT、PATCH")
+            field = try Self.pointer(value["idPointer"],at(pointer,"idPointer"))
+            guard let name = value["statusOperation"] as? String else {
+                throw ManifestIssue(at(pointer,"statusOperation"),"请指定同一资源的只读查询操作")
+            }
+            statusOperation = name
+        case .status:
+            try noExtra(value,["kind","idInput","statePointer","states","progressPointer"],pointer)
+            try accepts(method == "GET",pointer,"任务查询须使用 GET")
+            let id = try Self.pointer(value["idInput"],at(pointer,"idInput"))
+            let path = Self.parts(id)
+            let sections = input["properties"] as? [String:Object] ?? [:]
+            guard path.count == 2, ["path","query"].contains(path[0]), let section = sections[path[0]],
+                  let identifier = (section["properties"] as? [String:Object])?[path[1]],identifier["type"] as? String == "string",
+                  Set(input["required"] as? [String] ?? []).isSubset(of:[path[0]]),
+                  Set(section["required"] as? [String] ?? []).isSubset(of:[path[1]]) else {
+                throw ManifestIssue(at(pointer,"idInput"),"单独提供 path 或 query 中的字符串任务编号须能调用查询")
+            }
+            field = id
+            statusOperation = nil
+            _ = try Self.pointer(value["statePointer"],at(pointer,"statePointer"))
+            if let progress = value["progressPointer"] { _ = try Self.pointer(progress,at(pointer,"progressPointer")) }
+            guard let states = value["states"] as? [String:String], (1...32).contains(states.count),
+                  Set(states.values).isSubset(of:Self.states), states.values.contains("succeeded"),
+                  states.keys.allSatisfy({ safeLabel($0,max:64) != nil }) else {
+                throw ManifestIssue(at(pointer,"states"),"需映射上游状态并包含 succeeded")
+            }
+        }
+    }
+
+    private static func pointer(_ raw: Any?,_ path: String) throws -> String {
+        guard let value = raw as? String, value.utf8.count <= 256,
+              matches(value,#"(?:/(?:[^/~\x00-\x1f]|~[01])+){1,10}"#) else {
+            throw ManifestIssue(path,"填写指向单个值的 JSON Pointer")
+        }
+        return value
+    }
+
+    static func parts(_ pointer: String) -> [String] {
+        pointer.dropFirst().split(separator:"/",omittingEmptySubsequences:false).map {
+            $0.replacingOccurrences(of:"~1",with:"/").replacingOccurrences(of:"~0",with:"~")
+        }
+    }
+
+    static func member(_ root: Any,_ pointer: String) -> Any? {
+        parts(pointer).reduce(root as Any?) { previous, part in
+            if let object = previous as? Object { return object[part] }
+            if let array = previous as? [Any], let index = Int(part), array.indices.contains(index) { return array[index] }
+            return nil
+        }
+    }
+
+    func statusInput(_ id: String) -> Object {
+        let path = Self.parts(field)
+        return [path[0]:[path[1]:id]]
+    }
+
+    func response(_ root: Any,input: Object) throws -> Object {
+        let raw = Self.member(kind == .submit ? root : input,field)
+        guard let id = raw as? String, matches(id,#"[A-Za-z0-9._~-]{1,256}"#), id != ".", id != ".." else {
+            throw Failure("上游任务编号缺失或不符合已登记格式",code:"task_id_unavailable")
+        }
+        if kind == .submit { return ["state":"submitted","task":id] }
+        let stateValue = Self.member(root,value["statePointer"] as? String ?? "")
+        let stateKey = (stateValue as? String) ?? (stateValue as? NSNumber)?.stringValue
+        guard let stateKey, let states = value["states"] as? [String:String], let state = states[stateKey] else {
+            throw Failure("上游任务状态没有对应的映射",code:"task_state_unrecognized")
+        }
+        var result: Object = ["state":state,"task":id]
+        if let pointer = value["progressPointer"] as? String {
+            let progress = Self.member(root,pointer)
+            if isNumber(progress), let fraction = progress as? Double, (0...100).contains(fraction) {
+                result["progressPercent"] = fraction
+            }
+        }
+        return result
+    }
+}
+
+struct ManifestAssetLinks {
+    let pointer: String
+    let mediaType: String
+    let hosts: [String]
+    var value: Object { ["pointer":pointer,"mediaType":mediaType,"hosts":hosts] }
+
+    init(_ raw: Any,_ path: String) throws {
+        guard let options = raw as? Object else { throw ManifestIssue(path,"媒体链接需要对象定义") }
+        try noExtra(options,["pointer","mediaType","hosts"],path)
+        guard let pointer = options["pointer"] as? String,
+              matches(pointer,#"(?:/(?:[^/~]|~[01])*){1,10}"#), pointer.utf8.count <= 256 else {
+            throw ManifestIssue(at(path,"pointer"),"填写媒体地址的 JSON Pointer，可用 * 遍历数组")
+        }
+        guard let hosts = options["hosts"] as? [String], (1...6).contains(hosts.count),
+              Set(hosts).count == hosts.count,
+              hosts.allSatisfy({ $0 == "same-origin" ||
+                  matches($0,#"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z][a-z0-9-]+"#) && $0.utf8.count <= 253 }) else {
+            throw ManifestIssue(at(path,"hosts"),"填写 1 至 6 个 HTTPS 下载域名，或用 same-origin 指定当前端点")
+        }
+        self.pointer = pointer
+        self.mediaType = try supported(options["mediaType"] as? String,manifestMediaTypes.keys.sorted(),at(path,"mediaType"))
+        self.hosts = hosts
+    }
+
+    func links(in root: Any) -> [String] {
+        let parts = ManifestTask.parts(pointer)
+        var nodes = [root]
+        for part in parts {
+            nodes = nodes.flatMap { value -> [Any] in
+                if let object = value as? Object, let member = object[part] { return [member] }
+                if let array = value as? [Any] {
+                    if part == "*" { return Array(array.prefix(8)) }
+                    if let index = Int(part), array.indices.contains(index) { return [array[index]] }
+                }
+                return []
+            }
+            nodes = Array(nodes.prefix(8))
+        }
+        return Array(nodes.flatMap { $0 as? [String] ?? ($0 as? String).map { [$0] } ?? [] }.prefix(8))
+    }
+}
+
 struct ResourceManifest {
     static let maximumBytes = 24 * 1024
     let value: Object
@@ -324,6 +502,12 @@ struct ResourceManifest {
         let credentialName = header?.lowercased()
         operations = try list.enumerated().map { try ManifestOperation($0.element,"/operations/\($0.offset)",credentialName:credentialName) }
         try accepts(Set(operations.map(\.name)).count == list.count,"/operations","操作名称不能重复")
+        for (index,operation) in operations.enumerated() {
+            if let lookup = operation.task?.statusOperation {
+                try accepts(operations.contains { $0.name == lookup && $0.task?.kind == .status },
+                            "/operations/\(index)/task/statusOperation","请引用同一资源中 kind 为 status 的 GET")
+            }
+        }
         var canonical = raw
         let prefix = target.path == "/" ? "" : target.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
         canonical["baseURL"] = target.origin + (prefix.isEmpty ? "" : "/" + prefix)
@@ -348,7 +532,11 @@ struct ResourceManifest {
          "methods":manifestMethods,"requestEncodings":manifestEncodings,"responseFormats":manifestResponses,
          "inputLocations":["path","query","body"],"approvalTimeoutSeconds":900,
          "revision":true,"maximumInvokeMessageBytes":invokeMessageLimit,
-         "maximumJSONBodyStringLength":manifestStringLimit,"defaultStringLength":defaultStringLimit]
+         "maximumJSONBodyStringLength":manifestStringLimit,"defaultStringLength":defaultStringLimit,
+         "mediaTypes":manifestMediaTypes.keys.sorted(),"maximumMediaFileBytes":maximumMediaFileBytes,
+         "signedAssetLinks":true,"idempotencyHeaders":["Idempotency-Key","X-Idempotency-Key"],
+         "trackedTasks":["automaticStatus":true,"statusMethod":"GET","states":ManifestTask.states,
+                         "progressUnit":"percent","trackingHours":24]]
     }
 
     static var specification: Object {
@@ -373,8 +561,19 @@ struct ResourceManifest {
                             "properties":schema(["path":valueSchema,"query":valueSchema,"body":valueSchema],required:[]),
                             "required":["type":"array","uniqueItems":true,"items":["enum":["path","query","body"]]],
                             "additionalProperties":["const":false]],required:["type","properties","additionalProperties"])
+        let media: Object = ["enum":manifestMediaTypes.keys.sorted()]
+        let taskStatus = schema(["kind":["const":"status"],"idInput":["type":"string"],"statePointer":["type":"string"],
+                                 "progressPointer":["type":"string"],"states":["type":"object","additionalProperties":["enum":ManifestTask.states]]],
+                                required:["kind","idInput","statePointer","states"])
+        let taskSubmit = schema(["kind":["const":"submit"],"idPointer":["type":"string"],"statusOperation":["type":"string"]])
         let operation = schema(["name":["type":"string"],"method":["enum":manifestMethods],"path":["type":"string"],
-                                "inputSchema":input,"requestEncoding":["enum":manifestEncodings],"responseFormat":["enum":manifestResponses]])
+                                "inputSchema":input,"requestEncoding":["enum":manifestEncodings],"responseFormat":["enum":manifestResponses],
+                                "mediaType":media, "idempotencyHeader":["enum":["Idempotency-Key","X-Idempotency-Key"]],
+                                "maxResponseBytes":["type":"integer","minimum":1,"maximum":maximumMediaFileBytes],
+                                "task":["oneOf":[taskSubmit,taskStatus]],
+                                "assetLinks":schema(["pointer":["type":"string"],"mediaType":media,
+                                                     "hosts":["type":"array","items":["type":"string"],"minItems":1,"maxItems":6]])],
+                               required:["name","method","path","inputSchema","requestEncoding","responseFormat"])
         var document = schema(["version":["const":1],"name":["type":"string"],"baseURL":["type":"string"],"docsURL":["type":"string"],
                                "authentication":["oneOf":[schema(["type":["const":"none"]]),schema(["type":["const":"bearer"]]),
                                                           schema(["type":["const":"apiKeyHeader"],"name":["type":"string"]])]],
@@ -395,7 +594,10 @@ struct ResourceManifest {
                          "凭证仅在桌面输入，Manifest 只声明鉴权类型。调用结果为 {data: ...}。",
                          "已有资源用 describe 读取 manifest 与 manifestRevision，校验后用 resource revise 原地更新。",
                          "在已授权的 Base URL、鉴权和模型范围内补充参数或操作，沿用原授权与钥匙串凭证。用户主动限定的接口范围持续生效。",
-                         "较大的 JSON 请求体字段须明确声明 maxLength。CLI 使用 invoke URI OP --input FILE|- 传入 JSON。"]]
+                         "较大的 JSON 请求体字段须明确声明 maxLength。CLI 使用 invoke URI OP --input FILE|- 传入 JSON。",
+                         "直接返回 MP3 的语音合成使用 responseFormat=file、mediaType=audio/mpeg。结果 data 含 file、bytes、sha256 和 contentType。",
+                         "异步任务可声明 task.kind=submit，使用 idPointer 提取任务编号，并引用 task.kind=status 的 GET。",
+                         "查询操作使用 idInput 指定 /path/id 或 /query/id 一类字符串输入，states 把上游状态映射为 submitted、running、succeeded 或 failed。"]]
     }
 }
 

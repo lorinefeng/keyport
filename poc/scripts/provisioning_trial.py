@@ -71,9 +71,9 @@ def bundle(directory, client):
                BUILD / "onecli-core/release/libkeyport_onecli.a", "-lcurl", "-lsqlite3"]
     base = ["Catalog", "Resources", "Manifest"]
     targets = {
-        "keyportd": (base + ["ManifestHTTP", "Provisioning", "Usage", "Streaming", "Store", "Video",
+        "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
                              "Engine", "Grants", "GatewayDispatch", "Daemon"], network),
-        "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard"], ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
+        "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard", "GenerationDashboard"], ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
         "keyport-cli": (["CLI"], []),
     }
     for name, (files, flags) in targets.items():
@@ -423,7 +423,8 @@ def trial(args):
                 transparent_payload = {"body": {"filters": {"categories": ["music", "film"], "limit": 2},
                     "background": "transparent", "image": "data:image/png;base64," + "A" * (112 * 1024)}}
                 result = json.loads(run(cli, "invoke", uri, "findMatches", "--input", "-", input=json.dumps(transparent_payload)))
-                assert result == mcp(cli, "keyport_invoke", {"uri": uri, "operation": "findMatches", "input": transparent_payload})
+                other = mcp(cli, "keyport_invoke", {"uri": uri, "operation": "findMatches", "input": transparent_payload})
+                assert result["data"] == other["data"] and result["receiptID"] != other["receiptID"]
                 assert result["data"]["receipt"] == mark and len(upstream) == 3
                 current = json.loads(run(cli, "describe", uri))
                 expansion = current["manifest"]

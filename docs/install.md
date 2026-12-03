@@ -2,7 +2,7 @@
 
 ## 安装和使用
 
-在 Apple Silicon Mac 上解压候选包。将 `KeyPort.app` 放到 `~/Applications` 或 `/Applications`，只保留一个安装路径。打开应用后，KeyPort 会自动连接后台服务。如系统要求批准，到「系统设置 → 通用 → 登录项与扩展」允许 KeyPort。
+公开的 v0.4.3 开发预览包适用于 Apple Silicon Mac，其可执行文件最低要求 macOS 26.0。其他版本请查看相应安装包的兼容说明。将 `KeyPort.app` 放到 `~/Applications` 或 `/Applications`，只保留一个安装路径。打开应用后，KeyPort 会自动连接后台服务。如系统要求批准，到「系统设置 → 通用 → 登录项与扩展」允许 KeyPort。
 
 使用 DMG 时，挂载后将应用拖到 Applications 快捷方式，或者复制到先前使用的安装路径，再从该路径打开。签名与公证的发行流程见[macOS 分发与公证](distribution.md)。
 
@@ -19,6 +19,8 @@ lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 在「新建资源」选择服务商，或填入自部署地址和 Token。「测试连接」发送一次只读请求。「保存并授权」后，在「资源」中复制 `keyport://api/…` 链接。「Agent 接入」可以同步 Skill 和已适配的 MCP。找不到客户端时，点「安装提示词」并复制给该 Agent。安装或更新后打开新的 Agent 会话。
 
 「Agent 接入」分别显示 Skill 和 MCP 的状态。Codex 在受限会话中可通过 MCP 访问网关。客户端自己的工具许可由该客户端处理。发现同名 MCP 配置时，KeyPort 会将冲突显示在对应客户端卡片内，并在卸载时保留用户的配置。
+
+同步完成后可查看免费本机试用回执。进一步排查时，`keyport doctor` 或 `keyport_doctor` 会调用本机示例，附上资源 URI 则检查该资源的连接和钥匙串状态。「设置 → 关于」可导出脱敏诊断。「设置 → 本机历史」列出历史留存和待批期限。逐笔调用明细保留 90 天，到期后保留额度汇总和重复调用识别。待确认的请求仍可查询。
 
 从 0.4.3 起，KeyPort 启动时会自动更新原先由它同步的 Skill，并核对已配置的 MCP。同一路径升级后，MCP 客户端连接的是这里的新版 CLI。已运行的会话何时加载更新由客户端决定。手动修改的 Skill、未接入的 Agent、客户端里已关闭或自行配置的 MCP 保留原状。
 

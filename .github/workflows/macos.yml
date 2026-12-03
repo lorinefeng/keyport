@@ -67,3 +67,40 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
+
+  verify-single-candidate:
+    needs: build-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: keyport-macos-26-arm64
+          path: .build/single-candidate
+      - name: 复验同一份签名 DMG 和 ZIP
+        run: |
+          python3 poc/scripts/disk_image.py \
+            --verify-image .build/single-candidate/disk-image/development/*.dmg \
+            --archive .build/single-candidate/candidate/*.zip > .build/single-candidate-verification.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: matrix.os != 'macos-15'
+        with:
+          node-version: '24.22.3'
+      - name: 从同一份 DMG 首次启动、同步 Codex 并完成一次调用
+        if: matrix.os != 'macos-15'
+        run: |
+          npm install --global --no-audit --no-fund @openai/codex@0.171.0
+          python3 poc/tests/first_run.py .build/single-candidate/disk-image/development/*.dmg \
+            > .build/single-candidate-first-run.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: same-candidate-evidence-${{ matrix.os }}
+          path: |
+            .build/single-candidate-verification.json
+            .build/single-candidate-first-run.json
+          if-no-files-found: error

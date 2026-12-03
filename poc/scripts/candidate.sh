@@ -16,6 +16,7 @@ size=$(stat -f '%z' "$staging/$archive")
 test "$size" -le $((90 * 1024 * 1024))
 ditto -x -k "$staging/$archive" "$staging/check"
 codesign --verify --deep --strict "$staging/check/KeyPort.app"
+python3 poc/scripts/compatibility.py "$staging/check/KeyPort.app"
 for binary in "$staging/check/KeyPort.app/Contents/MacOS/"*; do
   if [ "$(lipo -archs "$binary")" != arm64 ]; then
     printf '架构不符合 Apple Silicon 候选包要求：%s\n' "$(basename "$binary")" >&2

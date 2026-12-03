@@ -10,9 +10,13 @@
 | `describe URI` | `keyport_describe` | 查询端点、协议、文档、计价和操作合同 |
 | `invoke URI OP JSON` | `keyport_invoke` | 按定义调用操作 |
 | `result TICKET` | `keyport_result` | 读取待批请求或固定程序结果 |
+| `calls [URI]` | `keyport_calls` | 按资源查看正在调用和近期回执 |
+| `call-status ID` | `keyport_call_status` | 查看原调用、上游任务进度和本机产物 |
+| `call-refresh ID` | `keyport_call_refresh` | 重新查询已知的原任务，可恢复未保存的媒体 |
+| `doctor [URI]` | `keyport_doctor` | 免费调用本机示例并返回回执。传入资源 URI 时检查钥匙串与配置。 |
 | `stream URI JSON` | 调用 `keyport_invoke` 的 `chatStream` 操作 | 通过 CLI JSON Lines 或 MCP 进度取得文本和最终结果 |
 
-`describe` 返回 `contractVersion`、URI、可用操作及每项的 `inputSchema` 和 `outputSchema`。旧版客户端仍可读取 `input` 和 `cost`。普通调用成功返回上游投影后的 JSON。需批准时返回 `{"state":"awaiting_approval","ticket":"…"}`，同一 ticket 可查询结果。失败返回中文 `error` 及机器可读 `code`，如 `gateway_unavailable`、`quota_exceeded` 或 `upstream_http`。
+`describe` 返回 `contractVersion`、URI、可用操作及每项的 `inputSchema` 和 `outputSchema`。旧版客户端仍可读取 `input` 和 `cost`。普通调用成功返回上游投影后的 JSON，并附加 `receiptID`。需批准时返回 `{"state":"awaiting_approval","ticket":"…"}`，同一 ticket 可查询结果。失败返回中文 `error`、机器可读 `code` 和故障环节 `stage`。调用方可通过 `--request-id UUID` 或 MCP 的 `requestID` 为调用指定稳定标识。保留原标识查询结果时不会新发请求。
 
 桌面可以修改直接授权的操作、有效期和每日总次数。已授权但超出每日额度时返回 `quota_exceeded`。操作超出范围或授权到期后，按该操作的当次审批规则处理。授权变更时等待出站的调用会收到 `authorization_changed`，撤销时收到 `authorization_revoked`。已经出站的调用保留其原有结果。
 

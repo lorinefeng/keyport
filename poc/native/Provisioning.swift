@@ -314,7 +314,7 @@ extension Engine {
             try db.put("presentation",uri,["displayName":name.isEmpty ? manifestDisplayName(prior) : name])
             return try info(prior)
         }
-        try require(prior["credentialRef"] != nil,"此资源不需要凭证")
+        try require(requiresStoredCredential(prior),"此资源不需要凭证")
         let secret = try normalizedSecret(input,resource:prior)
         _ = try authHeader(prior,secret)
         let policy = try accessPolicy(prior)

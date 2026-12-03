@@ -13,11 +13,14 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
 from threading import Event, Thread
 from time import perf_counter, sleep, time
 import tomllib
+from uuid import uuid4
+import wave
 
 from codex_config_probe import probe as codex_app_server_probe
 from disk_image import mounted_image
@@ -33,6 +36,15 @@ receipts = set()
 request_entered = Event()
 request_release = Event()
 revocation_requests = []
+task_submissions = []
+task_queries = []
+media_downloads = []
+task_release = Event()
+asset_release = Event()
+trial_video = (base / "poc/tests/fixtures/controlled.mp4").read_bytes()
+trial_speech = (base / "poc/tests/fixtures/controlled.mp3").read_bytes()
+speech_requests = []
+video_size = 100 * 1024 * 1024
 parser = argparse.ArgumentParser()
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--app", type=Path, help="使用复制或解压后的候选应用包资源")
@@ -198,18 +210,76 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(result).encode())
 
     def do_GET(self):
+        if self.path == "/jobs/tasks/fixture-video":
+            if self.headers.get("Authorization") != f"Bearer {token}":
+                self.reply(None)
+                return
+            task_queries.append(self.path)
+            if task_release.is_set():
+                address = f"http://127.0.0.1:{self.server.server_port}/jobs/media/video.mp4?ticket=fixture-download"
+                self.reply({"job": {"phase": "done", "percent": 100}, "video": address})
+            else:
+                self.reply({"job": {"phase": "rendering", "percent": 42}})
+            return
+        if self.path == "/jobs/media/video.mp4?ticket=fixture-download":
+            media_downloads.append(self.headers.get("Authorization") is None)
+            if not media_downloads[-1]:
+                self.reply(None)
+                return
+            if not asset_release.is_set():
+                self.send_response(503)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(video_size))
+            self.end_headers()
+            self.wfile.write(trial_video)
+            padding = video_size - len(trial_video)
+            self.wfile.write(struct.pack(">I4s", padding, b"free"))
+            zeros = bytes(1024 * 1024)
+            for offset in range(8, padding, len(zeros)):
+                self.wfile.write(zeros[:padding - offset])
+            return
         authorized = self.headers.get("Authorization") == f"Bearer {token}" and self.path == "/v1/models"
         self.reply({"data": [{"id": "stock-room"}]} if authorized else None)
 
     def do_POST(self):
+        if self.path == "/v1/audio/speech":
+            if self.headers.get("Authorization") != f"Bearer {token}" or self.headers.get("Content-Type") != "application/json":
+                self.reply(None)
+                return
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if request.get("model") != "speech-2.8-hd" or not request.get("input"):
+                self.send_error(400)
+                return
+            voice = request.get("voice")
+            mime = {"octet":"application/octet-stream","wrong-type":"image/png"}.get(voice,"audio/mpeg")
+            speech_requests.append((mime,self.headers.get("Accept")))
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(trial_speech)))
+            self.end_headers()
+            self.wfile.write(trial_speech)
+            return
+        if self.path in ("/jobs/create", "/jobs/disconnect"):
+            if self.headers.get("Authorization") != f"Bearer {token}":
+                self.reply(None)
+                return
+            task_submissions.append((self.path, self.headers.get("Idempotency-Key")))
+            if self.path == "/jobs/disconnect":
+                self.close_connection = True
+            else:
+                self.reply({"job": {"id": "fixture-video"}})
+            return
         if self.headers.get("Authorization") != f"Bearer {token}" or self.path != "/v1/chat/completions":
             self.reply(None)
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = body["messages"][0]["content"]
-        if prompt in ("撤销测试：上游等待", "撤销测试：不应出站"):
+        if prompt.startswith("撤销测试："):
             revocation_requests.append(prompt)
-            if prompt == "撤销测试：上游等待":
+            if prompt.startswith("撤销测试：上游等待"):
                 request_entered.set()
                 if not request_release.wait(timeout=12):
                     self.reply(None)
@@ -251,7 +321,7 @@ def compile_trial(root):
     command = ["swiftc", "-O", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "Wire.swift"]
     network = ["-import-objc-header", "Bridge.h", str(base / ".build/network.o"),
                str(base / ".build/onecli-core/release/libkeyport_onecli.a"), "-lcurl", "-lsqlite3"]
-    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "Provisioning.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
+    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "MediaTransfer.swift", "Provisioning.swift", "ResourceTransfer.swift", "CallReceipts.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
               "GatewayDispatch.swift", "Daemon.swift"]
     for binary, sources in [("keyportd", network + daemon), ("keyport-cli", ["CLI.swift"]), ("KeyPort", ["../tests/TrialAdmin.swift"])]:
         run(command + sources + ["-o", str(mac / binary)], cwd=base / "poc/native")
@@ -355,36 +425,204 @@ def revocation_probe(cli, admin):
         arguments = json.dumps({"model":"stock-room","prompt":prompt})
         return subprocess.Popen([cli,"invoke",uri,"chat",arguments],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 
-    with invoke("撤销测试：上游等待") as active:
-        try:
-            assert request_entered.wait(3), "未收到第一个上游请求"
-            with invoke("撤销测试：不应出站") as queued:
-                try:
-                    end = perf_counter() + 3
-                    while perf_counter() < end:
-                        if json.loads(admin({"action":"testQueueCount"}))["queued"] == 1:
-                            break
-                        sleep(0.02)
-                    else:
-                        raise AssertionError("第二个调用未进入网关等待队列")
-                    start = perf_counter()
-                    updated = json.loads(admin({"action":"access","uri":uri,"enabled":False}))
-                    elapsed = round((perf_counter() - start) * 1000,2)
-                    assert updated["access"] == "approval" and active.poll() is None
-                    _, error = queued.communicate(timeout=3)
-                    assert queued.returncode != 0 and json.loads(error)["code"] == "authorization_revoked"
-                finally:
-                    request_release.set()
-                    if queued.poll() is None:
-                        queued.kill()
-        finally:
-            request_release.set()
-        output, _ = active.communicate(timeout=5)
-        assert active.returncode == 0 and "text" in json.loads(output)
-    assert revocation_requests == ["撤销测试：上游等待"]
+    limit = json.loads(admin({"action":"testQueueCount"}))["resourceLimit"]
+    prompts = [f"撤销测试：上游等待{index}" for index in range(limit)]
+    active = [invoke(prompt) for prompt in prompts]
+    queued = None
+    try:
+        end = perf_counter() + 4
+        while len(revocation_requests) < limit and perf_counter() < end:
+            sleep(0.02)
+        assert len(revocation_requests) == limit, "同资源调用未同时到达上游"
+        queued = invoke("撤销测试：不应出站")
+        end = perf_counter() + 3
+        while perf_counter() < end:
+            if json.loads(admin({"action":"testQueueCount"}))["queued"] == 1:
+                break
+            sleep(0.02)
+        else:
+            raise AssertionError("触及同资源并发上限后的请求未进入等待队列")
+        start = perf_counter()
+        updated = json.loads(admin({"action":"access","uri":uri,"enabled":False}))
+        elapsed = round((perf_counter() - start) * 1000,2)
+        assert updated["access"] == "approval" and all(call.poll() is None for call in active)
+        _, error = queued.communicate(timeout=3)
+        assert queued.returncode != 0 and json.loads(error)["code"] == "authorization_revoked"
+    finally:
+        request_release.set()
+        if queued and queued.poll() is None:
+            queued.terminate()
+            queued.communicate(timeout=3)
+        for call in active:
+            output, _ = call.communicate(timeout=5)
+            assert call.returncode == 0 and "text" in json.loads(output)
+    assert sorted(revocation_requests) == prompts
     admin({"action":"access","uri":uri,"enabled":True})
     return {"revocationWhileUpstreamWasWaiting":True, "queuedRequestRejected":True,
-            "queuedRequestsSentToUpstream":0, "revocationMillis":elapsed}
+            "queuedRequestsSentToUpstream":0, "sameResourceConcurrentRequests":limit, "revocationMillis":elapsed}
+
+
+def tracked_media_probe(cli, admin, port):
+    def schema(properties):
+        return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+    def submit(name, path):
+        return {"name": name, "method": "POST", "path": path, "requestEncoding": "none",
+                "responseFormat": "json", "inputSchema": schema({}), "idempotencyHeader": "Idempotency-Key",
+                "task": {"kind": "submit", "idPointer": "/job/id", "statusOperation": "readVideoJob"}}
+
+    status = {"name": "readVideoJob", "method": "GET", "path": "/tasks/{id}", "requestEncoding": "none",
+              "responseFormat": "json", "inputSchema": schema({"path": schema({"id": {"type": "string"}})}),
+              "task": {"kind": "status", "idInput": "/path/id", "statePointer": "/job/phase",
+                       "progressPointer": "/job/percent", "states": {"rendering": "running", "done": "succeeded"}},
+              "assetLinks": {"pointer": "/video", "mediaType": "video/mp4", "hosts": ["same-origin"]}}
+    manifest = {"version": 1, "name": "KeyPort 合成视频验收", "baseURL": f"http://127.0.0.1:{port}/jobs",
+                "docsURL": "https://example.org/jobs", "authentication": {"type": "bearer"},
+                "operations": [submit("startVideoJob", "/create"), submit("interruptJob", "/disconnect"), status]}
+    contract = cli.parents[2] / "tracking-fixture.json"
+    contract.write_text(json.dumps(manifest))
+    raised = json.loads(run([cli, "resource", "submit", contract, "--request-id", str(uuid4())]))
+    draft = json.loads(admin({"action": "provisionQueue"}))["draft"]
+    assert draft["ticket"] == raised["ticket"]
+    ready = json.loads(admin({"action": "provisionApprove", "ticket": raised["ticket"], "revision": draft["hash"],
+                              "secret": token, "operations": [op["name"] for op in manifest["operations"]]}))
+    tracked_uri = ready["uri"]
+
+    def receipt(identifier):
+        return json.loads(run([cli, "call-status", identifier]))
+
+    request_id = str(uuid4()).upper()
+    command = [cli, "invoke", tracked_uri, "startVideoJob", "--request-id", request_id]
+    submitted = json.loads(run(command))
+    assert submitted["state"] == "submitted" and submitted["task"] == "fixture-video"
+    run(["launchctl", "kickstart", "-k", domain + "/" + label])
+    assert json.loads(run(command))["receiptID"] == request_id
+    deadline = perf_counter() + 38
+    while perf_counter() < deadline:
+        progress = receipt(request_id)
+        if progress.get("progressPercent") == 42:
+            break
+        sleep(0.4)
+    assert progress["state"] == "running" and progress["progressPercent"] == 42
+    task_release.set()
+    deadline = perf_counter() + 28
+    while perf_counter() < deadline:
+        done = receipt(request_id)
+        if done["state"] == "succeeded":
+            break
+        sleep(0.4)
+    assert done["state"] == "succeeded" and done["progressPercent"] == 100
+    assert done["canRefreshTask"] and done["assetErrors"] and "assets" not in done
+    asset_release.set()
+    assert json.loads(run([cli, "call-refresh", request_id]))["receiptID"] == request_id
+    deadline = perf_counter() + 12
+    while perf_counter() < deadline:
+        done = receipt(request_id)
+        if done.get("assets"):
+            break
+        sleep(0.25)
+    artifact, = done["assets"]
+    file = Path(artifact["file"])
+    with file.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == artifact["sha256"]
+    assert file.stat().st_size == artifact["bytes"] == video_size
+    assert token not in json.dumps(done) and "fixture-download" not in json.dumps(done)
+    assert task_submissions == [("/jobs/create", request_id)] and len(task_queries) >= 3 and media_downloads == [True, True]
+
+    interrupted_id = str(uuid4()).upper()
+    command = [cli, "invoke", tracked_uri, "interruptJob", "--request-id", interrupted_id]
+    interrupted = subprocess.run(command, text=True, capture_output=True, timeout=15)
+    assert interrupted.returncode != 0 and json.loads(interrupted.stderr)["receiptID"] == interrupted_id
+    assert json.loads(run(command))["state"] == "outcome_unknown"
+    assert task_submissions[-1] == ("/jobs/disconnect", interrupted_id) and len(task_submissions) == 2
+    diagnostics = json.loads(admin({"action":"diagnosticReport"}))
+    assert set(diagnostics) == {"schemaVersion","gateway","receipts"}
+    assert diagnostics["receipts"] and all(set(row) == {"id","stage","code","state"} for row in diagnostics["receipts"])
+    assert any(row["id"] == interrupted_id and row["stage"] == "upstream" for row in diagnostics["receipts"])
+    assert all(value not in json.dumps(diagnostics) for value in (token,tracked_uri,"fixture-video","fixture-download",str(file)))
+    return {"trackedAcrossRestart": True, "observedRealProgressPercent": 42, "sameSubmissionIdempotencyKey": True,
+            "unknownOutcomeDidNotResubmit": True, "downloadExcludedUpstreamAuthorization": True,
+            "retryOnlyQueriedOriginalTask": True, "diagnosticsExcludedCredentialAndResourceData": True,
+            "artifactBytes": video_size, "artifactSHA256": artifact["sha256"], "readOnlyQueries": len(task_queries)}
+
+
+def tts_probe(cli, admin, port):
+    def schema(properties, required=None):
+        return {"type":"object","properties":properties,
+                "required":list(properties) if required is None else required,"additionalProperties":False}
+
+    original = {"name":"speech","method":"POST","path":"/audio/speech","requestEncoding":"json","responseFormat":"json",
+                "inputSchema":schema({"body":schema({
+                    "model":{"type":"string","enum":["speech-2.8-hd"]},
+                    "input":{"type":"string","minLength":1,"maxLength":2000},
+                    "voice":{"type":"string","minLength":1,"maxLength":128},
+                },["model","input"])})}
+    limited = {**original,"name":"speechWithCap","responseFormat":"file","mediaType":"audio/mpeg","maxResponseBytes":64}
+    manifest = {"version":1,"name":"受控语音合成","baseURL":f"http://127.0.0.1:{port}/v1",
+                "docsURL":"https://example.org/speech","authentication":{"type":"bearer"},
+                "operations":[original,limited]}
+    definition = cli.parents[2] / "speech-fixture.json"
+    definition.write_text(json.dumps(manifest))
+    pending = json.loads(run([cli,"resource","submit",definition,"--request-id",str(uuid4())]))
+    draft = json.loads(admin({"action":"provisionQueue"}))["draft"]
+    assert draft["ticket"] == pending["ticket"]
+    ready = json.loads(admin({"action":"provisionApprove","ticket":pending["ticket"],"revision":draft["hash"],
+                              "secret":token,"operations":["speech","speechWithCap"]}))
+    uri = ready["uri"]
+    body = {"body":{"model":"speech-2.8-hd","input":"你好，这是一次复现测试。","voice":"male-qn-qingse"}}
+
+    def invoke(operation, input, expected_error=None):
+        command = [cli,"invoke",uri,operation,json.dumps(input)]
+        result = subprocess.run(command,text=True,capture_output=True,timeout=15)
+        assert token not in result.stdout + result.stderr
+        if expected_error is not None:
+            error = json.loads(result.stderr)
+            assert result.returncode != 0 and error["code"] == expected_error, error.get("code")
+            return error
+        assert result.returncode == 0
+        return json.loads(result.stdout)
+
+    previous = invoke("speech",body,"upstream_binary_requires_file")
+    assert "audio/mpeg" in previous["error"] and len(speech_requests) == 1
+    current = json.loads(run([cli,"describe",uri]))
+    capabilities = json.loads(run([cli,"resource","capabilities"]))
+    assert "file" in capabilities["responseFormats"] and "audio/mpeg" in capabilities["mediaTypes"]
+    adopted = {**original,"responseFormat":"file","mediaType":"audio/mpeg","maxResponseBytes":32_768}
+    definition.write_text(json.dumps({**manifest,"operations":[adopted,limited]}))
+    revised = json.loads(run([cli,"resource","revise",uri,definition,"--revision",current["manifestRevision"],
+                              "--request-id",str(uuid4())]))
+    assert revised["state"] == "ready" and revised["uri"] == uri
+    assert json.loads(admin({"action":"provisionQueue"}))["draft"] is None
+
+    spoken = invoke("speech",body)
+    audio = spoken["data"]
+    file = Path(audio["file"])
+    assert file.suffix == ".mp3" and "MPG3" in run(["/usr/bin/afinfo",file])
+    decoded = cli.parents[2] / "speech-decoded.wav"
+    run(["/usr/bin/afconvert","-f","WAVE","-d","LEI16",file,decoded])
+    with wave.open(str(decoded)) as reader:
+        assert reader.getframerate() == 24_000 and reader.getnframes() > 0
+    assert audio["bytes"] == len(trial_speech) and audio["contentType"] == "audio/mpeg"
+    assert hashlib.sha256(file.read_bytes()).hexdigest() == audio["sha256"]
+    stored = json.loads(run([cli,"call-status",spoken["receiptID"]]))
+    assert stored["state"] == "succeeded" and stored["assets"][0]["contentType"] == "audio/mpeg"
+
+    other = {"body":{**body["body"],"voice":"octet"}}
+    message = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"keyport_invoke","arguments":{"uri":uri,"operation":"speech","input":other}}}
+    output = run([cli,"mcp"],input=json.dumps(message) + "\n")
+    asset = json.loads(output)["result"]["structuredContent"]["data"]
+    assert asset["sha256"] == audio["sha256"] and asset["contentType"] == audio["contentType"] and token not in output
+    assert Path(asset["file"]).read_bytes() == trial_speech
+
+    assert len(speech_requests) == 3
+    limit = invoke("speechWithCap",body,"asset_too_large")
+    assert "64" in limit["error"] and str(len(trial_speech)) in limit["error"]
+    invoke("speech",{"body":{**body["body"],"voice":"wrong-type"}},"asset_type_mismatch")
+    assert all(accept and "audio/mpeg" in accept for _,accept in speech_requests[1:])
+    assert len(list(file.parent.glob("*.mp3"))) == 2 and not list(file.parent.glob(".*.part"))
+    return {"originalURIReused":True,"revisionDidNotPrompt":True,"audioPlayable":True,"mcpOctetStreamMatched":True,
+            "limitAndActualSizeReported":True,"mismatchedMediaRejected":True,"bytes":audio["bytes"],"sha256":audio["sha256"]}
 
 
 def scoped_access_probe(cli, admin):
@@ -441,7 +679,7 @@ def native_config_probe(home, cli, helper, model=None):
         session = [json.loads(line)["result"] for line in answer.splitlines()]
         assert session[0]["serverInfo"]["name"] == "keyport"
         assert any(tool["name"] == "keyport_invoke" for tool in session[1]["tools"])
-        assert session[2]["structuredContent"] == {"models": ["stock-room"]} and token not in answer
+        assert session[2]["structuredContent"]["models"] == ["stock-room"] and token not in answer
         verified[client] = {"nativeConfigReadback": observed, "mcpStartedFromSyncedConfig": True,
                             "modelListReachedGateway": True}
         if client == "codex" and args.codex_app_server:
@@ -589,20 +827,38 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                                         "origin": f"http://127.0.0.1:{port}/v1", "localAccess": True}))
             if args.custom_discovery:
                 assert created["discoveryStatus"] == "pending"
-            assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
+            request_id = str(uuid4()).upper()
+            tracked_call = [cli, "invoke", uri, "models", "--request-id", request_id]
+            first_call = json.loads(run(tracked_call))
+            assert first_call["models"] == ["stock-room"] and first_call["receiptID"] == request_id
             if args.custom_discovery:
                 assert json.loads(run([cli, "describe", uri]))["discoveryStatus"] == "confirmed"
             preview = json.loads(admin({"action":"testConnection", "uri":uri}))
             assert preview["models"] == ["stock-room"]
             probe = gateway_probe(cli, model)
+            quick = json.loads(run([cli, "doctor"]))
+            health_request = {"jsonrpc":"2.0","id":1,"method":"tools/call",
+                              "params":{"name":"keyport_doctor","arguments":{}}}
+            hosted = json.loads(run([cli, "mcp"], input=json.dumps(health_request) + "\n"))["result"]["structuredContent"]
+            for proof in (quick,hosted):
+                assert proof["stage"] == "complete" and proof["upstream"] == "localFixture"
+                assert re.fullmatch(r"[0-9a-fA-F-]{36}", proof["receipt"])
+            assert quick["receipt"] != hosted["receipt"]
+            bound = json.loads(run([cli, "doctor", uri]))
+            assert bound["credentialAccess"] == "available" and bound["upstream"] == "notTested"
+            probe["localDoctor"] = {"cliAndMCP":True,"distinctLiveReceipts":True,"realResourceUpstreamNotTested":True}
+            replayed = json.loads(run(tracked_call))
+            stored = json.loads(run([cli, "call-status", request_id]))
+            assert replayed == stored and stored["state"] == "succeeded" and stored["receiptID"] == request_id
+            probe["sameRequestIDReusedAfterRestart"] = True
             before = json.loads(run([cli, "describe", uri]))
             restored = json.loads(admin({"action": "restoreCredentialAccess", "uri": uri}))
             after = json.loads(run([cli, "describe", uri]))
             assert restored == {"message": "钥匙串访问已可用"} and before == after
             assert after["access"] == "localAgents" and "hasCredential" not in after
-            assert json.loads(run([cli, "invoke", uri, "models"])) == {"models": ["stock-room"]}
+            assert json.loads(run([cli, "invoke", uri, "models"]))["models"] == ["stock-room"]
             usage = json.loads(admin({"action":"resourceUsage", "uri":uri}))
-            assert any(item["operation"] == "models" and item["count"] >= 2 for item in usage["summary"])
+            assert any(item["operation"] == "models" and item["count"] == 2 for item in usage["summary"])
             assert all(item["uri"] == uri for item in usage["audit"])
             probe["resourceInspector"] = {"savedConnectionReturnedModelIDs":True, "usageIsScopedToResource":True}
             if args.token_budget:
@@ -633,6 +889,8 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
             probe["syncedClientConfig"] = native_config_probe(root / "agent-home", cli, helper, model)
             if model is None:
                 probe.update(revocation_probe(cli, admin))
+                probe["tts"] = tts_probe(cli, admin, port)
+                probe["taskTracking"] = tracked_media_probe(cli, admin, port)
             reports = []
             if not args.probe_only:
                 clients = tuple(dict.fromkeys(args.client or ("codex", "claude")))

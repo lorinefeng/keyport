@@ -1,10 +1,18 @@
 #include "Bridge.h"
 #include <arpa/inet.h>
 #include <curl/curl.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+static CURLcode curl_setup_status = CURLE_FAILED_INIT;
+
+static void setup_curl(void) {
+    curl_setup_status = curl_global_init(CURL_GLOBAL_DEFAULT);
+}
 
 struct buffer {
     unsigned char *data;
@@ -12,6 +20,8 @@ struct buffer {
     CURL *curl;
     void *context;
     kp_stream_receiver receiver;
+    const char *media_type;
+    kp_response_metadata *metadata;
 };
 int kp_private_ipv4(unsigned int a) {
     return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 ||
@@ -39,10 +49,32 @@ static curl_socket_t dial(void *target, curlsocktype kind, struct curl_sockaddr 
     } else return CURL_SOCKET_BAD;
     return socket(addr->family, addr->socktype, addr->protocol);
 }
+static int same_type(const char *type, size_t length, const char *expected) {
+    return length == strlen(expected) && !strncasecmp(type, expected, length);
+}
+
+static const char *known_media_type(const char *type, size_t length) {
+    const char *types[] = {"audio/mpeg","audio/wav","audio/mp4","video/mp4","video/quicktime",
+                           "image/png","image/jpeg","image/webp","image/gif","application/octet-stream"};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        if (same_type(type,length,types[i])) return types[i];
+    }
+    if (same_type(type,length,"audio/mp3") || same_type(type,length,"audio/x-mp3") ||
+        same_type(type,length,"audio/x-mpeg")) return "audio/mpeg";
+    if (same_type(type,length,"audio/x-wav") || same_type(type,length,"audio/wave") ||
+        same_type(type,length,"audio/vnd.wave")) return "audio/wav";
+    if (same_type(type,length,"audio/x-m4a")) return "audio/mp4";
+    return NULL;
+}
+
 static size_t append(void *src, size_t size, size_t count, void *ctx) {
     struct buffer *b = ctx;
     size_t n = size * count;
-    if (n > b->limit - b->size) return 0;
+    if (b->metadata) b->metadata->observed_bytes = b->size + n;
+    if (n > b->limit - b->size) {
+        if (b->metadata) b->metadata->limit_exceeded = 1;
+        return 0;
+    }
     if (b->receiver) {
         long status = 0;
         char *type = NULL;
@@ -50,9 +82,13 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
         curl_easy_getinfo(b->curl, CURLINFO_CONTENT_TYPE, &type);
         b->size += n;
         if (status < 200 || status >= 300) return n;
-        const size_t marker = sizeof("text/event-stream") - 1;
-        if (!type || strncasecmp(type, "text/event-stream", marker) ||
-            (type[marker] && type[marker] != ';')) return 0;
+        size_t length = type ? strcspn(type, "; ") : 0;
+        const char *known = b->media_type ? known_media_type(type,length) : NULL;
+        if (b->media_type && (!known || (strcmp(known,b->media_type) && strcmp(known,"application/octet-stream")))) {
+            if (b->metadata) b->metadata->media_mismatch = 1;
+            return 0;
+        }
+        if (!b->media_type && !same_type(type,length,"text/event-stream")) return 0;
         return b->receiver(b->context, src, n) ? n : 0;
     }
     unsigned char *next = realloc(b->data, b->size + n + 1);
@@ -65,7 +101,10 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
 static int transfer(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                     const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status,
                     void *context, kp_stream_receiver receiver, const char *method, size_t body_length,
-                    const char *content_type, int *response_format) {
+                    const char *content_type, kp_response_metadata *metadata, const char *media_type, long timeout) {
+    if (metadata) {
+        *metadata = (kp_response_metadata){.declared_bytes = -1};
+    }
     struct endpoint_target target = {.port = bound_port};
     if ((fixture_socket && bound_port) || (bound_ip && !bound_port) || !kp_target_query_allowed(url)) return -1;
     if (bound_ip) {
@@ -78,9 +117,11 @@ static int transfer(const char *url, const char *header, const char *body, const
             target.family = AF_INET6;
         } else return -1;
     }
+    if (pthread_once(&curl_once, setup_curl) != 0 || curl_setup_status != CURLE_OK) return -1;
     CURL *c = curl_easy_init();
     if (!c) return -1;
-    struct buffer buf = {.limit = limit, .curl = c, .context = context, .receiver = receiver};
+    struct buffer buf = {.limit = limit, .curl = c, .context = context, .receiver = receiver, .media_type = media_type,
+                         .metadata = metadata};
     struct curl_slist *headers = NULL;
     if (header) {
         const char *remaining = header;
@@ -115,7 +156,11 @@ static int transfer(const char *url, const char *header, const char *body, const
     curl_easy_setopt(c, CURLOPT_NETRC, CURL_NETRC_IGNORED);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "KeyPort/0.1");
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 35L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
+    if (media_type) {
+        curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
+    }
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 8L);
     if (fixture_socket) curl_easy_setopt(c, CURLOPT_UNIX_SOCKET_PATH, fixture_socket);
     else {
@@ -135,15 +180,18 @@ static int transfer(const char *url, const char *header, const char *body, const
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &buf);
     CURLcode rc = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, status);
-    if (response_format) {
+    if (metadata) {
         char *type = NULL;
         curl_easy_getinfo(c, CURLINFO_CONTENT_TYPE, &type);
+        curl_off_t declared = -1;
+        curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &declared);
         size_t len = type ? strcspn(type, "; ") : 0;
-        *response_format = 0;
-        if (len == 10 && !strncasecmp(type,"text/plain",len)) *response_format = 2;
-        if ((len == 16 && !strncasecmp(type,"application/json",len)) ||
+        metadata->declared_bytes = declared;
+        metadata->media_type = known_media_type(type,len);
+        if (same_type(type,len,"text/plain")) metadata->format = 2;
+        if (same_type(type,len,"application/json") ||
             (len > 17 && !strncasecmp(type,"application/",12) && !strncasecmp(type + len - 5,"+json",5))) {
-            *response_format = 1;
+            metadata->format = 1;
         }
     }
     curl_slist_free_all(headers);
@@ -155,16 +203,23 @@ static int transfer(const char *url, const char *header, const char *body, const
 int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status) {
     return transfer(url, header, body, fixture_socket, limit, bound_ip, bound_port, out, length, status,
-                    NULL, NULL, NULL, body ? strlen(body) : 0, NULL, NULL);
+                    NULL, NULL, NULL, body ? strlen(body) : 0, NULL, NULL, NULL, 35L);
 }
 int kp_http_request(const char *url, const char *header, const char *method, const unsigned char *body, size_t body_length,
                     const char *content_type, const char *bound_ip, unsigned short port, size_t limit,
-                    unsigned char **out, size_t *length, long *status, int *response_format) {
+                    unsigned char **out, size_t *length, long *status, kp_response_metadata *metadata) {
     return transfer(url, header, (const char *)body, NULL, limit, bound_ip, port, out, length, status,
-                    NULL, NULL, method, body_length, content_type, response_format);
+                    NULL, NULL, method, body_length, content_type, metadata, NULL, 35L);
 }
 int kp_stream(const char *url, const char *header, const char *body, size_t limit, const char *bound_ip, unsigned short port,
               void *context, kp_stream_receiver receiver, long *status) {
     return transfer(url, header, body, NULL, limit, bound_ip, port, NULL, NULL, status, context, receiver,
-                    NULL, body ? strlen(body) : 0, NULL, NULL);
+                    NULL, body ? strlen(body) : 0, NULL, NULL, NULL, 35L);
+}
+int kp_media_request(const char *url, const char *header, const char *method, const unsigned char *body,
+                     size_t body_length, const char *content_type, const char *bound_ip, unsigned short port,
+                     size_t limit, const char *media_type, long timeout, void *context, kp_stream_receiver receiver, long *status,
+                     kp_response_metadata *metadata) {
+    return transfer(url, header, (const char *)body, NULL, limit, bound_ip, port, NULL, NULL, status,
+                    context, receiver, method, body_length, content_type, metadata, media_type, timeout);
 }

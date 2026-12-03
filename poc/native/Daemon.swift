@@ -51,7 +51,7 @@ final class Handler: NSObject, KPChannel {
     }
     func exchange(_ data: Data, reply: @escaping (Data) -> Void) {
         do {
-            try checkMessageSize(data.count,action:"invoke")
+            try checkMessageSize(data.count,action:admin ? "importResourceArchive" : "invoke")
             let message = try decode(data)
             try checkMessageSize(data.count,action:message["action"] as? String ?? "")
             var wantsProgress = message["progress"] as? Bool == true

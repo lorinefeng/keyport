@@ -6,6 +6,7 @@ final class GatewayDispatch {
     private struct Request {
         let message: Object
         let uri: String
+        let receiptID: String
         let deadline: DispatchTime
         let callerConnected: () -> Bool
         let progress: (Object) -> Void
@@ -14,16 +15,22 @@ final class GatewayDispatch {
 
     private let engine: Engine
     private let wakeDesktop: () -> Void
-    private let network = DispatchQueue(label:"org.keyport.outbound")
+    private let network = DispatchQueue(label:"org.keyport.outbound",attributes:.concurrent)
     private var waiting = [Request]()
-    private var active = false
+    private var activeByResource: [String:Int] = [:]
+    private var checkingTasks = Set<String>()
+    private let globalLimit = 12
+    private let resourceLimit: Int
     private var timerWorkDue = false
     private var updateUntil: DispatchTime?
 
     private var preparingUpdate: Bool { updateUntil.map { $0 > .now() } ?? false }
+    private var activeCount: Int { activeByResource.values.reduce(0,+) }
+    private var idle: Bool { activeByResource.isEmpty && waiting.isEmpty }
 
-    init(_ engine: Engine,wakeDesktop: @escaping () -> Void = {}) {
+    init(_ engine: Engine,resourceLimit: Int = 4,wakeDesktop: @escaping () -> Void = {}) {
         self.engine = engine
+        self.resourceLimit = resourceLimit
         self.wakeDesktop = wakeDesktop
     }
 
@@ -36,7 +43,7 @@ final class GatewayDispatch {
             defer { if let revoking { engine.grantCancellation.acknowledge(revoking) } }
             let action = message["action"] as? String ?? ""
             if admin && action == "prepareForUpdate" {
-                guard callerConnected(), !active, waiting.isEmpty else {
+                guard callerConnected(), idle else {
                     reply(.failure(Failure("网关正在处理调用，请稍后重试更新",code:"gateway_busy")))
                     return
                 }
@@ -45,7 +52,7 @@ final class GatewayDispatch {
                 return
             }
             if admin && action == "updateReadiness" {
-                reply(.success(["idle":!active && waiting.isEmpty]))
+                reply(.success(["idle":idle]))
                 return
             }
             if admin && action == "cancelUpdatePreparation" {
@@ -53,24 +60,54 @@ final class GatewayDispatch {
                 reply(.success(["state":"resumed"]))
                 return
             }
-            if preparingUpdate && !["list","describe","overview","result"].contains(action) {
+            if preparingUpdate && !["list","describe","overview","result","calls","callStatus"].contains(action) {
                 reply(.failure(Failure("KeyPort 正在安装更新，请稍后重试",code:"gateway_updating")))
                 return
             }
             #if KEYPORT_RESOURCE_TRIAL
             if admin, message["action"] as? String == "testQueueCount" {
-                reply(.success(["queued":waiting.count]))
+                reply(.success(["queued":waiting.count,"resourceLimit":resourceLimit]))
                 return
             }
             #endif
             if message["action"] as? String == "invoke" {
-                guard waiting.count < 16 else {
-                    reply(.failure(Failure("网关调用队列已满，请稍后重试",code:"gateway_busy")))
+                do {
+                    switch try engine.beginReceipt(message) {
+                    case .existing(let receipt): reply(.success(receipt))
+                    case .queued(let id):
+                        guard waiting.count < 48 else {
+                            let error = Failure("网关调用队列已满，请稍后重试",code:"gateway_busy")
+                            reply(Result { try engine.finishReceipt(id,.failure(error)) })
+                            return
+                        }
+                        var tracked = message
+                        tracked["_receiptID"] = id
+                        waiting.append(Request(message:tracked,uri:try field(message,"uri"),receiptID:id,
+                                               deadline:.now() + .seconds(15),callerConnected:callerConnected,progress:progress,reply:reply))
+                        advance()
+                    }
+                } catch {
+                    reply(.failure(error))
+                }
+                return
+            }
+            if action == "doctor", message["uri"] == nil || message["uri"] as? String == demoURI {
+                guard activeCount < globalLimit, activeByResource[demoURI,default:0] < resourceLimit else {
+                    reply(.failure(Failure("网关正在处理调用，请稍后重试",code:"gateway_busy")))
                     return
                 }
-                waiting.append(Request(message:message,uri:message["uri"] as? String ?? "",
-                                       deadline:.now() + .seconds(15),callerConnected:callerConnected,progress:progress,reply:reply))
-                advance()
+                do {
+                    let check = try engine.prepareDoctor()
+                    activeByResource[demoURI,default:0] += 1
+                    network.async { [self] in
+                        let result = Result { try check.perform() }
+                        engine.queue.async { [self] in
+                            releaseSlot(demoURI)
+                            reply(result)
+                            advance()
+                        }
+                    }
+                } catch { reply(.failure(error)) }
                 return
             }
             if admin && message["action"] as? String == "restoreCredentialAccess" && !callerConnected() {
@@ -103,18 +140,26 @@ final class GatewayDispatch {
         guard let uri, !uri.isEmpty else { return }
         let discarded = waiting.filter { $0.uri == uri }
         waiting.removeAll { $0.uri == uri }
-        for request in discarded { request.reply(.failure(Failure(reason,code:code))) }
+        for request in discarded { complete(request,.failure(Failure(reason,code:code))) }
     }
 
     private func advance() {
-        guard !active && !preparingUpdate else { return }
-        if timerWorkDue {
+        guard !preparingUpdate else { return }
+        let now = DispatchTime.now()
+        let expired = waiting.filter { $0.deadline <= now }
+        waiting.removeAll { $0.deadline <= now }
+        for request in expired {
+            complete(request,.failure(Failure("网关等待上游超时，请重新发起调用",code:"gateway_busy")))
+        }
+        // 旧版视频恢复可能执行同步的上游查询，仅在网关空闲时运行。
+        if timerWorkDue && activeByResource.isEmpty {
             timerWorkDue = false
             try? engine.tick()
         }
-        guard !waiting.isEmpty else { return }
-        let request = waiting.removeFirst()
-        active = true
+        guard activeCount < globalLimit,
+              let index = waiting.firstIndex(where:{ activeByResource[$0.uri,default:0] < resourceLimit }) else { return }
+        let request = waiting.remove(at:index)
+        activeByResource[request.uri,default:0] += 1
         do {
             guard request.callerConnected() else {
                 throw Failure("调用方已断开连接",code:"caller_disconnected")
@@ -122,15 +167,24 @@ final class GatewayDispatch {
             guard request.deadline > .now() else {
                 throw Failure("网关等待上游超时，请重新发起调用",code:"gateway_busy")
             }
-            switch try engine.invocation(request.message,progress:request.progress) {
+            switch try engine.invocation(request.message,progress:{ [self] value in
+                if let received = value["bytesReceived"] as? Int {
+                    engine.queue.async { [self] in
+                        try? engine.recordMediaProgress(request.receiptID,bytes:received)
+                    }
+                } else { request.progress(value) }
+            }) {
             case .answer(let value):
                 finish(request,.success(value))
             case .call(let call) where call.execution.background:
+                try engine.markReceiptSending(request.receiptID)
                 network.async { [self] in
                     let result = Result { try call.execution.perform() }
                     engine.queue.async { [self] in finish(request,Result { try call.record(result) }) }
                 }
+                engine.queue.async { [self] in advance() }
             case .call(let call):
+                try engine.markReceiptSending(request.receiptID)
                 finish(request,Result { try call.run() })
             }
         } catch {
@@ -139,15 +193,57 @@ final class GatewayDispatch {
     }
 
     private func finish(_ request: Request, _ result: Result<Object,Error>) {
-        request.reply(result)
-        active = false
+        complete(request,result)
+        releaseSlot(request.uri)
         // 让已到达的管理命令先于下一项待执行请求处理。
         engine.queue.async { [self] in advance() }
+    }
+
+    private func releaseSlot(_ uri: String) {
+        let remaining = activeByResource[uri,default:1] - 1
+        activeByResource[uri] = remaining > 0 ? remaining : nil
+    }
+
+    private func checkDueTasks() {
+        guard !preparingUpdate, waiting.isEmpty, checkingTasks.count < 2,
+              let due = try? engine.db.tasksDue(at:now()) else { return }
+        for row in due {
+            guard checkingTasks.count < 2, activeCount < globalLimit else { break }
+            guard let id = row["receiptID"] as? String, let uri = row["uri"] as? String,
+                  !checkingTasks.contains(id), activeByResource[uri,default:0] < resourceLimit else { continue }
+            guard (row["trackUntil"] as? Int ?? 0) > now() else {
+                try? engine.expireTaskTracking(row)
+                continue
+            }
+            do {
+                let query = try engine.prepareTaskQuery(row) { [self] value in
+                    if let bytes = value["bytesReceived"] as? Int {
+                        engine.queue.async { [self] in try? engine.recordMediaProgress(id,bytes:bytes) }
+                    }
+                }
+                checkingTasks.insert(id)
+                activeByResource[uri,default:0] += 1
+                network.async { [self] in
+                    let result = Result { try query.execution.perform() }
+                    engine.queue.async { [self] in
+                        try? engine.finishTaskQuery(id,Result { try query.record(result) })
+                        checkingTasks.remove(id)
+                        releaseSlot(uri)
+                        advance()
+                    }
+                }
+            } catch { try? engine.finishTaskQuery(id,.failure(error)) }
+        }
+    }
+
+    private func complete(_ request: Request,_ result: Result<Object,Error>) {
+        request.reply(Result { try engine.finishReceipt(request.receiptID,result) })
     }
 
     // 定时器使用同一个决策队列，保持既有视频任务恢复的单线程语义。
     func tick() {
         timerWorkDue = true
         advance()
+        checkDueTasks()
     }
 }
