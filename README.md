@@ -14,7 +14,7 @@ KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己�
 
 ## 支持哪些 Mac？要付费吗？
 
-GitHub 上的 **v0.4.3 开发预览版**面向 **Apple Silicon（M 系列）**。该发布包的应用、网关和 CLI 最低要求 **macOS 26.0**。更低版本的支持范围以对应安装包的实测结果为准。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。
+GitHub 上的开发预览版面向 **Apple Silicon（M 系列）**。v0.4.4 已在 **macOS 26 和 27** 从同一份 DMG 完成首次安装、Agent 同步和本机调用。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。 [安装验收](docs/evidence/build-25-hosted-release.json)
 
 **KeyPort 本身完全免费，采用 MIT 许可证，无需注册账号。** 外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
 
@@ -30,7 +30,7 @@ GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次�
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.4.3-macOS-arm64-development.dmg'
+dmg='KeyPort-0.4.4-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 
@@ -57,12 +57,8 @@ awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c
 ## 先跑一次，不用准备 API Key
 
 1. 按[安装步骤](#安装与首次打开)打开 KeyPort。
-2. 打开 KeyPort 的「Agent 接入」，在你的客户端旁边点「同步」。客户端装好或更新 Skill 后，建议开一个新会话。
-3. 从「资源」页复制内置的 `keyport://api/studio-demo`，发给 Agent。
-
-   > 用 `keyport://api/studio-demo` 读取演示目录，告诉我返回了什么。
-
-演示资源在本机运行。如果看到工作室信息和一条回执，调用已经经过 KeyPort 网关。
+2. 打开 KeyPort 的「Agent 接入」，在你的客户端旁边点「同步」。同步完成后，卡片会显示一条免费本机试用回执，表示调用已通过该客户端配置和 KeyPort 网关。
+3. 接入自己的 API 后，开一个新 Agent 会话，把资源链接和你想做的事一起发给它。
 
 「Agent 接入」支持同步 **Codex、Claude Code、OpenCode、DeepSeek Harness 和 WorkBuddy**。DeepSeek Harness 使用 Skill 和本机 CLI，其余四款也支持同步本地 MCP。你的客户端没出现在列表里，可以点「安装提示词」，复制给它按自身的 Skill、MCP 或终端能力接入。[客户端验证记录](docs/validation.md)
 
@@ -73,6 +69,8 @@ awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c
 - 点「测试连接」先确认地址可用。OpenAI 兼容模型服务可以读取可用模型列表。自定义 API 可以在高级设置中添加操作，或导入 OpenAPI 3.x JSON 中支持的 GET 和 JSON POST 操作。
 - 保存后复制资源链接。有固定用途的资源可以在保存时授权，也可以稍后调整允许的操作、有效期和每日调用次数。调用记录在本机可查，关掉窗口后网关仍可用。
 
+做图、视频或语音时，可在「生成状态与资产」查看进度和产物。图片与视频首帧直接显示在调用旁边。遇到下载中断，从有任务编号的回执查询原任务即可。换机或分享配置时，在「资源 → 配置」导出 JSON。另一台 Mac 导入后保留资源链接、操作定义和授权设置，凭证在新设备的钥匙串录入。 [使用说明](docs/install.md)
+
 ## 网关怎么保护密钥？
 
 资源链接用于在这台 Mac 上找到配置，真正的调用权限由你在 KeyPort 里设置。网关只向已登记的端点发请求，拒绝跨主机重定向，并拦截已识别的凭证回显。Agent 可以查看操作、参数和文档，业务脚本也可以调用 KeyPort CLI，沿用同一份授权。
@@ -81,13 +79,13 @@ awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c
 
 ## 在终端或脚本里用
 
-下面以安装到「应用程序」为例。用 `list` 查看资源，再用 `describe` 查参数和操作。[Node 脚本示例](poc/examples/read-studio.mjs)
+下面以安装到「应用程序」为例。`doctor` 发起免费本机调用。用 `list` 查看资源，再用 `describe` 查参数和操作。 [Node 脚本示例](poc/examples/read-studio.mjs)
 
 ```sh
 kp=/Applications/KeyPort.app/Contents/MacOS/keyport-cli
+"$kp" doctor
 "$kp" list
-"$kp" describe keyport://api/studio-demo
-"$kp" invoke keyport://api/studio-demo inspect
+"$kp" describe keyport://api/my-service
 ```
 
 ## 让 Agent 根据文档接入 API

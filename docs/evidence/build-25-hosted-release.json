@@ -1,0 +1,25 @@
+{
+  "workflow": "https://github.com/lorinefeng/keyport/actions/runs/47048018154",
+  "sourceCommit": "932b8c12c9fbfad9828d873303ef68f0ffe0aba7",
+  "build": 25,
+  "imageSHA256": "18f356ba72ab150683a59510ddef3231b8cc99e61d98c26d7560a1d6fe37bb87",
+  "zipSHA256": "49cbb40e6ca36c0aa787f9cf9d805371a9224eedc20e80302cd0694cd5413e4c",
+  "freshInstalls": [
+    {
+      "macOS": "26.7.2",
+      "macOSBuild": "25G332",
+      "agent": "codex-cli 0.171.0",
+      "skillSynchronized": true,
+      "clientConfigReadback": true,
+      "distinctCLIMCPReceipts": true
+    },
+    {
+      "macOS": "27.0.1",
+      "macOSBuild": "26A434",
+      "agent": "codex-cli 0.171.0",
+      "skillSynchronized": true,
+      "clientConfigReadback": true,
+      "distinctCLIMCPReceipts": true
+    }
+  ]
+}
