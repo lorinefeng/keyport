@@ -1,0 +1,23 @@
+{
+  "isolatedAppAndTestSigningKey": true,
+  "launchFailureClassification": true,
+  "resourceContinuity": {
+    "previousSourceCommit": null,
+    "sparkleChangedGateway": true,
+    "interruptedOldResourceCallable": true,
+    "sameURICallAfterReplacement": true,
+    "explicitKeychainRecoveryRequired": false,
+    "keychainRecoveryConfirmed": false,
+    "gatewayFlaggedAffectedResource": false,
+    "blockedEditPreservedResource": false,
+    "originalAuthorizationAndQuotaAfterRollback": true,
+    "outboundCalls": 4,
+    "observedQuotaRejection": true,
+    "isolatedReconnectSeconds": 0.102,
+    "stableHelperUnchanged": true,
+    "legacyEntriesMigratedUnderExistingPermission": true,
+    "rejectedUnauthenticatedHelperCaller": true,
+    "revocationSurvivedRestart": true,
+    "retirementSurvivedRestart": true
+  }
+}

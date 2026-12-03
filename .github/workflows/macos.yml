@@ -55,6 +55,9 @@ jobs:
         run: |
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' .build/KeyPort.app/Contents/Info.plist)
           python3 poc/tests/upgrade_trial.py ".build/candidate/KeyPort-$version-macOS-arm64.zip" --evidence .build/upgrade-probe.json
+      - name: 验证网关换签后的钥匙串连续性
+        if: matrix.os == 'macos-26'
+        run: python3 poc/tests/update_trial.py --stable-vault --evidence .build/stable-vault-upgrade.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: keyport-${{ matrix.os }}-arm64
@@ -64,6 +67,7 @@ jobs:
             .build/gateway-probe.json
             .build/upstream-lock-audit.json
             .build/upgrade-probe.json
+            .build/stable-vault-upgrade.json
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0

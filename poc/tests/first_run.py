@@ -32,6 +32,7 @@ def run_trial(image):
     build = inspect_bundle(app)
     contents = app / "Contents"
     cli = contents / "MacOS/keyport-cli"
+    started = monotonic()
     checked("/usr/bin/open", "-gj", app)
     deadline = monotonic() + 60
     while True:
@@ -42,6 +43,7 @@ def run_trial(image):
         if monotonic() >= deadline:
             raise RuntimeError(f"首次启动后网关未就绪：{reply.stderr.strip()}")
         sleep(2)
+    first_receipt_seconds = round(monotonic() - started, 2)
     sync = contents / "Resources/AgentSupport/sync.mjs"
     checked(contents / "MacOS/keyport-node", sync, "install", "codex", "--mcp")
     integration = json.loads(checked(contents / "MacOS/keyport-node", sync, "detect", "codex"))
@@ -61,7 +63,8 @@ def run_trial(image):
         raise RuntimeError("CLI 和 Codex 注册的 MCP 未各取得一个本机调用回执")
     return {"build": build, "imageSHA256": digest, "macOS": checked("/usr/bin/sw_vers", "-productVersion").strip(),
             "macOSBuild": checked("/usr/bin/sw_vers", "-buildVersion").strip(), "agent": checked("codex", "--version").strip(),
-            "skillSynchronized": True, "clientConfigReadback": True, "distinctCLIMCPReceipts": True}
+            "timeToFirstReceiptSeconds": first_receipt_seconds, "skillSynchronized": True,
+            "clientConfigReadback": True, "distinctCLIMCPReceipts": True}
 
 
 if __name__ == "__main__":

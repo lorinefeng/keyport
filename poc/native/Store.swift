@@ -2,6 +2,7 @@ import Foundation
 import Security
 import LocalAuthentication
 
+#if !KEYPORT_VAULT_HELPER
 final class Store {
     private var db: OpaquePointer?
     init(_ directory: URL) throws {
@@ -193,11 +194,29 @@ final class Store {
         return ["summary":summaries,"audit":records]
     }
 }
+#endif
 
 final class Vault {
     let service: String
     private var interactive = false
     init(service: String) { self.service = service }
+    #if KEYPORT_STABLE_VAULT
+    private var authorization: VaultAuthorization?
+    private var helper: StableVaultClient?
+    convenience init(service: String, authorization: VaultAuthorization) {
+        self.init(service:service)
+        self.authorization = authorization
+    }
+    private func stableCall(_ action: String,_ account: String,value: Data? = nil) throws -> Object? {
+        guard let authorization else { return nil }
+        if helper == nil { helper = try StableVaultClient(authorization:authorization) }
+        do { return try helper?.call(action,account,value:value,interactive:interactive) }
+        catch {
+            if (error as? Failure)?.code == "keychain_component_unavailable" { helper = nil }
+            throw error
+        }
+    }
+    #endif
     func withUserPresence<T>(_ action: () throws -> T) rethrows -> T {
         interactive = true
         defer { interactive = false; SecKeychainSetUserInteractionAllowed(false) }
@@ -222,6 +241,18 @@ final class Vault {
          kSecAttrSynchronizable as String:false]
     }
     func add(_ account: String, _ data: Data) throws {
+        #if KEYPORT_STABLE_VAULT
+        if authorization != nil {
+            if account == "phase-one-paid-reservation" {
+                do {
+                    _ = try readLegacy(account)
+                    throw Failure("本阶段的一次提交已占用。请查询原任务，禁止再次生成")
+                } catch let error as Failure where error.code == "keychain_item_missing" { }
+            }
+            _ = try stableCall("add",account,value:data)
+            return
+        }
+        #endif
         var query = base(account)
         var trusted: SecTrustedApplication?
         var acl: SecAccess?
@@ -237,6 +268,24 @@ final class Vault {
         try require(status == errSecSuccess, "钥匙串写入失败（OSStatus " + String(status) + "）")
     }
     func read(_ account: String) throws -> Data {
+        #if KEYPORT_STABLE_VAULT
+        if authorization != nil {
+            do {
+                guard let encoded = try stableCall("read",account)?["value"] as? String,
+                      let value = Data(base64Encoded:encoded) else {
+                    throw Failure("钥匙串组件返回无效数据",code:"keychain_component_invalid")
+                }
+                return value
+            } catch let error as Failure where error.code == "keychain_item_missing" {
+                let value = try readLegacy(account)
+                _ = try stableCall("add",account,value:value)
+                return value
+            }
+        }
+        #endif
+        return try readLegacy(account)
+    }
+    private func readLegacy(_ account: String) throws -> Data {
         SecKeychainSetUserInteractionAllowed(interactive)
         var query = base(account)
         query[kSecReturnData as String] = true
@@ -259,5 +308,11 @@ final class Vault {
         }
         return data
     }
-    func remove(_ account: String) { SecItemDelete(base(account) as CFDictionary) }
+    func remove(_ account: String) {
+        #if KEYPORT_STABLE_VAULT
+        _ = try? stableCall("remove",account)
+        #endif
+        SecKeychainSetUserInteractionAllowed(false)
+        SecItemDelete(base(account) as CFDictionary)
+    }
 }

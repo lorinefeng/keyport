@@ -87,7 +87,23 @@ def verify_copied_runtime(app):
     version = checked(binaries / "keyport-node", "--version").strip()
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
         raise UpgradeError("从磁盘映像复制后的 Node 版本不可用")
-    return {"mcpTools": sorted(tools), "bundledNodeVersion": version}
+    result = {"mcpTools": sorted(tools), "bundledNodeVersion": version}
+    if stable_vault_envelope(app) is not None:
+        result["stableVaultAuthorizationPresent"] = True
+    return result
+
+
+def stable_vault_envelope(app):
+    contents = app / "Contents"
+    with (contents / "Info.plist").open("rb") as stream:
+        if not plistlib.load(stream).get("KeyPortStableVault"):
+            return None
+    if not (contents / "MacOS/keyport-vault").is_file():
+        raise UpgradeError("包内缺少固定钥匙串组件")
+    authorization = checked("/usr/bin/xattr", "-p", "org.keyport.vault.authorization", contents / "MacOS/keyportd").strip()
+    if not authorization:
+        raise UpgradeError("包内缺少钥匙串组件授权")
+    return authorization
 
 
 def publish_image(staged, output, variant):
@@ -183,17 +199,20 @@ def verify_existing_image(image, archive):
         root = Path(temporary)
         zipped, build = stage_archive(archive, root)
         archive_inventory = bundle_inventory(zipped)
+        expected_vault = stable_vault_envelope(zipped)
         with mounted_image(image, root / "volume") as mount:
             source = mount / APP
             alias = mount / "Applications"
             if not alias.is_symlink() or os.readlink(alias) != "/Applications":
                 raise UpgradeError("磁盘映像缺少 Applications 快捷方式")
-            if inspect_bundle(source) != build or bundle_inventory(source) != archive_inventory:
+            if (inspect_bundle(source) != build or bundle_inventory(source) != archive_inventory
+                    or stable_vault_envelope(source) != expected_vault):
                 raise UpgradeError("DMG 与 ZIP 中的签名应用内容不一致")
             installed = root / "Installed App" / APP
             installed.parent.mkdir()
             checked("/usr/bin/ditto", source, installed)
-        if inspect_bundle(installed) != build or bundle_inventory(installed) != archive_inventory:
+        if (inspect_bundle(installed) != build or bundle_inventory(installed) != archive_inventory
+                or stable_vault_envelope(installed) != expected_vault):
             raise UpgradeError("复制后的应用与候选包不一致")
         runtime = verify_copied_runtime(installed)
     return {"build":build,"imageSHA256":image_hash,"zipSHA256":expected_hash(archive),

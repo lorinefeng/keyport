@@ -116,7 +116,7 @@ def run(*command, **kwargs):
     return subprocess.run(command, check=True, capture_output=True, text=True, timeout=90, **kwargs).stdout
 
 
-def make_app(path, framework, executable, build, key, feed, identifier, gateway=None):
+def make_app(path, framework, executable, build, key, feed, identifier, gateway=None, authorize=None):
     contents = path / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Frameworks").mkdir()
@@ -138,6 +138,8 @@ def make_app(path, framework, executable, build, key, feed, identifier, gateway=
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", "--options", "runtime",
         "--entitlements", ROOT / "poc/release/development-entitlements.plist", path)
+    if authorize:
+        authorize(path)
     run("codesign", "--verify", "--strict", "--deep", path)
 
 
@@ -172,12 +174,17 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
         identifier = "org.keyport.update-trial." + uuid.uuid4().hex
         app = root / "KeyPortUpdateTrial.app"
         candidate = root / "staging" / app.name
+        authorize = None
+        if migration and migration.stable:
+            from authorize_vault import authorize as authorize_vault
+            authorize = lambda app: authorize_vault(app,lambda document: run(
+                binaries / "sign_update","--ed-key-file","-","-p",document,input=private_key))
         make_app(app, framework, executable, 1, public_key, prefix + "appcast.xml", identifier,
-                 gateway=migration.previous if migration else None)
+                 gateway=migration.previous if migration else None, authorize=authorize)
         make_app(candidate, framework, executable, 2, public_key, prefix + "appcast.xml", identifier,
-                 gateway=migration.current if migration else None)
+                 gateway=migration.current if migration else None, authorize=authorize)
         archive = feed_dir / "update.zip"
-        run("ditto", "-c", "-k", "--keepParent", candidate, archive)
+        run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", candidate, archive)
         signature = run(binaries / "sign_update", "--ed-key-file", "-", "-p", archive,input=private_key).strip()
         namespace = "http://www.andymatuschak.org/xml-namespaces/sparkle"
         ET.register_namespace("sparkle",namespace)
@@ -266,10 +273,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--resource-migration", action="store_true", help="用实际新旧网关源码复验合成凭证、授权与额度")
+    parser.add_argument("--stable-vault", action="store_true", help="用两个签名不同的网关复验同一钥匙串组件")
     parser.add_argument("--confirm-keychain", action="store_true", help="允许 macOS 为隔离测试条目显示钥匙串确认")
     args = parser.parse_args()
-    if args.confirm_keychain and not args.resource_migration:
-        parser.error("--confirm-keychain 须与 --resource-migration 一起使用")
+    if args.confirm_keychain and (not args.resource_migration or args.stable_vault):
+        parser.error("--confirm-keychain 只适用于旧版资源迁移验证")
     distribution = ROOT / ".build/sparkle-2.10.1/dist"
     binaries = distribution / "bin"
     framework = ROOT / ".build/KeyPort.app/Contents/Frameworks/Sparkle.framework"
@@ -286,9 +294,10 @@ def main():
         source = root / "Trial.swift"
         source.write_text(HARNESS)
         result = {"isolatedAppAndTestSigningKey": True, "launchFailureClassification": True}
-        if args.resource_migration:
+        if args.resource_migration or args.stable_vault:
             from update_resource_trial import ResourceContinuity
-            migration = ResourceContinuity(root / "migration-support", confirm_keychain=args.confirm_keychain)
+            migration = ResourceContinuity(root / "migration-support", confirm_keychain=args.confirm_keychain,
+                                           stable_public_key=public_key if args.stable_vault else None)
             migration_binary = root / "KeyPort"
             run("swiftc", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "-F", framework.parent, "-framework", "Sparkle",
                 "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",

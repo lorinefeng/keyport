@@ -29,12 +29,12 @@ mkdir -p "$frameworks" "$resources/ThirdParty/Sparkle"
 ditto "$sparkle/Sparkle.framework" "$frameworks/Sparkle.framework"
 cp "$sparkle/LICENSE" "$resources/ThirdParty/Sparkle/"
 sparkle_link=(-F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
-python3 - "$app" <<'PY'
+python3 - "$app" "${KEYPORT_STABLE_VAULT:-0}" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","25")
-version=os.environ.get("KEYPORT_VERSION","0.4.4")
+build=os.environ.get("KEYPORT_BUILD","26")
+version=os.environ.get("KEYPORT_VERSION","0.4.5")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion=os.environ["MACOSX_DEPLOYMENT_TARGET"],NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
@@ -43,6 +43,8 @@ assert len(base64.b64decode(public_key,validate=True)) == 32
 feed="https://github.com/lorinefeng/keyport/releases/latest/download/appcast.xml"
 info.update(SUFeedURL=feed,SUPublicEDKey=public_key,SUEnableAutomaticChecks=True,
             SUAllowsAutomaticUpdates=False,SUVerifyUpdateBeforeExtraction=True,SURequireSignedFeed=True)
+if sys.argv[2] == "1":
+    info["KeyPortStableVault"] = True
 (app/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
 agent=dict(Label=label,BundleProgram="Contents/MacOS/keyportd",MachServices={label+".public":True,label+".admin":True},RunAtLoad=True,KeepAlive=True,ProcessType="Background")
 (app/("Contents/Library/LaunchAgents/"+label+".plist")).write_bytes(plistlib.dumps(agent))
@@ -50,9 +52,31 @@ PY
 cd poc/native
 clang -O2 -c Network.c -o ../../.build/network.o
 common=(-target "$swift_target" -swift-version 5 -O -import-objc-header Bridge.h ../../.build/network.o "$root/.build/onecli-core/release/libkeyport_onecli.a" -lsqlite3 -lcurl)
-swiftc "${common[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift MediaTransfer.swift Provisioning.swift ResourceTransfer.swift CallReceipts.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
-swiftc -target "$swift_target" -swift-version 5 -O Wire.swift CLI.swift -o "$bin/keyport-cli"
-swiftc "${common[@]}" -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift -o "$bin/KeyPort"
+vault_sources=()
+if [ "${KEYPORT_STABLE_VAULT:-0}" = 1 ]; then
+  public_key=$(cat "$root/poc/release/update-public-key.txt")
+  test "$("$sparkle/bin/generate_keys" --account org.keyport.release -p)" = "$public_key"
+  printf 'let stableVaultPublicKey = "%s"\n' "$public_key" > "$staging/StableVaultKey.swift"
+  vault_sources=(-D KEYPORT_STABLE_VAULT VaultTransport.swift "$staging/StableVaultKey.swift")
+  if [ -n "${KEYPORT_VAULT_BINARY:-}" ]; then
+    cp "$KEYPORT_VAULT_BINARY" "$bin/keyport-vault"
+  else
+    swiftc -target "$swift_target" -swift-version 5 -O -whole-module-optimization -module-name KeyPortVault \
+      -D KEYPORT_VAULT_HELPER -Xlinker -no_uuid \
+      Wire.swift Store.swift VaultTransport.swift "$staging/StableVaultKey.swift" -o "$bin/keyport-vault"
+    codesign --force --sign - --identifier org.keyport.vault.v1 --options runtime "$bin/keyport-vault"
+  fi
+  codesign --verify --strict "$bin/keyport-vault"
+  if [ -f "$root/poc/release/vault-v1.sha256" ]; then
+    test "$(shasum -a 256 "$bin/keyport-vault" | awk '{print $1}')" = "$(cat "$root/poc/release/vault-v1.sha256")" || {
+      printf '%s\n' '钥匙串组件身份已变化。请通过 KEYPORT_VAULT_BINARY 提供原版组件。' >&2
+      exit 1
+    }
+  fi
+fi
+swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift MediaTransfer.swift Provisioning.swift ResourceTransfer.swift CallReceipts.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
+swiftc -target "$swift_target" -swift-version 5 -O ${vault_sources[@]+"${vault_sources[@]}"} Wire.swift CLI.swift -o "$bin/keyport-cli"
+swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift -o "$bin/KeyPort"
 cd ../..
 cp poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
@@ -83,6 +107,9 @@ if [ "$signing_identity" = - ]; then
   desktop_signing_options+=(--entitlements "$root/poc/release/development-entitlements.plist")
 fi
 codesign "${desktop_signing_options[@]}" "$app"
+if [ "${KEYPORT_STABLE_VAULT:-0}" = 1 ]; then
+  python3 poc/scripts/authorize_vault.py "$app" "$sparkle/bin/sign_update" org.keyport.release
+fi
 codesign --verify --deep --strict "$app"
 python3 poc/scripts/compatibility.py "$app"
 if [ -d "$output" ]; then mv "$output" "$staging/previous.app"; fi

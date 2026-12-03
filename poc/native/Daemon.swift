@@ -91,14 +91,30 @@ final class Service: NSObject, NSXPCListenerDelegate {
     static func main() throws {
         umask(0o077)
         signal(SIGPIPE,SIG_IGN)
+        #if KEYPORT_STABLE_VAULT
+        let authorization = try VaultAuthorization.load()
+        try VaultAuthorization.verifyProcess(getpid(),authorization.gateway)
+        let adminRequirement = VaultAuthorization.requirement(authorization.desktop)
+        #if KEYPORT_RESOURCE_TRIAL
+        let directory = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+        let service = label + "." + directory.deletingLastPathComponent().lastPathComponent
+        let trialLegacyVault = CommandLine.arguments.contains("--trial-legacy-vault")
+        let trialVault = trialLegacyVault ? Vault(service:service) : Vault(service:service,authorization:authorization)
+        let engine = try Engine(root:directory,service:service,credentialVault:trialVault)
+        #else
+        let engine = try Engine(credentialVault:Vault(service:label,authorization:authorization))
+        #endif
+        #else
         #if KEYPORT_RESOURCE_TRIAL
         let directory = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         let engine = try Engine(root:directory,service:label + "." + directory.deletingLastPathComponent().lastPathComponent)
         #else
         let engine = try Engine()
         #endif
+        let adminRequirement = try signingRequirement(macDir.appendingPathComponent("KeyPort"))
+        #endif
         let user = NSXPCListener(machServiceName:label + ".public"), admin = NSXPCListener(machServiceName:label + ".admin")
-        admin.setConnectionCodeSigningRequirement(try signingRequirement(macDir.appendingPathComponent("KeyPort")))
+        admin.setConnectionCodeSigningRequirement(adminRequirement)
         let desktopWake = ProvisionDesktopWake()
         let dispatcher = GatewayDispatch(engine,wakeDesktop:desktopWake.signal)
         let publicService = Service(dispatcher,false), adminService = Service(dispatcher,true)

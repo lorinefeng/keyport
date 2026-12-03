@@ -31,16 +31,18 @@ python3 poc/scripts/disk_image.py --verify-image "$dmg" --archive "$zip"
 Sparkle 2.10.1 按官方归档 SHA-256 固定。应用内置发布公钥和 GitHub Appcast 地址。启动时只检查版本，点击下载图标后才开始安装。Sparkle 验证更新清单与 ZIP 签名，先校验再解包。进入重启前，网关等待已接受的调用处理完成，再停止后台进程。新应用恢复原已启用的后台项。
 
 ```sh
-bash poc/scripts/verify.sh
+KEYPORT_STABLE_VAULT=1 bash poc/scripts/verify.sh
 bash poc/scripts/candidate.sh
 python3 poc/scripts/disk_image.py
-python3 poc/tests/update_trial.py --evidence .build/update-trial.json
+python3 poc/tests/update_trial.py --stable-vault --evidence .build/stable-vault-upgrade.json
 bash poc/scripts/release.sh
 ```
 
 发布脚本复制候选 ZIP 和 DMG，重新核对校验和、构建号和包内签名文件，再用本机钥匙串中的 `org.keyport.release` 为原 ZIP 和 Appcast 生成签名。发布公钥须与应用内置公钥一致。发布验收和 GitHub 发布使用输出目录中的同一份 DMG 和 ZIP，以文件 SHA-256 对照验收回执。版本号与构建号递增，发布后核对 `releases/latest/download/appcast.xml` 和资产校验和。维护者应按组织约定备份更新签名身份。[Sparkle 发布说明](https://sparkle-project.org/documentation/publishing/)
 
-ad-hoc 开发预览的桌面进程使用单独的库加载权利以载入随包的 Sparkle。网关、CLI 和 Developer ID 应用继续启用库校验。开发包重签后，macOS 可能要求恢复此前钥匙串授权。[Apple 库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
+公开开发预览在钥匙串中使用固定的 `keyport-vault` 组件。构建时核对 `poc/release/vault-v1.sha256`。如果当前编译器产出不同字节，使用 `KEYPORT_VAULT_BINARY` 指向以前验收过的同一组件。发布签名同时核准该组件、网关和桌面的代码摘要，组件仅通过私有进程管道和当前签名网关交换凭证。该授权随 `keyportd` 扩展属性进入 ZIP 和 DMG，打包时核对复制后的属性。Apple 对 ad-hoc 和普通自签名程序按代码摘要划分钥匙串访问，所以只更新桌面或网关时应复用同一组件。 [Apple Security 源码](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/clientid.cpp)
+
+ad-hoc 开发预览的桌面进程使用单独的库加载权利以载入随包的 Sparkle。网关、CLI、钥匙串组件和 Developer ID 应用继续启用库校验。 [Apple 库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)
 
 ## Developer ID 签名
 

@@ -107,6 +107,7 @@ private struct ActionIcon: View {
     @Published var agentNotes = [String:String]()
     @Published var syncing = Set<String>()
     private var gatewayTimer: Timer?
+    private var gatewayRetry: Task<Void,Never>?
     private var fetching = false
     private var rejectedProbes = 0
     private var failedProbes = 0
@@ -131,9 +132,22 @@ private struct ActionIcon: View {
     func refresh() {
         guard !fetching, !configuringGateway, !restoringKeychain,
               !KeyPortUpdates.shared.terminatingForUpdate else { return }
+        gatewayRetry?.cancel()
+        gatewayRetry = nil
         fetching = true
+        let connecting = !online
         DispatchQueue.global().async {
-            let result = Result { try rpc(["action":"overview"],admin:true) }
+            let result = Result {
+                if connecting {
+                    let registration = GatewayRegistration.current
+                    switch registration {
+                    case .notRegistered,.notDiscovered,.notFound,.requiresApproval:
+                        throw registration.connectionFailure
+                    default: break
+                    }
+                }
+                return try rpc(["action":"overview","omitAudit":true],admin:true)
+            }
             let unavailable: GatewayRegistration?
             switch result {
             case .success: unavailable = nil
@@ -149,6 +163,7 @@ private struct ActionIcon: View {
                     self.failedProbes += 1
                     self.rejectedProbes = unavailable == .registered && rejected ? self.rejectedProbes + 1 : 0
                     self.recoverGateway()
+                    self.scheduleGatewayRetry()
                     return
                 }
                 guard case .success(let value) = result else { return }
@@ -184,13 +199,43 @@ private struct ActionIcon: View {
         }
     }
     func restoreCredentialAccess(_ uri: String, done: @escaping (Bool) -> Void = { _ in }) {
-        guard !restoringKeychain else { return }
+        restoreSavedResources([uri],done:done)
+    }
+    func restoreSavedResources(_ uris: [String], done: @escaping (Bool) -> Void = { _ in }) {
+        guard !restoringKeychain, !uris.isEmpty else { return }
         restoringKeychain = true
-        note = "正在恢复钥匙串访问。请查看 macOS 的钥匙串提示。"
-        send(["action":"restoreCredentialAccess","uri":uri]) { ok in
-            self.restoringKeychain = false
-            self.refresh()
-            done(ok)
+        note = "正在恢复已保存的资源。请查看系统钥匙串提示。"
+        func restore(_ index: Int) {
+            request(["action":"restoreCredentialAccess","uri":uris[index]]) { result in
+                let remaining = uris.count - index - 1
+                switch result {
+                case .success where remaining > 0:
+                    self.note = "已恢复 \(index + 1) 个资源，正在恢复其余资源"
+                    restore(index + 1)
+                case .success:
+                    self.note = "已恢复 \(uris.count) 个已保存的资源"
+                    self.restoringKeychain = false
+                    self.refresh()
+                    done(true)
+                case .failure(let error):
+                    let reason = (error as? Failure)?.message ?? "无法恢复钥匙串访问"
+                    self.note = index > 0 ? "已恢复 \(index) 个资源。\(reason)" : reason
+                    self.restoringKeychain = false
+                    self.refresh()
+                    done(false)
+                }
+            }
+        }
+        restore(0)
+    }
+    private func scheduleGatewayRetry() {
+        guard !configuringGateway, failedProbes < 5,
+              gatewayRegistration == .registered || gatewayRegistration == .notDiscovered else { return }
+        let delay = UInt64(250_000_000) * UInt64(1 << max(0,failedProbes - 1))
+        gatewayRetry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds:delay)
+            guard !Task.isCancelled else { return }
+            self?.refresh()
         }
     }
     private func recoverGateway() {
@@ -212,13 +257,15 @@ private struct ActionIcon: View {
                 case .notRegistered, .notDiscovered:
                     GatewayLaunchRepair.refreshBundleRegistration()
                     try service.register()
+                    GatewayLaunchRepair.startRegisteredJob()
                 case .registered where registered:
                     if GatewayLaunchRepair.removeStaleJob() {
                         reprobeDelay = 1
                         break
                     }
+                    GatewayLaunchRepair.startRegisteredJob()
                     // 单纯超时可能是网关繁忙。只有确认启动失败或握手拒绝才撤销登记。
-                    guard rejected, case .failure(let failure) = Result(catching: { try rpc(["action":"overview"],admin:true) }),
+                    guard rejected, case .failure(let failure) = Result(catching: { try rpc(["action":"overview","omitAudit":true],admin:true) }),
                           (failure as? Failure)?.transportRejected == true,
                           GatewayRegistration(service.status) == .registered else { break }
                     try service.unregister()
@@ -1143,12 +1190,14 @@ private struct ResourceImportPreview: Identifiable {
                     Text(model.status).foregroundStyle(.secondary)
                 }.padding(.vertical,12)
             } else {
-            if model.online, let resource = needsRecovery.first, let uri = resource["uri"] as? String {
+            if model.online, !needsRecovery.isEmpty {
                 panel {
                     HStack(spacing:12) {
                         Label("\(needsRecovery.count) 个资源需要恢复钥匙串访问",systemImage:"key")
                         Spacer()
-                        Button("查看资源") { setResourceEditor(CatalogEntry(uri:uri,value:resource)) }
+                        Button(model.restoringKeychain ? "正在恢复…" : "恢复已保存资源") {
+                            model.restoreSavedResources(needsRecovery.compactMap { $0["uri"] as? String })
+                        }.disabled(model.restoringKeychain)
                     }.font(.callout)
                 }
             }

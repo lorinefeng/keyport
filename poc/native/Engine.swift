@@ -36,13 +36,13 @@ final class Engine {
     let queue = DispatchQueue(label: "org.keyport.decision")
     var nextHistoryMaintenance = 0
     let fixtureResource: Object = ["uri":demoURI,"provider":"fixture","origin":"本机独立 HTTP 测试服务","path":"/studio","operation":"inspect","docs":"随应用提供的合成工作室目录"]
-    init(root: URL = home, service: String = label, provisionTime: @escaping () -> Int = now,
+    init(root: URL = home, service: String = label, credentialVault: Vault? = nil, provisionTime: @escaping () -> Int = now,
          transport: @escaping Transport = request) throws {
         self.transport = transport
         self.provisionTime = provisionTime
         self.root = root
         db = try Store(root)
-        vault = Vault(service: service)
+        vault = credentialVault ?? Vault(service:service)
         let paths = [macDir.appendingPathComponent("keyport-node").path,"/opt/homebrew/bin/node","/usr/local/bin/node"]
         guard let path = paths.first(where: { FileManager.default.isExecutableFile(atPath:$0) }) else { throw Failure("PoC 需要本机 Node 22.20 或更高版本") }
         runtime = URL(fileURLWithPath:path).resolvingSymlinksInPath()
@@ -962,7 +962,9 @@ final class Engine {
                 return display
             }
             let catalog = try activeResources().map { try info($0,includeConfiguration:true) }
-            return ["catalog":["resources":catalog],"pending":try db.all("pending"),"grants":grants,"audit":try db.recentAudit()]
+            var response: Object = ["catalog":["resources":catalog],"pending":try db.all("pending"),"grants":grants]
+            if m["omitAudit"] as? Bool != true { response["audit"] = try db.recentAudit() }
+            return response
         case "recover":
             let id = try field(m,"id")
             guard let grant = try db.get("grant",id) else { throw Failure("原授权不存在") }

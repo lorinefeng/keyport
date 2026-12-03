@@ -173,9 +173,14 @@ func upstreamHTTPFailure(_ status: Int) -> Failure {
     }
 }
 func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? = nil) throws -> Object {
+    #if KEYPORT_STABLE_VAULT
+    let authorization = try VaultAuthorization.load()
+    let requirement = VaultAuthorization.requirement(authorization.gateway)
+    #else
     guard let requirement = try? signingRequirement(macDir.appendingPathComponent("keyportd")) else {
         throw GatewayRegistration.notFound.connectionFailure
     }
+    #endif
     let c = NSXPCConnection(machServiceName: label + (admin ? ".admin" : ".public"))
     c.remoteObjectInterface = NSXPCInterface(with: KPChannel.self)
     c.setCodeSigningRequirement(requirement)

@@ -25,7 +25,7 @@ from upgrade import checked, exchange, sha256
 class ResourceContinuity:
     """每次运行只操作随机命名的 LaunchAgent、钥匙串服务和临时目录。"""
 
-    def __init__(self, root, *, confirm_keychain=False):
+    def __init__(self, root, *, confirm_keychain=False, stable_public_key=None):
         self.root = root
         root.mkdir()
         self.label = "org.keyport.update-trial.gateway." + uuid4().hex[:12]
@@ -39,6 +39,11 @@ class ResourceContinuity:
         self.server = None
         self.registered = False
         self.confirm_keychain = confirm_keychain
+        self.stable = stable_public_key is not None
+        self.key_source = root / "StableVaultKey.swift"
+        if self.stable:
+            self.key_source.write_text(f'let stableVaultPublicKey = "{stable_public_key}"\n')
+        self.helper = None
         self.previous, _ = self.compile_gateway(previous=True)
         self.current, self.current_wire = self.compile_gateway(previous=False)
 
@@ -49,12 +54,15 @@ class ResourceContinuity:
         destination.mkdir()
         common = ["Wire","Catalog","Resources","Manifest","ManifestHTTP","Provisioning","Usage","Streaming",
                   "Store","Video","Engine","Grants","GatewayDispatch","Daemon"]
-        if not previous:
+        historical = previous and not self.stable
+        if not historical:
             common += ["MediaTransfer", "ResourceTransfer", "CallReceipts"]
+        if self.stable:
+            common += ["VaultTransport"]
         for name in [*(name + ".swift" for name in common), "CLI.swift", "Bridge.h", "Network.c"]:
             relative = "poc/native/" + name
             raw = (subprocess.check_output(["git","show",RELEASE + ":" + relative],cwd=ROOT)
-                   if previous else (ROOT / relative).read_bytes())
+                   if historical else (ROOT / relative).read_bytes())
             if name == "Wire.swift":
                 raw = raw.replace(b"org.keyport.poc.gateway.resource-trial",self.label.encode())
             (source / name).write_bytes(raw)
@@ -62,19 +70,32 @@ class ResourceContinuity:
         network = source / "network.o"
         checked("clang","-O2","-c",source / "Network.c","-o",network)
         swift = ["swiftc","-O","-swift-version","5","-D","KEYPORT_RESOURCE_TRIAL"]
+        flags = ["-D", "KEYPORT_STABLE_VAULT", self.key_source] if self.stable else []
         checked(*swift,"-import-objc-header",source / "Bridge.h",network,
                 BUILD / "onecli-core/release/libkeyport_onecli.a","-lcurl","-lsqlite3",
-                *(source / (name + ".swift") for name in common),"-o",destination / "keyportd")
+                *flags,*(source / (name + ".swift") for name in common),"-o",destination / "keyportd")
         checked(*swift,source / "Wire.swift",source / "CLI.swift","-o",destination / "keyport-cli")
         for name in ("keyportd","keyport-cli"):
-            checked("codesign","--force","--sign","-","--options","runtime",destination / name)
+            identifier = self.label + f".{name}.{'old' if previous else 'new'}"
+            checked("codesign","--force","--sign","-","--options","runtime","--identifier",identifier,destination / name)
         shutil.copy2(BUILD / "KeyPort.app/Contents/MacOS/keyport-node", destination / "keyport-node")
+        if self.stable:
+            local_helper = destination / "keyport-vault"
+            if self.helper is None:
+                checked(*swift,"-D","KEYPORT_VAULT_HELPER",source / "Wire.swift",source / "Store.swift",
+                        source / "VaultTransport.swift",self.key_source,"-o",local_helper)
+                checked("codesign","--force","--sign","-","--options","runtime",local_helper)
+                self.helper = local_helper
+            else:
+                shutil.copy2(self.helper,local_helper)
         return destination, source / "Wire.swift"
 
-    def start_gateway(self, app):
+    def start_gateway(self, app, *, legacy_vault=False):
         self.stop_gateway()
+        started = monotonic()
         self.job.write_bytes(plistlib.dumps({"Label":self.label,"KeepAlive":True,"RunAtLoad":True,
-            "ProgramArguments":[str(app / "Contents/MacOS/keyportd"),str(self.store)],
+            "ProgramArguments":[str(app / "Contents/MacOS/keyportd"),str(self.store)]
+                + (["--trial-legacy-vault"] if legacy_vault else []),
             "MachServices":{self.label + ".public":True,self.label + ".admin":True}}))
         checked("launchctl","bootstrap",DOMAIN,self.job)
         self.registered = True
@@ -83,7 +104,7 @@ class ResourceContinuity:
             result = self.invoke_process(app,["list"])
             if result.returncode == 0:
                 assert isinstance(json.loads(result.stdout).get("resources"),list)
-                return
+                return round(monotonic() - started,3)
             sleep(0.1)
         raise RuntimeError("隔离网关启动后未能列出资源")
 
@@ -138,13 +159,22 @@ class ResourceContinuity:
         self.serve()
         self.old_gateway_hash = sha256(app / "Contents/MacOS/keyportd")
         checked("/usr/bin/ditto",app,self.original_app)
-        self.start_gateway(app)
+        self.start_gateway(app,legacy_vault=self.stable)
+        if self.stable:
+            helper = app / "Contents/MacOS/keyport-vault"
+            assert sha256(helper) == sha256(self.helper)
+            untrusted = subprocess.run([helper],input='{"action":"read","account":"test"}\n',
+                                       capture_output=True,text=True,timeout=8)
+            assert untrusted.returncode == 1 and untrusted.stdout == ""
         created = self.admin(app,"add",provider="openai-compatible",slug="upgrade-fixture",
                              origin=f"http://127.0.0.1:{self.server.server_port}/v1",secret=self.secret)
         assert created["uri"] == self.uri
         self.expires = int(time()) + 3600
         self.admin(app,"access",uri=self.uri,enabled=True,
                    options={"operations":["chat"],"dailyLimit":4,"expiresAt":self.expires})
+        if self.stable:
+            # 同一测试身份先建立旧条目，再模拟系统已允许新版读取这些条目。
+            self.start_gateway(app)
         self.verify_scope(app)
         self.verify_call(app)
 
@@ -154,6 +184,9 @@ class ResourceContinuity:
     def verify_call(self, app):
         expected = len(self.calls) + 1
         result = self.request(app)
+        if self.stable:
+            assert result.returncode == 0, result.stderr
+            assert sha256(app / "Contents/MacOS/keyport-vault") == sha256(self.helper)
         assert result.returncode == 0, json.loads(result.stderr).get("code")
         assert json.loads(result.stdout)["text"] == f"合成回执 {expected}" and len(self.calls) == expected
         assert self.secret not in result.stdout
@@ -175,9 +208,12 @@ class ResourceContinuity:
         assert interrupted and len(self.calls) == 2
         new_hash = sha256(app / "Contents/MacOS/keyportd")
         assert new_hash != self.old_gateway_hash, "Sparkle 安装后网关仍是旧签名"
-        self.start_gateway(app)
+        reconnect = self.start_gateway(app)
         before = len(self.calls)
         result = self.request(app)
+        if self.stable:
+            assert sha256(app / "Contents/MacOS/keyport-vault") == sha256(self.helper)
+            assert result.returncode == 0, result.stderr
         recovery = False
         confirmed = False
         if result.returncode == 0:
@@ -216,12 +252,22 @@ class ResourceContinuity:
         rejected = self.request(app)
         assert rejected.returncode != 0 and json.loads(rejected.stderr)["code"] == "quota_exceeded"
         assert len(self.calls) == 4
-        return {"previousSourceCommit":RELEASE,"sparkleChangedGateway":True,"interruptedOldResourceCallable":True,
+        if self.stable:
+            self.admin(app,"access",uri=self.uri,enabled=False)
+            self.start_gateway(app)
+            assert not [row for row in self.cli(app,"describe",self.uri)["operations"] if row["authorization"] == "authorized"]
+            self.admin(app,"retire",uri=self.uri)
+            self.start_gateway(app)
+            assert self.invoke_process(app,["describe",self.uri]).returncode != 0
+        return {"previousSourceCommit":None if self.stable else RELEASE,"sparkleChangedGateway":True,"interruptedOldResourceCallable":True,
                 "sameURICallAfterReplacement":not recovery or confirmed,"explicitKeychainRecoveryRequired":recovery,
                 "keychainRecoveryConfirmed":confirmed,
                 "gatewayFlaggedAffectedResource":recovery,"blockedEditPreservedResource":recovery,
                 "originalAuthorizationAndQuotaAfterRollback":True,
-                "outboundCalls":len(self.calls),"observedQuotaRejection":True}
+                "outboundCalls":len(self.calls),"observedQuotaRejection":True,"isolatedReconnectSeconds":reconnect,
+                **({"stableHelperUnchanged":True,"legacyEntriesMigratedUnderExistingPermission":True,
+                    "rejectedUnauthenticatedHelperCaller":True,
+                    "revocationSurvivedRestart":True,"retirementSurvivedRestart":True} if self.stable else {})}
 
     def close(self):
         try:
@@ -231,6 +277,9 @@ class ResourceContinuity:
             assert re.fullmatch(r"org\.keyport\.update-trial\.gateway\.[0-9a-f]{12}\.migration-support",self.service)
             while subprocess.run(["security","delete-generic-password","-s",self.service],capture_output=True).returncode == 0:
                 pass
+            if self.stable:
+                while subprocess.run(["security","delete-generic-password","-s",self.label + ".vault-v1"],capture_output=True).returncode == 0:
+                    pass
             if self.server:
                 self.server.shutdown()
                 self.server.server_close()

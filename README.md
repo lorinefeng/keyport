@@ -14,7 +14,7 @@ KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己�
 
 ## 支持哪些 Mac？要付费吗？
 
-GitHub 上的开发预览版面向 **Apple Silicon（M 系列）**。v0.4.4 已在 **macOS 26 和 27** 从同一份 DMG 完成首次安装、Agent 同步和本机调用。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。 [安装验收](docs/evidence/build-25-hosted-release.json)
+GitHub 上的开发预览版面向 **Apple Silicon（M 系列）**。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。v0.4.5 起，网关更新会沿用已迁移的凭证和授权。 [升级验收](docs/evidence/build-26-stable-vault-upgrade.json)
 
 **KeyPort 本身完全免费，采用 MIT 许可证，无需注册账号。** 外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
 
@@ -30,7 +30,7 @@ GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次�
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.4.4-macOS-arm64-development.dmg'
+dmg='KeyPort-0.4.5-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 

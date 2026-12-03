@@ -2,7 +2,7 @@
 
 ## 安装和使用
 
-v0.4.4 开发预览适用于 Apple Silicon Mac，发布包已在 macOS 26 和 27 复验首次启动和 Agent 接入。将 `KeyPort.app` 放到 `~/Applications` 或 `/Applications`，只保留一个安装路径。打开后，KeyPort 会自动连接后台服务。如系统要求批准，到「系统设置 → 通用 → 登录项与扩展」允许 KeyPort。 [安装验收](evidence/build-25-hosted-release.json)
+开发预览适用于 Apple Silicon Mac。将 `KeyPort.app` 放到 `~/Applications` 或 `/Applications`，只保留一个安装路径。打开后，KeyPort 会自动连接后台服务。如系统要求批准，到「系统设置 → 通用 → 登录项与扩展」允许 KeyPort。 [安装和升级验收](validation.md)
 
 使用 DMG 时，挂载后将应用拖到 Applications 快捷方式，或者复制到先前使用的安装路径，再从该路径打开。签名与公证的发行流程见[macOS 分发与公证](distribution.md)。
 
@@ -58,7 +58,7 @@ python3 poc/scripts/upgrade.py .build/candidate/KeyPort-0.1.0-macOS-arm64.zip
 launchctl bootout "gui/$(id -u)/org.keyport.poc.gateway"
 ```
 
-ad-hoc 更新会改变代码身份。macOS 拒绝新版网关访问旧条目时，在资源编辑栏选择「恢复钥匙串访问」。系统若提供「始终允许」，可选择它以便网关在后台继续读取。KeyPort 会复查资源凭证与原有直接授权能否后台读取，并保留 URI、操作范围和用量。每个受保护条目由系统单独处理。 [Apple 钥匙串访问说明](https://support.apple.com/en-gb/guide/mac-help/kychn002/26/mac/26)
+从 v0.4.4 或更早的开发预览升级时，macOS 可能要求当前网关重新读取旧钥匙串条目。出现提示时，可在「资源」页选择「恢复已保存资源」，按系统提示处理。资源引用、授权和已有用量会原样迁入固定的钥匙串组件。后续使用同一组件的更新会继续用这份凭证。 [Apple 钥匙串访问说明](https://support.apple.com/en-gb/guide/mac-help/kychn002/26/mac/26)
 
 条目缺失时使用「更新凭证」，按需重新设置授权。旧版批准的固定程序使用独立钥匙串条目，升级后如受系统限制，需在桌面重新批准所需程序。
 

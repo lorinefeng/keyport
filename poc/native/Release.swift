@@ -77,6 +77,18 @@ enum GatewayLaunchRepair {
         return isStaleJob(output,bundleID:id)
     }
 
+    static func startRegisteredJob() {
+        guard GatewayRegistration.current == .registered, let id = Bundle.main.bundleIdentifier,
+              let (code, output) = launchctl(["print",target]), code == 0 else { return }
+        let properties = output.split(separator:"\n").filter { $0.hasPrefix("\t") && !$0.hasPrefix("\t\t") }
+        guard properties.contains("\tmanaged_by = com.apple.xpc.ServiceManagement"),
+              properties.contains(Substring("\tparent bundle identifier = " + id)),
+              properties.contains(where:{ $0.hasPrefix("\tprogram identifier = Contents/MacOS/keyportd (") }),
+              properties.contains("\tactive count = 0"),
+              !properties.contains(where:{ $0.hasPrefix("\tpid = ") }) else { return }
+        _ = launchctl(["kickstart",target])
+    }
+
     static func refreshBundleRegistration() {
         _ = LSRegisterURL(Bundle.main.bundleURL as CFURL,true)
     }

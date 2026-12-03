@@ -6,6 +6,13 @@ app="$PWD/.build/KeyPort.app"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")
 expected_key=$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$app/Contents/Info.plist")
+stable_vault=$(/usr/libexec/PlistBuddy -c 'Print KeyPortStableVault' "$app/Contents/Info.plist" 2>/dev/null || true)
+if [ "$build" -gt 25 ] && [ "$stable_vault" != true ]; then
+  if ! codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app/Contents/MacOS/keyportd" 2>/dev/null; then
+    printf '%s\n' '开发预览的公开更新需使用 KEYPORT_STABLE_VAULT=1 构建，以保持钥匙串身份。' >&2
+    exit 1
+  fi
+fi
 sparkle=$(bash poc/scripts/sparkle.sh)
 account=org.keyport.release
 test "$("$sparkle/bin/generate_keys" --account "$account" -p)" = "$expected_key"
@@ -35,16 +42,19 @@ ln "$staging/$archive" "$staging/feed/$archive"
 "$sparkle/bin/generate_appcast" --account "$account" --maximum-deltas 0 \
     --download-url-prefix "$prefix" --link "https://github.com/lorinefeng/keyport/releases" "$staging/feed"
 mv "$staging/feed/appcast.xml" "$staging/appcast.xml"
-python3 - "$staging" "$prefix" "$archive" "$build" "$(cat poc/release/minimum-macos.txt)" <<'PY'
+python3 - "$staging" "$prefix" "$archive" "$build" "$(cat poc/release/minimum-macos.txt)" "$stable_vault" <<'PY'
 import json
 from pathlib import Path
 import re
 import sys
 import xml.etree.ElementTree as ET
 
-folder, prefix, archive, build, minimum = sys.argv[1:]
+folder, prefix, archive, build, minimum, stable_vault = sys.argv[1:]
 folder = Path(folder)
-assert str(json.loads((folder / "package-verification.json").read_text())["build"]) == build, "候选包构建号与当前应用不一致"
+verification = json.loads((folder / "package-verification.json").read_text())
+assert str(verification["build"]) == build, "候选包构建号与当前应用不一致"
+if stable_vault == "true":
+    assert verification["runtimeFromCopiedApp"].get("stableVaultAuthorizationPresent"), "候选包缺少固定钥匙串授权"
 appcast = (folder / "appcast.xml").read_text()
 ns = {"sparkle": "http://www.andymatuschak.org/xml-namespaces/sparkle"}
 channel = ET.fromstring(appcast).find("channel")
