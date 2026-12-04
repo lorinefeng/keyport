@@ -317,7 +317,7 @@ extension Engine {
         try require(requiresStoredCredential(prior),"此资源不需要凭证")
         let secret = try normalizedSecret(input,resource:prior)
         _ = try authHeader(prior,secret)
-        let policy = try accessPolicy(prior)
+        let policy = try policyForCredentialReplacement(prior,input)
         let updated = try saveManifestUpdate(prior,prior:prior,secret:secret,policy:policy) {
             try db.put("presentation",uri,[ "displayName":name.isEmpty ? manifestDisplayName(prior) : name])
         }

@@ -54,7 +54,12 @@ folder = Path(folder)
 verification = json.loads((folder / "package-verification.json").read_text())
 assert str(verification["build"]) == build, "候选包构建号与当前应用不一致"
 if stable_vault == "true":
-    assert verification["runtimeFromCopiedApp"].get("stableVaultAuthorizationPresent"), "候选包缺少固定钥匙串授权"
+    assert verification["runtimeFromCopiedApp"].get("stableVaultStarted"), "候选包的固定钥匙串组件未通过启动测试"
+    if int(build) >= 30:
+        runtime = verification["runtimeFromCopiedApp"]
+        assert runtime.get("stableGatewayLauncherStarted"), "候选包的固定启动组件未通过测试"
+        pinned_launcher = Path("poc/release/gateway-launcher-v1.sha256").read_text().strip()
+        assert runtime["stableGatewayLauncherSHA256"] == pinned_launcher, "候选包的固定启动组件身份已变化"
 appcast = (folder / "appcast.xml").read_text()
 ns = {"sparkle": "http://www.andymatuschak.org/xml-namespaces/sparkle"}
 channel = ET.fromstring(appcast).find("channel")

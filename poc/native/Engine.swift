@@ -121,7 +121,15 @@ final class Engine {
         let policy = (try? policyResult.get()) ?? nil
         let authorized = policy.map(accessOperations) ?? []
         let enabled = !authorized.isEmpty && (policy?["expiresAt"] as? Int ?? Int.max) > now()
-        d["access"] = uri == demoURI || enabled ? "localAgents" : "approval"
+        var storageError: Failure?
+        if case .failure(let error) = policyResult { storageError = error as? Failure }
+        let lockedPolicy = storageError.map(isUnreadableLegacyAuthorization) ?? false
+        if includeConfiguration, r["credentialRef"] is String {
+            do { _ = try credential(r) }
+            catch { if storageError == nil { storageError = error as? Failure } }
+        }
+        let unavailable = storageError != nil
+        d["access"] = unavailable ? "unavailable" : uri == demoURI || enabled ? "localAgents" : "approval"
         d["contractVersion"] = 1
         if r["discoverModels"] as? Bool == true {
             let proof = try db.get("model-discovery",uri)
@@ -130,7 +138,7 @@ final class Engine {
         d["operations"] = (d["operations"] as? [Object] ?? []).map { operation -> Object in
             var value = operationContract(operation)
             let name = operation["name"] as? String
-            value["authorization"] = uri == demoURI || (enabled && authorized.contains { $0["name"] as? String == name }) ? "authorized" : "approval"
+            value["authorization"] = unavailable ? "unavailable" : uri == demoURI || (enabled && authorized.contains { $0["name"] as? String == name }) ? "authorized" : "approval"
             if name == "createVideo" { value["resultOperation"] = "getVideo" }
             if name == "chatStream" { value["responseMode"] = "stream" }
             if d["discoveryStatus"] as? String == "pending", ["chat","chatStream"].contains(name ?? "") {
@@ -147,15 +155,8 @@ final class Engine {
             d["connectionURL"] = (r["origin"] as? String ?? "") + (r["path"] as? String ?? "")
             d["allowsAddressEdit"] = usesCustomURL(r["provider"] as? String ?? "") || ModelWire.forResource(r) != nil
             d["configurationRevision"] = digest(try bytes(r))
-            if case .failure(let error) = policyResult, (error as? Failure)?.code == "keychain_access_denied" {
-                d["accessNeedsRecovery"] = true
-            }
-            if d["accessNeedsRecovery"] == nil, d["hasCredential"] as? Bool == true {
-                do { _ = try credential(r) }
-                catch let error as Failure where error.code == "keychain_access_denied" {
-                    d["accessNeedsRecovery"] = true
-                } catch { }
-            }
+            d["accessNeedsRecovery"] = storageError?.code == "keychain_access_denied"
+            if lockedPolicy { d["lockedAuthorizationRevision"] = try accessRevision(uri) }
             if let policy, !authorized.isEmpty {
                 var settings: Object = ["operations":authorized.compactMap { $0["name"] as? String }]
                 settings["expiresAt"] = policy["expiresAt"]
@@ -230,6 +231,26 @@ final class Engine {
         let policy = try decode(vault.read(field(entry,"seal")))
         try require(try field(policy,"resourceHash") == digest(bytes(r)), "资源绑定发生变化，请重新授权")
         return policy
+    }
+    private func isUnreadableLegacyAuthorization(_ error: Failure) -> Bool {
+        ["keychain_access_denied","keychain_item_missing"].contains(error.code)
+    }
+    private func accessRevision(_ uri: String) throws -> String? {
+        guard let entry = try db.get("access",uri) else { return nil }
+        return digest(try bytes(entry))
+    }
+    func policyForCredentialReplacement(_ prior: Object,_ input: Object) throws -> Object? {
+        let authorization = input["replacementAuthorization"] as? Object
+        if let authorization {
+            let revision = try field(authorization,"revision")
+            try require(try accessRevision(field(prior,"uri")) == revision,"授权已变化，请刷新后再保存")
+        }
+        do { return try accessPolicy(prior) }
+        catch let error as Failure where isUnreadableLegacyAuthorization(error) {
+            guard let options = authorization?["options"] as? Object else { throw error }
+            try require(!trimmed(input["secret"] as? String ?? "").isEmpty,"请在同一次保存中录入 API Key")
+            return try localAccessPolicy(prior,options:options)
+        }
     }
     private func accessOperations(_ policy: Object) -> [Object] {
         switch policy["version"] as? Int ?? 1 {
@@ -366,7 +387,7 @@ final class Engine {
         if let prior {
             if addressChanged || operationsChanged || authenticationChanged {
                 policy = m["localAccess"] as? Bool == true ? try localAccessPolicy(r,options:m["options"] as? Object) : nil
-            } else if m["localAccess"] as? Bool != false, var saved = try accessPolicy(prior) {
+            } else if m["localAccess"] as? Bool != false, var saved = try policyForCredentialReplacement(prior,m) {
                 let operations = accessOperations(saved).filter { $0["name"] as? String != "createVideo" }
                 saved.removeValue(forKey:"operations")
                 saved["version"] = saved["tokenLimit"] == nil ? 3 : 4
@@ -492,7 +513,7 @@ final class Engine {
         try require((minimumLength...4096).contains(secret.utf8.count) && secret.utf8.allSatisfy { $0 >= 33 && $0 < 127 }, "凭证长度或格式无效")
         return secret
     }
-    func testConnection(_ input: Object) throws -> Object {
+    func prepareConnectionTest(_ input: Object) throws -> () throws -> Object {
         let saved = try (input["uri"] as? String).map { try self.resource($0) }
         if let saved, saved["provider"] as? String == manifestProvider {
             throw Failure("请调用 Manifest 已声明的操作验证连接",code:"unsupported_capability")
@@ -501,8 +522,11 @@ final class Engine {
         let resource = try saved.map { try connectionDraft($0,input) } ??
             (usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String))
         if provider == "quickchart" {
-            _ = try fetch(field(resource,"origin") + "/qr?text=KeyPort")
-            return ["message":"连接成功"]
+            let url = try field(resource,"origin") + "/qr?text=KeyPort"
+            return { [self] in
+                _ = try fetch(url)
+                return ["message":"连接成功"]
+            }
         }
         let secret: String
         if resource["authKind"] as? String == "none" {
@@ -512,6 +536,9 @@ final class Engine {
         } else {
             secret = try importCredential(input.merging(["action":"add"]){ _, new in new },resource).secret
         }
+        return { [self] in try performConnectionTest(resource,provider:provider,secret:secret) }
+    }
+    private func performConnectionTest(_ resource: Object, provider: String, secret: String) throws -> Object {
         if provider == "vidu" {
             _ = try upstreamJSON(resource,path:"/ent/v2/tasks",secret:secret,query:[URLQueryItem(name:"pager.pagesz",value:"1")])
             return ["message":"连接成功"]
@@ -894,8 +921,8 @@ final class Engine {
         case "result":
             let id = try field(m,"ticket")
             return try db.get("result",id) ?? ["state":"pending_or_unknown"]
-        case "calls": return try listReceipts(m)
-        case "callStatus": return try readReceipt(m)
+        case "calls": return try db.listReceipts(m)
+        case "callStatus": return try db.readReceipt(m)
         case "refreshCall": return try requestTaskRefresh(m)
         case "doctor":
             if m["uri"] == nil || uri == demoURI { return try prepareDoctor().perform() }
@@ -920,19 +947,22 @@ final class Engine {
         case "editResource" where m["provider"] as? String == manifestProvider:
             return try editManifestResource(m)
         case "add","replace","editResource": return try add(m)
-        case "testConnection": return try testConnection(m)
+        case "testConnection": return try prepareConnectionTest(m)()
         case "resourceUsage":
             try require(uri == demoURI ? !db.demoHidden() : db.get("resource",uri) != nil,"资源不存在")
             return try db.usage(uri)
         case "usageDashboard": return try db.usageDashboard(m)
+        case "generationDashboard": return try db.generationDashboard(m)
+        case "archiveGeneration": return try db.archiveGenerationReceipts(field(m,"uri"))
+        case "restoreGeneration":
+            return try db.restoreGenerationReceipts(field(m,"uri"),batch:m["batch"] as? String,receipt:m["receiptID"] as? String)
+        case "trashGenerationAsset": return try trashGenerationAsset(m)
         case "restoreCredentialAccess":
             let r = try resource(uri)
             let hasCredential = r["credentialRef"] is String
             try require(uri != demoURI && (hasCredential || db.get("access",uri) != nil),"该资源无需恢复钥匙串访问")
-            try vault.restoreAccess {
-                if hasCredential { _ = try credential(r) }
-                _ = try accessPolicy(r)
-            }
+            if hasCredential { _ = try credential(r) }
+            _ = try accessPolicy(r)
             return ["message":"钥匙串访问已可用"]
         case "access":
             let r = try resource(uri)
@@ -970,7 +1000,7 @@ final class Engine {
             guard let grant = try db.get("grant",id) else { throw Failure("原授权不存在") }
             let r = try resource(field(grant,"uri"))
             try require(r["provider"] as? String == "vidu" && ["https://api.vidu.com","https://api.vidu.cn"].contains(r["origin"] as? String ?? ""),"仅核对 Vidu 原任务")
-            try vault.withUserPresence { try reconcileFailedSubmission(grant,userInitiated:true) }
+            try reconcileFailedSubmission(grant,userInitiated:true)
             let result = try db.get("result",id) ?? [:]
             if let reason = result["reason"] as? String { throw Failure(reason) }
             return result

@@ -5,9 +5,16 @@ import LocalAuthentication
 #if !KEYPORT_VAULT_HELPER
 final class Store {
     private var db: OpaquePointer?
-    init(_ directory: URL) throws {
+    init(_ directory: URL, readOnly: Bool = false) throws {
+        let path = directory.appendingPathComponent("catalog.sqlite").path
+        if readOnly {
+            try require(sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, "无法读取本地数据库")
+            sqlite3_busy_timeout(db, 500)
+            return
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try require(sqlite3_open(directory.appendingPathComponent("catalog.sqlite").path, &db) == SQLITE_OK, "无法打开本地数据库")
+        try require(sqlite3_open(path, &db) == SQLITE_OK, "无法打开本地数据库")
+        sqlite3_busy_timeout(db, 500)
         try require(sqlite3_exec(db, "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS entries(kind TEXT,id TEXT,json BLOB NOT NULL,PRIMARY KEY(kind,id))", nil,nil,nil) == SQLITE_OK, "数据库初始化失败")
         try require(sqlite3_exec(db, """
             CREATE INDEX IF NOT EXISTS audit_at ON entries(json_extract(json,'$.at')) WHERE kind='audit';
@@ -99,7 +106,10 @@ final class Store {
                 UPDATE entries SET json=json_object('receiptID',json_extract(json,'$.receiptID'),
                     'uri',json_extract(json,'$.uri'),'state',json_extract(json,'$.state'),
                     'fingerprint',json_extract(json,'$.fingerprint'),'detailsExpired',json('true'))
-                WHERE kind='call-receipt' AND json_extract(json,'$.updatedAt') < CAST(? AS INTEGER)
+                WHERE kind='call-receipt' AND json_extract(json,'$.detailsExpired') IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM entries AS archive
+                                    WHERE archive.kind='generation-archive' AND archive.id=entries.id)
+                    AND json_extract(json,'$.updatedAt') < CAST(? AS INTEGER)
                     AND json_extract(json,'$.state') IN ('succeeded','failed','not_sent')
                     AND json_extract(json,'$.pollAt') IS NULL
                 """,args)
@@ -137,6 +147,70 @@ final class Store {
             SELECT json FROM entries WHERE kind='call-receipt' AND json_extract(json,'$.detailsExpired') IS NULL\(filter)
             ORDER BY CASE WHEN json_extract(json,'$.state') IN ('queued','sending','submitted','running') THEN 0 ELSE 1 END,rowid DESC LIMIT 240
             """,uri.map { [$0] } ?? [])
+    }
+
+    func generationReceipts(_ filter: String) throws -> (rows: [Object], archived: Bool, active: Bool) {
+        let archived = """
+            EXISTS (SELECT 1 FROM entries AS archive WHERE archive.kind='generation-archive'
+                    AND archive.id=entries.id AND json_extract(archive.json,'$.archived')=1)
+            """
+        let active = "json_extract(json,'$.state') IN ('queued','sending','submitted','running')"
+        let failed = "json_extract(json,'$.state') IN ('failed','not_sent','outcome_unknown')"
+        let visible = "kind='call-receipt' AND json_extract(json,'$.detailsExpired') IS NULL"
+        let condition: String
+        switch filter {
+        case "all": condition = "NOT " + archived
+        case "active": condition = active + " AND NOT " + archived
+        case "failed": condition = failed + " AND NOT " + archived
+        case "assets":
+            condition = "(json_array_length(json,'$.assets')>0 OR json_type(json,'$.asset')='object') AND NOT " + archived
+        case "archived": condition = archived
+        default: throw Failure("调用记录筛选无效",code:"generation_filter_invalid")
+        }
+        let rows = try query("""
+            SELECT json FROM entries WHERE \(visible) AND \(condition)
+            ORDER BY CASE WHEN \(active) THEN 0 ELSE 1 END,rowid DESC LIMIT 240
+            """,[])
+        let counts = try query("""
+            SELECT json_object('active', EXISTS (SELECT 1 FROM entries WHERE \(visible) AND \(active)),
+                'archived', EXISTS (SELECT 1 FROM entries WHERE kind='generation-archive'
+                                    AND json_extract(json,'$.archived')=1))
+            """,[]).first
+        return (rows,counts?["archived"] as? Int == 1,counts?["active"] as? Int == 1)
+    }
+
+    func archiveGenerationReceipts(_ uri: String) throws -> Object {
+        let batch = UUID().uuidString
+        let changed = try query("""
+            INSERT OR REPLACE INTO entries(kind,id,json)
+            SELECT 'generation-archive',id,json_object('uri',?,'archived',1,'batch',?)
+            FROM entries WHERE kind='call-receipt' AND json_extract(json,'$.uri')=?
+                AND json_extract(json,'$.detailsExpired') IS NULL
+                AND json_extract(json,'$.state') IN ('succeeded','failed','not_sent')
+                AND json_extract(json,'$.pollAt') IS NULL
+                AND NOT EXISTS (SELECT 1 FROM entries AS archive WHERE archive.kind='generation-archive'
+                                AND archive.id=entries.id AND json_extract(archive.json,'$.archived')=1)
+            RETURNING json_object('id',id)
+            """,[uri,batch,uri])
+        return ["count":changed.count,"batch":batch]
+    }
+
+    func restoreGenerationReceipts(_ uri: String,batch: String?,receipt: String?) throws -> Object {
+        var conditions = "kind='generation-archive' AND json_extract(json,'$.archived')=1 AND json_extract(json,'$.uri')=?"
+        var parameters = [uri]
+        if let batch {
+            conditions += " AND json_extract(json,'$.batch')=?"
+            parameters.append(batch)
+        }
+        if let receipt {
+            conditions += " AND id=?"
+            parameters.append(receipt)
+        }
+        let changed = try query("""
+            UPDATE entries SET json=json_set(json,'$.archived',0)
+            WHERE \(conditions) RETURNING json_object('id',id)
+            """,parameters)
+        return ["count":changed.count]
     }
 
     func usageDashboard(_ request: Object) throws -> Object {
@@ -198,7 +272,11 @@ final class Store {
 
 final class Vault {
     let service: String
+    #if KEYPORT_VAULT_HELPER
     private var interactive = false
+    #else
+    private let interactive = false
+    #endif
     init(service: String) { self.service = service }
     #if KEYPORT_STABLE_VAULT
     private var authorization: VaultAuthorization?
@@ -210,32 +288,20 @@ final class Vault {
     private func stableCall(_ action: String,_ account: String,value: Data? = nil) throws -> Object? {
         guard let authorization else { return nil }
         if helper == nil { helper = try StableVaultClient(authorization:authorization) }
-        do { return try helper?.call(action,account,value:value,interactive:interactive) }
+        do { return try helper?.call(action,account,value:value) }
         catch {
             if (error as? Failure)?.code == "keychain_component_unavailable" { helper = nil }
             throw error
         }
     }
     #endif
+    #if KEYPORT_VAULT_HELPER
     func withUserPresence<T>(_ action: () throws -> T) rethrows -> T {
         interactive = true
         defer { interactive = false; SecKeychainSetUserInteractionAllowed(false) }
         return try action()
     }
-    func restoreAccess(_ verify: () throws -> Void) throws {
-        do {
-            try verify()
-            return
-        } catch let error as Failure where error.code == "keychain_access_denied" {
-            try withUserPresence(verify)
-        }
-        do {
-            try verify()
-        } catch let error as Failure where error.code == "keychain_access_denied" {
-            throw Failure("网关仍无法后台读取。若 macOS 提供「始终允许」，请重新恢复并选择该项。",
-                          code:"keychain_access_denied")
-        }
-    }
+    #endif
     func base(_ account: String) -> [String: Any] {
         [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:account,
          kSecAttrSynchronizable as String:false]
@@ -297,7 +363,7 @@ final class Vault {
         guard status == errSecSuccess, let data = item as? Data else {
             switch status {
             case errSecInteractionNotAllowed, errSecInteractionRequired, errSecAuthFailed:
-                throw Failure("钥匙串当前无法读取，请在 KeyPort 的资源菜单恢复访问。",code:"keychain_access_denied")
+                throw Failure("macOS 暂未允许读取此资源保存的凭证。",code:"keychain_access_denied")
             case errSecItemNotFound:
                 throw Failure("钥匙串条目缺失，请在 KeyPort 更新凭证或重新设置授权。",code:"keychain_item_missing")
             case errSecUserCanceled:

@@ -187,9 +187,11 @@ private struct ProvisioningForm: View {
                 HStack {
                     Spacer()
                     Button("取消申请") { coordinator.cancel(ticket) }.keyboardShortcut(.cancelAction).disabled(coordinator.saving)
-                    Button(coordinator.saving ? "正在保存…" : "连接并授权") {
+                    Button {
                         coordinator.approve(ticket,revision:revision,operations:operations.compactMap { $0["name"] as? String },secret:secret)
                         secret = ""
+                    } label: {
+                        KeyPortWaitingLabel(coordinator.saving ? "正在保存…" : "连接并授权",waiting:coordinator.saving)
                     }.buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(coordinator.saving || operations.isEmpty || (needsKey && trimmed(secret).isEmpty))

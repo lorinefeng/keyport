@@ -16,6 +16,9 @@ final class GatewayDispatch {
     private let engine: Engine
     private let wakeDesktop: () -> Void
     private let network = DispatchQueue(label:"org.keyport.outbound",attributes:.concurrent)
+    private let receipts = DispatchQueue(label:"org.keyport.receipts")
+    private let receiptReader: Store
+    private var activeConnectionTests = 0
     private var waiting = [Request]()
     private var activeByResource: [String:Int] = [:]
     private var checkingTasks = Set<String>()
@@ -28,8 +31,9 @@ final class GatewayDispatch {
     private var activeCount: Int { activeByResource.values.reduce(0,+) }
     private var idle: Bool { activeByResource.isEmpty && waiting.isEmpty }
 
-    init(_ engine: Engine,resourceLimit: Int = 4,wakeDesktop: @escaping () -> Void = {}) {
+    init(_ engine: Engine,resourceLimit: Int = 4,wakeDesktop: @escaping () -> Void = {}) throws {
         self.engine = engine
+        receiptReader = try Store(engine.root,readOnly:true)
         self.resourceLimit = resourceLimit
         self.wakeDesktop = wakeDesktop
     }
@@ -37,11 +41,27 @@ final class GatewayDispatch {
     func submit(_ message: Object, admin: Bool, callerConnected: @escaping () -> Bool = { true },
                 progress: @escaping (Object) -> Void = { _ in },
                 reply: @escaping Reply) {
-        let revoking = admin && message["action"] as? String == "revoke" ? message["id"] as? String : nil
+        let action = message["action"] as? String ?? ""
+        if admin && action == "gatewayHealth" {
+            reply(.success(["connected":true]))
+            return
+        }
+        if action == "calls" || action == "callStatus" {
+            receipts.async { [receiptReader] in
+                reply(Result {
+                    try action == "calls" ? receiptReader.listReceipts(message) : receiptReader.readReceipt(message)
+                })
+            }
+            return
+        }
+        if admin && action == "generationDashboard" {
+            receipts.async { [receiptReader] in reply(Result { try receiptReader.generationDashboard(message) }) }
+            return
+        }
+        let revoking = admin && action == "revoke" ? message["id"] as? String : nil
         if let revoking { engine.grantCancellation.request(revoking) }
         engine.queue.async { [self] in
             defer { if let revoking { engine.grantCancellation.acknowledge(revoking) } }
-            let action = message["action"] as? String ?? ""
             if admin && action == "prepareForUpdate" {
                 guard callerConnected(), idle else {
                     reply(.failure(Failure("网关正在处理调用，请稍后重试更新",code:"gateway_busy")))
@@ -70,6 +90,24 @@ final class GatewayDispatch {
                 return
             }
             #endif
+            if admin && action == "testConnection" {
+                guard activeConnectionTests < 4 else {
+                    reply(.failure(Failure("连接测试较多，请稍后再试",code:"gateway_busy")))
+                    return
+                }
+                do {
+                    let test = try engine.prepareConnectionTest(message)
+                    activeConnectionTests += 1
+                    network.async { [self] in
+                        let result = Result { try test() }
+                        engine.queue.async { [self] in
+                            activeConnectionTests -= 1
+                            reply(result)
+                        }
+                    }
+                } catch { reply(.failure(error)) }
+                return
+            }
             if message["action"] as? String == "invoke" {
                 do {
                     switch try engine.beginReceipt(message) {

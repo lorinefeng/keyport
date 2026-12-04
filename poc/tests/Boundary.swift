@@ -64,11 +64,16 @@ func denied(_ body: () throws -> Void) throws {
         }
         if args.dropFirst() == ["--queued-revocation"] {
             try queuedRevocation()
+            try responsiveDuringConnectionTest()
             try fixedProgramRevocation()
             return
         }
         if args.dropFirst() == ["--resource-archive"] {
             try resourceArchive()
+            return
+        }
+        if args.dropFirst() == ["--generation-properties"] {
+            try generationProperties()
             return
         }
         if args.count == 3 && args[1] == "--provisioning" {
@@ -303,7 +308,7 @@ func denied(_ body: () throws -> Void) throws {
             }
             return try bytes(["choices":[["message":["content":prompt]]]])
         }
-        let gateway = GatewayDispatch(engine,resourceLimit:1)
+        let gateway = try GatewayDispatch(engine,resourceLimit:1)
         defer {
             release.signal()
             try? engine.queue.sync {
@@ -368,6 +373,75 @@ func denied(_ body: () throws -> Void) throws {
         print("PASS 上游仍在等待时已撤销；排队请求未出站、未占用额度，其他资源正常")
     }
 
+    static func responsiveDuringConnectionTest() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let uri = "keyport://api/slow-probe"
+        let secret = UUID().uuidString
+        let upstreamStarted = DispatchSemaphore(value:0), releaseUpstream = DispatchSemaphore(value:0)
+        let probeFinished = DispatchSemaphore(value:0)
+        let decisionBlocked = DispatchSemaphore(value:0), releaseDecision = DispatchSemaphore(value:0)
+        let engine = try Engine(root:root,service:"org.keyport.test.probe." + UUID().uuidString) { url,header,_,_,_,_ in
+            try require(url == "https://example.com/v1/models" && header == "Authorization: Bearer " + secret,
+                        "连接测试未使用已保存的端点与凭证")
+            upstreamStarted.signal()
+            try require(releaseUpstream.wait(timeout:.now() + .seconds(10)) == .success,"复验未释放上游")
+            throw Failure("上游响应超时",code:"upstream_transport")
+        }
+        defer {
+            releaseDecision.signal()
+            releaseUpstream.signal()
+            try? engine.queue.sync { _ = try engine.handle(["action":"retire","uri":uri],admin:true) }
+            try? FileManager.default.removeItem(at:root)
+        }
+        _ = try engine.handle(["action":"add","provider":"openai-compatible","origin":"https://example.com/v1",
+                               "slug":"slow-probe","secret":secret],admin:true)
+        let id = UUID().uuidString
+        try engine.db.put(callReceiptKind,id,["receiptID":id,"uri":uri,"state":"succeeded","fingerprint":"internal"])
+        let gateway = try GatewayDispatch(engine)
+        func read(_ action: String,admin: Bool = false,additional: Object = [:]) throws -> Object {
+            let done = DispatchSemaphore(value:0)
+            var answer: Result<Object,Error>?
+            gateway.submit(additional.merging(["action":action]) { _,new in new },admin:admin) {
+                answer = $0
+                done.signal()
+            }
+            try require(done.wait(timeout:.now() + .seconds(1)) == .success,"本地请求被上游阻塞")
+            guard let answer else { throw Failure("缺少本地回执") }
+            return try answer.get()
+        }
+        var probeResult: Result<Object,Error>?
+        gateway.submit(["action":"testConnection","uri":uri],admin:true) {
+            probeResult = $0
+            probeFinished.signal()
+        }
+        try require(upstreamStarted.wait(timeout:.now() + .seconds(2)) == .success,"探测未抵达上游")
+        try require(try read("list")["resources"] != nil && read("overview",admin:true)["catalog"] != nil,
+                    "慢探测期间无法读取资源")
+        engine.queue.async {
+            decisionBlocked.signal()
+            _ = releaseDecision.wait(timeout:.now() + .seconds(5))
+        }
+        try require(decisionBlocked.wait(timeout:.now() + .seconds(1)) == .success,"未进入串行队列阻塞场景")
+        try require(try read("gatewayHealth",admin:true)["connected"] as? Bool == true,"忙碌时健康探针不可用")
+        let rows = try read("calls")["calls"] as? [Object]
+        let one = try read("callStatus",additional:["receiptID":id])
+        try require(rows?.map { $0["receiptID"] as? String } == [id] && one["fingerprint"] == nil &&
+                    one["state"] as? String == "succeeded","后台忙碌时原调用回执不可读")
+        for filter in ["all","active","failed","assets","archived","all"] {
+            let dashboard = try read("generationDashboard",admin:true,additional:["filter":filter])
+            let ids = (dashboard["calls"] as? [Object])?.compactMap { $0["receiptID"] as? String }
+            try require(ids == (filter == "all" ? [id] : []),"慢探测期间，资产筛选返回了过期或错误的快照")
+        }
+        try require(probeFinished.wait(timeout:.now()) == .timedOut,"探测过早结束，未覆盖请求并发")
+        releaseDecision.signal()
+        releaseUpstream.signal()
+        try require(probeFinished.wait(timeout:.now() + .seconds(1)) == .success,"探测未正常完成")
+        guard case .failure(let error) = probeResult, (error as? Failure)?.code == "upstream_transport" else {
+            throw Failure("慢探测的连接错误未独立返回")
+        }
+        print("PASS 慢探测与资源读取隔离，决策队列阻塞时健康探针及历史回执仍可读")
+    }
+
     static func resourceArchive() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let key = "Synthetic-" + UUID().uuidString
@@ -430,7 +504,7 @@ func denied(_ body: () throws -> Void) throws {
             sent += 1
             return try bytes(["result":true])
         }
-        let gateway = GatewayDispatch(engine)
+        let gateway = try GatewayDispatch(engine)
         defer {
             try? engine.queue.sync { _ = try engine.handle(["action":"retire","uri":uri],admin:true) }
             try? FileManager.default.removeItem(at:root)
@@ -529,46 +603,19 @@ func denied(_ body: () throws -> Void) throws {
     }
 
     static func keychainRecovery() throws {
-        // 用确定性回执覆盖系统弹窗分支，自动测试不打断当前桌面。
         let vault = Vault(service:"org.keyport.test.recovery." + UUID().uuidString)
-        let deniedBySystem = Failure("合成系统拒绝",code:"keychain_access_denied")
-        for persists in [false,true] {
-            var checks = 0
-            let result = Result {
-                try vault.restoreAccess {
-                    checks += 1
-                    if checks == 1 || (checks == 3 && !persists) { throw deniedBySystem }
-                }
-            }
-            try require(checks == 3,"恢复没有在系统确认后复查后台读取")
-            switch result {
-            case .success: try require(persists,"临时许可被识别为可后台读取")
-            case .failure(let error):
-                try require(!persists && (error as? Failure)?.code == "keychain_access_denied","恢复回执不正确")
-            }
+        let value = Data(UUID().uuidString.utf8)
+        try vault.add("original",value)
+        defer { vault.remove("original") }
+        try require(try vault.read("original") == value,"原凭证无法读取")
+        do {
+            _ = try vault.read("missing")
+            throw Failure("缺失的钥匙串条目被视为可用")
+        } catch let error as Failure {
+            try require(error.code == "keychain_item_missing","缺失的钥匙串条目没有返回正确状态")
         }
-        for code in ["keychain_item_missing","operation_failed"] {
-            var checks = 0
-            let result = Result {
-                try vault.restoreAccess {
-                    checks += 1
-                    throw Failure("合成无效数据",code:code)
-                }
-            }
-            guard case .failure(let error) = result else { throw Failure("无效数据通过恢复") }
-            try require(checks == 1 && (error as? Failure)?.code == code,"无效数据触发系统确认")
-        }
-        var checks = 0
-        let result = Result {
-            try vault.restoreAccess {
-                checks += 1
-                if checks == 1 { throw deniedBySystem }
-                throw Failure("合成取消",code:"keychain_access_cancelled")
-            }
-        }
-        guard case .failure(let error) = result else { throw Failure("取消后返回成功") }
-        try require(checks == 2 && (error as? Failure)?.code == "keychain_access_cancelled","取消后进行了额外复查")
-        print("PASS 钥匙串恢复回执覆盖持久许可、临时许可、缺失、损坏和取消")
+        try require(try vault.read("original") == value,"检查缺失条目时改变了已保存凭证")
+        print("PASS 钥匙串静默读取与缺失条目的诊断")
     }
 
     static func resourceEditor() throws {

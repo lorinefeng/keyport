@@ -1,0 +1,145 @@
+{
+  "macOS": "26.5.1",
+  "previousBuild": 31,
+  "candidateBuild": 32,
+  "sameExistingResourceForBothRuns": true,
+  "beforeFix": {
+    "before": {
+      "rows": 4,
+      "empty": false,
+      "unavailable": false,
+      "connected": true
+    },
+    "during": [
+      {
+        "seconds": 0.33,
+        "rows": 0,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 3.0,
+        "rows": 0,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 6.01,
+        "rows": 0,
+        "empty": true,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 10.01,
+        "rows": 0,
+        "empty": false,
+        "unavailable": true,
+        "connected": false
+      },
+      {
+        "seconds": 17.01,
+        "rows": 0,
+        "empty": true,
+        "unavailable": true,
+        "connected": false
+      }
+    ],
+    "rpc": {
+      "list": {
+        "seconds": 5.067,
+        "code": "gateway_unavailable",
+        "count": 0
+      },
+      "calls": {
+        "seconds": 5.086,
+        "code": "gateway_unavailable",
+        "count": 0
+      }
+    }
+  },
+  "afterFix": {
+    "before": {
+      "rows": 4,
+      "empty": false,
+      "unavailable": false,
+      "connected": true
+    },
+    "during": [
+      {
+        "seconds": 0.4,
+        "rows": 4,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 3.01,
+        "rows": 4,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 6.01,
+        "rows": 4,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 10.01,
+        "rows": 4,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      },
+      {
+        "seconds": 17.01,
+        "rows": 4,
+        "empty": false,
+        "unavailable": false,
+        "connected": true
+      }
+    ],
+    "rpc": {
+      "list": {
+        "seconds": 0.078,
+        "code": "ok",
+        "count": 6
+      },
+      "calls": {
+        "seconds": 0.026,
+        "code": "ok",
+        "count": 34
+      },
+      "otherModels": {
+        "seconds": 1.171,
+        "code": "ok",
+        "count": 2
+      }
+    },
+    "stillTestingAt17Seconds": true,
+    "returnedUpstreamError": false,
+    "secondNavigation": {
+      "rows": 4,
+      "empty": false,
+      "unavailable": false,
+      "connected": true
+    }
+  },
+  "cachedPageDuringRealGatewayInterruption": {
+    "staleSnapshotKept": true,
+    "afterReconnect": {
+      "rows": 4,
+      "empty": false,
+      "unavailable": false,
+      "connected": true
+    },
+    "finalProbeFailure": true
+  },
+  "firstDesktopOverviewAfterInPlaceSparkleUpdateSeconds": 1.105,
+  "regressionsPassed": 46
+}

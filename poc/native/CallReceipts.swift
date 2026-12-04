@@ -9,7 +9,73 @@ enum ReceiptStart {
     case existing(Object)
 }
 
+private func publicReceipt(_ value: Object) -> Object {
+    var result = value
+    for key in ["fingerprint","taskBinding","taskContract","pollContract","pollAt","trackUntil","pollFailures","lastManualRefresh"] {
+        result[key] = nil
+    }
+    if canRefreshTask(value) { result["canRefreshTask"] = true }
+    return result
+}
+
+private func canRefreshTask(_ row: Object) -> Bool {
+    guard row["statusOperation"] is String, row["upstreamTask"] is String,
+          row["trackingIssue"] as? String != "task_resource_changed" else { return false }
+    let state = row["state"] as? String ?? ""
+    return ["submitted","running","outcome_unknown"].contains(state) ||
+        state == "succeeded" && !(row["assetErrors"] as? [String] ?? []).isEmpty
+}
+
+extension Store {
+    func generationDashboard(_ input: Object) throws -> Object {
+        let snapshot = try generationReceipts(input["filter"] as? String ?? "all")
+        let calls = snapshot.rows.map { receipt -> Object in
+            var row = publicReceipt(receipt)
+            row["canArchive"] = ["succeeded","failed","not_sent"].contains(receipt["state"] as? String ?? "")
+                && receipt["pollAt"] == nil
+            return row
+        }
+        return ["calls":calls,"hasArchived":snapshot.archived,"hasActive":snapshot.active]
+    }
+
+    func listReceipts(_ input: Object) throws -> Object {
+        ["calls":try recentCallReceipts(input["uri"] as? String).map(publicReceipt)]
+    }
+
+    func readReceipt(_ input: Object) throws -> Object {
+        guard let id = UUID(uuidString:try field(input,"receiptID")),
+              let row = try get(callReceiptKind,id.uuidString) else {
+            throw Failure("调用回执不存在",code:"receipt_not_found")
+        }
+        return publicReceipt(row)
+    }
+}
+
 extension Engine {
+    func trashGenerationAsset(_ input: Object) throws -> Object {
+        let receipt = try db.readReceipt(input)
+        let path = try field(input,"file")
+        let assets = receipt["assets"] as? [Object] ?? (receipt["asset"] as? Object).map { [$0] } ?? []
+        let folder = root.resolvingSymlinksInPath().standardizedFileURL
+            .appendingPathComponent("assets",isDirectory:true)
+        let url = URL(fileURLWithPath:path).standardizedFileURL
+        guard assets.contains(where:{ $0["file"] as? String == path }),
+              url.path == path, url.deletingLastPathComponent().path == folder.path,
+              folder.resolvingSymlinksInPath().path == folder.path,
+              UUID(uuidString:url.deletingPathExtension().lastPathComponent) != nil else {
+            throw Failure("只能移走由 KeyPort 保存的产物",code:"asset_not_owned")
+        }
+        do {
+            let values = try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false else {
+                throw Failure("这个产物已移走，或文件类型已改变",code:"asset_not_available")
+            }
+            try FileManager.default.trashItem(at:url,resultingItemURL:nil)
+        } catch let error as Failure { throw error }
+        catch { throw Failure("无法移到废纸篓，请检查文件是否还在",code:"asset_trash_failed") }
+        return ["message":"产物已移到废纸篓"]
+    }
+
     func beginReceipt(_ message: Object) throws -> ReceiptStart {
         let uri = try field(message,"uri"), operation = try field(message,"operation")
         let resource = try self.resource(uri)
@@ -108,19 +174,6 @@ extension Engine {
         }
     }
 
-    func listReceipts(_ input: Object) throws -> Object {
-        let uri = input["uri"] as? String
-        return ["calls":try db.recentCallReceipts(uri).map(publicReceipt)]
-    }
-
-    func readReceipt(_ input: Object) throws -> Object {
-        guard let id = UUID(uuidString:try field(input,"receiptID")),
-              let row = try db.get(callReceiptKind,id.uuidString) else {
-            throw Failure("调用回执不存在",code:"receipt_not_found")
-        }
-        return publicReceipt(row)
-    }
-
     func diagnostics() throws -> Object {
         let rows = try db.recentCallReceipts(nil).filter {
             ["failed","not_sent","outcome_unknown"].contains($0["state"] as? String ?? "") || $0["trackingIssue"] is String
@@ -155,23 +208,6 @@ extension Engine {
             try db.put(callReceiptKind,id.uuidString,row)
         }
         return publicReceipt(row)
-    }
-
-    private func publicReceipt(_ value: Object) -> Object {
-        var result = value
-        for key in ["fingerprint","taskBinding","taskContract","pollContract","pollAt","trackUntil","pollFailures","lastManualRefresh"] {
-            result[key] = nil
-        }
-        if canRefreshTask(value) { result["canRefreshTask"] = true }
-        return result
-    }
-
-    private func canRefreshTask(_ row: Object) -> Bool {
-        guard row["statusOperation"] is String, row["upstreamTask"] is String,
-              row["trackingIssue"] as? String != "task_resource_changed" else { return false }
-        let state = row["state"] as? String ?? ""
-        return ["submitted","running","outcome_unknown"].contains(state) ||
-            state == "succeeded" && !(row["assetErrors"] as? [String] ?? []).isEmpty
     }
 
     private func taskBinding(_ resource: Object) throws -> String {

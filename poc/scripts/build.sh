@@ -33,8 +33,8 @@ python3 - "$app" "${KEYPORT_STABLE_VAULT:-0}" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","26")
-version=os.environ.get("KEYPORT_VERSION","0.4.5")
+build=os.environ.get("KEYPORT_BUILD","39")
+version=os.environ.get("KEYPORT_VERSION","0.4.7")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion=os.environ["MACOSX_DEPLOYMENT_TARGET"],NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
@@ -48,6 +48,9 @@ if sys.argv[2] == "1":
 (app/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
 agent=dict(Label=label,BundleProgram="Contents/MacOS/keyportd",MachServices={label+".public":True,label+".admin":True},RunAtLoad=True,KeepAlive=True,ProcessType="Background")
 (app/("Contents/Library/LaunchAgents/"+label+".plist")).write_bytes(plistlib.dumps(agent))
+if sys.argv[2] == "1":
+    agent.update(Label=label+".launcher",BundleProgram="Contents/MacOS/keyport-launcher")
+    (app/("Contents/Library/LaunchAgents/"+agent["Label"]+".plist")).write_bytes(plistlib.dumps(agent))
 PY
 cd poc/native
 clang -O2 -c Network.c -o ../../.build/network.o
@@ -62,7 +65,7 @@ if [ "${KEYPORT_STABLE_VAULT:-0}" = 1 ]; then
     cp "$KEYPORT_VAULT_BINARY" "$bin/keyport-vault"
   else
     swiftc -target "$swift_target" -swift-version 5 -O -whole-module-optimization -module-name KeyPortVault \
-      -D KEYPORT_VAULT_HELPER -Xlinker -no_uuid \
+      -D KEYPORT_VAULT_HELPER \
       Wire.swift Store.swift VaultTransport.swift "$staging/StableVaultKey.swift" -o "$bin/keyport-vault"
     codesign --force --sign - --identifier org.keyport.vault.v1 --options runtime "$bin/keyport-vault"
   fi
@@ -73,10 +76,24 @@ if [ "${KEYPORT_STABLE_VAULT:-0}" = 1 ]; then
       exit 1
     }
   fi
+  if [ -n "${KEYPORT_LAUNCHER_BINARY:-}" ]; then
+    cp "$KEYPORT_LAUNCHER_BINARY" "$bin/keyport-launcher"
+  else
+    swiftc -target "$swift_target" -swift-version 5 -O -whole-module-optimization -module-name KeyPortLauncher \
+      Wire.swift VaultTransport.swift "$staging/StableVaultKey.swift" GatewayLauncher.swift -o "$bin/keyport-launcher"
+    codesign --force --sign - --identifier org.keyport.gateway-launcher.v1 --options runtime "$bin/keyport-launcher"
+  fi
+  codesign --verify --strict "$bin/keyport-launcher"
+  if [ -f "$root/poc/release/gateway-launcher-v1.sha256" ]; then
+    test "$(shasum -a 256 "$bin/keyport-launcher" | awk '{print $1}')" = "$(cat "$root/poc/release/gateway-launcher-v1.sha256")" || {
+      printf '%s\n' '后台启动组件身份已变化。请通过 KEYPORT_LAUNCHER_BINARY 提供原版组件。' >&2
+      exit 1
+    }
+  fi
 fi
 swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift MediaTransfer.swift Provisioning.swift ResourceTransfer.swift CallReceipts.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
 swiftc -target "$swift_target" -swift-version 5 -O ${vault_sources[@]+"${vault_sources[@]}"} Wire.swift CLI.swift -o "$bin/keyport-cli"
-swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift -o "$bin/KeyPort"
+swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift KeyPortDotSpinner.swift ProgressMotion.swift -o "$bin/KeyPort"
 cd ../..
 cp poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
@@ -88,6 +105,8 @@ cp integrations/registry/cc-switch/LICENSE "$resources/ThirdParty/CC-Switch/LICE
 mkdir -p "$resources/Actions" "$resources/ThirdParty/Lucide"
 cp poc/assets/actions/*.svg "$resources/Actions/"
 cp poc/assets/actions/LICENSE-lucide "$resources/ThirdParty/Lucide/LICENSE"
+mkdir -p "$resources/ThirdParty/Uiverse"
+sed -n '/^import SwiftUI/q; s|^// ||p; s|^//$||p' poc/native/KeyPortDotSpinner.swift > "$resources/ThirdParty/Uiverse/LICENSE"
 cp upstreams.lock.json "$resources/ThirdParty/"
 mkdir -p "$resources/ThirdParty/OneCLI"
 cp integrations/onecli/{LICENSE,NOTICE} "$resources/ThirdParty/OneCLI/"

@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import AppKit
+import os
 
 private final class ProvisionDesktopWake {
     private var nextLaunch = DispatchTime(uptimeNanoseconds:0)
@@ -89,11 +90,17 @@ final class Service: NSObject, NSXPCListenerDelegate {
 }
 @main struct Daemon {
     static func main() throws {
+        let started = ProcessInfo.processInfo.systemUptime
         umask(0o077)
         signal(SIGPIPE,SIG_IGN)
         #if KEYPORT_STABLE_VAULT
         let authorization = try VaultAuthorization.load()
         try VaultAuthorization.verifyProcess(getpid(),authorization.gateway)
+        if CommandLine.arguments.dropFirst().elementsEqual(["--check-vault"]) {
+            _ = try StableVaultClient(authorization:authorization)
+            print("ready")
+            return
+        }
         let adminRequirement = VaultAuthorization.requirement(authorization.desktop)
         #if KEYPORT_RESOURCE_TRIAL
         let directory = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
@@ -116,13 +123,15 @@ final class Service: NSObject, NSXPCListenerDelegate {
         let user = NSXPCListener(machServiceName:label + ".public"), admin = NSXPCListener(machServiceName:label + ".admin")
         admin.setConnectionCodeSigningRequirement(adminRequirement)
         let desktopWake = ProvisionDesktopWake()
-        let dispatcher = GatewayDispatch(engine,wakeDesktop:desktopWake.signal)
+        let dispatcher = try GatewayDispatch(engine,wakeDesktop:desktopWake.signal)
         let publicService = Service(dispatcher,false), adminService = Service(dispatcher,true)
         user.delegate = publicService; admin.delegate = adminService
         let timer = DispatchSource.makeTimerSource(queue:engine.queue)
         timer.schedule(deadline:.now()+1,repeating:2)
         timer.setEventHandler { dispatcher.tick() }; timer.resume()
         user.resume(); admin.resume()
+        let milliseconds = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        Logger(subsystem:"org.keyport.poc.desktop",category:"gateway-startup").info("Gateway listeners ready after \(milliseconds, privacy: .public) ms")
         withExtendedLifetime((publicService,adminService,timer,user,admin)) { dispatchMain() }
     }
 }

@@ -73,7 +73,8 @@ def bundle(directory, client):
     targets = {
         "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
                              "Engine", "Grants", "GatewayDispatch", "Daemon"], network),
-        "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard", "GenerationDashboard"], ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
+        "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard",
+                            "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion"], ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
         "keyport-cli": (["CLI"], []),
     }
     for name, (files, flags) in targets.items():

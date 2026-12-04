@@ -25,7 +25,7 @@ from upgrade import checked, exchange, sha256
 class ResourceContinuity:
     """每次运行只操作随机命名的 LaunchAgent、钥匙串服务和临时目录。"""
 
-    def __init__(self, root, *, confirm_keychain=False, stable_public_key=None):
+    def __init__(self, root, *, stable_public_key, old_stable):
         self.root = root
         root.mkdir()
         self.label = "org.keyport.update-trial.gateway." + uuid4().hex[:12]
@@ -38,11 +38,9 @@ class ResourceContinuity:
         self.calls = []
         self.server = None
         self.registered = False
-        self.confirm_keychain = confirm_keychain
-        self.stable = stable_public_key is not None
+        self.old_stable = old_stable
         self.key_source = root / "StableVaultKey.swift"
-        if self.stable:
-            self.key_source.write_text(f'let stableVaultPublicKey = "{stable_public_key}"\n')
+        self.key_source.write_text(f'let stableVaultPublicKey = "{stable_public_key}"\n')
         self.helper = None
         self.previous, _ = self.compile_gateway(previous=True)
         self.current, self.current_wire = self.compile_gateway(previous=False)
@@ -54,10 +52,10 @@ class ResourceContinuity:
         destination.mkdir()
         common = ["Wire","Catalog","Resources","Manifest","ManifestHTTP","Provisioning","Usage","Streaming",
                   "Store","Video","Engine","Grants","GatewayDispatch","Daemon"]
-        historical = previous and not self.stable
+        historical = previous and not self.old_stable
         if not historical:
             common += ["MediaTransfer", "ResourceTransfer", "CallReceipts"]
-        if self.stable:
+        if not historical:
             common += ["VaultTransport"]
         for name in [*(name + ".swift" for name in common), "CLI.swift", "Bridge.h", "Network.c"]:
             relative = "poc/native/" + name
@@ -70,7 +68,7 @@ class ResourceContinuity:
         network = source / "network.o"
         checked("clang","-O2","-c",source / "Network.c","-o",network)
         swift = ["swiftc","-O","-swift-version","5","-D","KEYPORT_RESOURCE_TRIAL"]
-        flags = ["-D", "KEYPORT_STABLE_VAULT", self.key_source] if self.stable else []
+        flags = [] if historical else ["-D", "KEYPORT_STABLE_VAULT", self.key_source]
         checked(*swift,"-import-objc-header",source / "Bridge.h",network,
                 BUILD / "onecli-core/release/libkeyport_onecli.a","-lcurl","-lsqlite3",
                 *flags,*(source / (name + ".swift") for name in common),"-o",destination / "keyportd")
@@ -79,7 +77,7 @@ class ResourceContinuity:
             identifier = self.label + f".{name}.{'old' if previous else 'new'}"
             checked("codesign","--force","--sign","-","--options","runtime","--identifier",identifier,destination / name)
         shutil.copy2(BUILD / "KeyPort.app/Contents/MacOS/keyport-node", destination / "keyport-node")
-        if self.stable:
+        if not historical:
             local_helper = destination / "keyport-vault"
             if self.helper is None:
                 checked(*swift,"-D","KEYPORT_VAULT_HELPER",source / "Wire.swift",source / "Store.swift",
@@ -159,8 +157,8 @@ class ResourceContinuity:
         self.serve()
         self.old_gateway_hash = sha256(app / "Contents/MacOS/keyportd")
         checked("/usr/bin/ditto",app,self.original_app)
-        self.start_gateway(app,legacy_vault=self.stable)
-        if self.stable:
+        self.start_gateway(app,legacy_vault=self.old_stable)
+        if self.old_stable:
             helper = app / "Contents/MacOS/keyport-vault"
             assert sha256(helper) == sha256(self.helper)
             untrusted = subprocess.run([helper],input='{"action":"read","account":"test"}\n',
@@ -172,7 +170,7 @@ class ResourceContinuity:
         self.expires = int(time()) + 3600
         self.admin(app,"access",uri=self.uri,enabled=True,
                    options={"operations":["chat"],"dailyLimit":4,"expiresAt":self.expires})
-        if self.stable:
+        if self.old_stable:
             # 同一测试身份先建立旧条目，再模拟系统已允许新版读取这些条目。
             self.start_gateway(app)
         self.verify_scope(app)
@@ -184,8 +182,7 @@ class ResourceContinuity:
     def verify_call(self, app):
         expected = len(self.calls) + 1
         result = self.request(app)
-        if self.stable:
-            assert result.returncode == 0, result.stderr
+        if (app / "Contents/MacOS/keyport-vault").exists():
             assert sha256(app / "Contents/MacOS/keyport-vault") == sha256(self.helper)
         assert result.returncode == 0, json.loads(result.stderr).get("code")
         assert json.loads(result.stdout)["text"] == f"合成回执 {expected}" and len(self.calls) == expected
@@ -204,6 +201,29 @@ class ResourceContinuity:
         self.verify_scope(app)
         self.verify_call(app)
 
+    def verify_legacy_replacement(self, app):
+        self.stop_gateway()
+        exchange(self.original_app,app,replace=True)
+        self.start_gateway(app)
+        affected = self.resource(app)
+        options = {"operations":["chat"],"dailyLimit":5,"expiresAt":self.expires}
+        edit = {"action":"editResource","uri":self.uri,"provider":"openai-compatible","slug":"upgrade-fixture",
+                "configurationRevision":affected["configurationRevision"],"secret":self.secret}
+        rejected = self.invoke_process(app,["--manage-trial"],admin={
+            **edit,"replacementAuthorization":{"revision":"obsolete","options":options},
+        })
+        assert rejected.returncode != 0
+        assert self.resource(app)["configurationRevision"] == affected["configurationRevision"]
+        edit["replacementAuthorization"] = {"revision":affected["lockedAuthorizationRevision"],"options":options}
+        assert self.admin(app,edit.pop("action"),**edit)["uri"] == self.uri
+        self.start_gateway(app)
+        saved = self.resource(app)
+        assert saved["localAccessSettings"] == options and saved["access"] == "localAgents"
+        self.verify_call(app)
+        rejected = self.request(app)
+        assert rejected.returncode != 0 and json.loads(rejected.stderr)["code"] == "quota_exceeded"
+        assert len(self.calls) == 5
+
     def verify_upgrade_and_rollback(self, app, interrupted):
         assert interrupted and len(self.calls) == 2
         new_hash = sha256(app / "Contents/MacOS/keyportd")
@@ -211,11 +231,10 @@ class ResourceContinuity:
         reconnect = self.start_gateway(app)
         before = len(self.calls)
         result = self.request(app)
-        if self.stable:
-            assert sha256(app / "Contents/MacOS/keyport-vault") == sha256(self.helper)
+        assert sha256(app / "Contents/MacOS/keyport-vault") == sha256(self.helper)
+        if self.old_stable:
             assert result.returncode == 0, result.stderr
         recovery = False
-        confirmed = False
         if result.returncode == 0:
             self.verify_scope(app)
             assert len(self.calls) == before + 1 and json.loads(result.stdout)["text"] == f"合成回执 {before + 1}"
@@ -231,17 +250,10 @@ class ResourceContinuity:
             assert self.resource(app)["configurationRevision"] == affected["configurationRevision"]
             assert len(self.calls) == before
             recovery = True
-            if self.confirm_keychain:
-                print("隔离升级已换签。请在 macOS 钥匙串窗口确认 KeyPort 本轮合成资源的访问。",flush=True)
-                restored = self.invoke_process(app,["--manage-trial"],admin={
-                    "action":"restoreCredentialAccess","uri":self.uri,
-                },timeout=105)
-                assert restored.returncode == 0, restored.stderr
-                assert self.resource(app).get("accessNeedsRecovery") is not True
-                assert len(self.calls) == before
-                self.verify_scope(app)
-                self.verify_call(app)
-                confirmed = True
+            silent = self.invoke_process(app,["--manage-trial"],admin={
+                "action":"restoreCredentialAccess","uri":self.uri,
+            },timeout=5)
+            assert silent.returncode != 0 and json.loads(silent.stderr)["code"] == "keychain_access_denied"
         self.stop_gateway()
         exchange(self.original_app,app,replace=True)
         assert sha256(app / "Contents/MacOS/keyportd") == self.old_gateway_hash
@@ -252,22 +264,25 @@ class ResourceContinuity:
         rejected = self.request(app)
         assert rejected.returncode != 0 and json.loads(rejected.stderr)["code"] == "quota_exceeded"
         assert len(self.calls) == 4
-        if self.stable:
+        if self.old_stable:
             self.admin(app,"access",uri=self.uri,enabled=False)
             self.start_gateway(app)
             assert not [row for row in self.cli(app,"describe",self.uri)["operations"] if row["authorization"] == "authorized"]
             self.admin(app,"retire",uri=self.uri)
             self.start_gateway(app)
             assert self.invoke_process(app,["describe",self.uri]).returncode != 0
-        return {"previousSourceCommit":None if self.stable else RELEASE,"sparkleChangedGateway":True,"interruptedOldResourceCallable":True,
-                "sameURICallAfterReplacement":not recovery or confirmed,"explicitKeychainRecoveryRequired":recovery,
-                "keychainRecoveryConfirmed":confirmed,
+        elif recovery:
+            self.verify_legacy_replacement(app)
+        return {"previousSourceCommit":None if self.old_stable else RELEASE,"sparkleChangedGateway":True,"interruptedOldResourceCallable":True,
+                "sameURICallAfterReplacement":not recovery,"explicitKeychainRecoveryRequired":recovery,
+                "legacyRecoveryWasNoninteractive":recovery,
                 "gatewayFlaggedAffectedResource":recovery,"blockedEditPreservedResource":recovery,
                 "originalAuthorizationAndQuotaAfterRollback":True,
                 "outboundCalls":len(self.calls),"observedQuotaRejection":True,"isolatedReconnectSeconds":reconnect,
                 **({"stableHelperUnchanged":True,"legacyEntriesMigratedUnderExistingPermission":True,
                     "rejectedUnauthenticatedHelperCaller":True,
-                    "revocationSurvivedRestart":True,"retirementSurvivedRestart":True} if self.stable else {})}
+                    "revocationSurvivedRestart":True,"retirementSurvivedRestart":True} if self.old_stable else
+                   {"legacyCredentialReenteredOnce":recovery,"replacementPreservedUsage":recovery})}
 
     def close(self):
         try:
@@ -277,9 +292,8 @@ class ResourceContinuity:
             assert re.fullmatch(r"org\.keyport\.update-trial\.gateway\.[0-9a-f]{12}\.migration-support",self.service)
             while subprocess.run(["security","delete-generic-password","-s",self.service],capture_output=True).returncode == 0:
                 pass
-            if self.stable:
-                while subprocess.run(["security","delete-generic-password","-s",self.label + ".vault-v1"],capture_output=True).returncode == 0:
-                    pass
+            while subprocess.run(["security","delete-generic-password","-s",self.label + ".vault-v1"],capture_output=True).returncode == 0:
+                pass
             if self.server:
                 self.server.shutdown()
                 self.server.server_close()

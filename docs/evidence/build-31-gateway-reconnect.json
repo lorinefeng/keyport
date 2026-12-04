@@ -1,0 +1,47 @@
+{
+  "macOS": "26.5.1",
+  "hardware": "Apple Silicon",
+  "normalUpdateRoute": "temporarily configured localhost appcast and exact release-signed ZIP, built-in Sparkle install and relaunch",
+  "baseline": {
+    "previousBuild": 28,
+    "build": 29,
+    "approximateDesktopReconnectSeconds": 67,
+    "firstLaunchConstraintRejectionMilliseconds": 28,
+    "samePlistButChangedDaemonSignature": true
+  },
+  "firstMigration": {
+    "previousBuild": 29,
+    "build": 30,
+    "firstDesktopOverviewSeconds": 0.835,
+    "daemonListenersSeconds": 0.597,
+    "readsTwoModelsAfterUpdate": true
+  },
+  "subsequentUpdate": {
+    "build": 31,
+    "gatewayReadySeconds": 0.664,
+    "desktopReadySeconds": 3.521,
+    "realModelsReturnedSeconds": 1.145,
+    "models": 2,
+    "existingCredentialReused": true,
+    "previousBuild": 30,
+    "launcherIdentityUnchanged": true,
+    "vaultIdentityUnchanged": true,
+    "gatewayCodeSignatureChanged": true,
+    "serviceRegisteredSeconds": 0.512,
+    "daemonListenersSeconds": 0.637,
+    "daemonStartupMilliseconds": 47,
+    "firstDesktopOverviewSeconds": 0.965
+  },
+  "coldRecoveryAfterJobRemoval": {
+    "build": 31,
+    "gatewayReadySeconds": 2.346,
+    "desktopReadySeconds": 5.01,
+    "realModelsReturnedSeconds": 2.681,
+    "models": 2,
+    "existingCredentialReused": true,
+    "firstDesktopOverviewSeconds": 2.456
+  },
+  "releasePackageRuntimeCheckPassed": true,
+  "launcherRejectedMissingReleaseAuthorization": true,
+  "regressionsPassed": 45
+}

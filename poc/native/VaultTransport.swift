@@ -136,11 +136,11 @@ final class StableVaultClient {
 
     deinit { try? input.fileHandleForWriting.close() }
 
-    func call(_ action: String,_ account: String,value: Data? = nil,interactive: Bool = false) throws -> Object {
-        var request: Object = ["action":action,"account":account,"interactive":interactive]
+    func call(_ action: String,_ account: String,value: Data? = nil) throws -> Object {
+        var request: Object = ["action":action,"account":account]
         request["value"] = value?.base64EncodedString()
         try writeVaultFrame(request,input.fileHandleForWriting)
-        guard let result = try readVaultFrame(output.fileHandleForReading,timeout:interactive ? 90_000 : 3000) else {
+        guard let result = try readVaultFrame(output.fileHandleForReading,timeout:3000) else {
             throw Failure("钥匙串组件已断开",code:"keychain_component_unavailable")
         }
         if let error = result["error"] as? String {

@@ -90,6 +90,17 @@ def verify_copied_runtime(app):
     result = {"mcpTools": sorted(tools), "bundledNodeVersion": version}
     if stable_vault_envelope(app) is not None:
         result["stableVaultAuthorizationPresent"] = True
+        if "cmd LC_UUID" not in checked("/usr/bin/otool", "-l", binaries / "keyport-vault"):
+            raise UpgradeError("随包钥匙串组件缺少运行所需的 LC_UUID")
+        if checked(binaries / "keyportd", "--check-vault").strip() != "ready":
+            raise UpgradeError("复制出的网关未能启动随包钥匙串组件")
+        result["stableVaultStarted"] = True
+        launcher = binaries / "keyport-launcher"
+        if launcher.is_file():
+            if checked(launcher, "--check-vault").strip() != "ready":
+                raise UpgradeError("复制出的后台启动组件未能运行已验证的网关")
+            result["stableGatewayLauncherStarted"] = True
+            result["stableGatewayLauncherSHA256"] = sha256(launcher)
     return result
 
 

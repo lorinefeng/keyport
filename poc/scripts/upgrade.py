@@ -23,6 +23,7 @@ from zipfile import BadZipFile, ZipFile
 APP = "KeyPort.app"
 BUNDLE_ID = "org.keyport.poc.desktop"
 GATEWAY = "org.keyport.poc.gateway"
+STABLE_JOB = GATEWAY + ".launcher"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 
@@ -117,6 +118,14 @@ def inspect_bundle(path):
             or not isinstance(services, dict)
             or not all(services.get(GATEWAY + "." + name) is True for name in ("public", "admin"))):
         raise UpgradeError("KeyPort 后台组件配置无效")
+    launcher_config = manifest.with_name(STABLE_JOB + ".plist")
+    if launcher_config.exists():
+        with launcher_config.open("rb") as stream:
+            launcher = plistlib.load(stream)
+        executable = contents / "MacOS" / "keyport-launcher"
+        if (launcher != {**job, "Label": STABLE_JOB, "BundleProgram": "Contents/MacOS/keyport-launcher"}
+                or executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK)):
+            raise UpgradeError("KeyPort 固定启动组件配置无效")
     checked("/usr/bin/codesign", "--verify", "--deep", "--strict", path)
     return int(build)
 
@@ -141,11 +150,12 @@ def blocked(target):
             reasons.append(message)
         elif result.returncode != 1:
             raise UpgradeError("无法确认 KeyPort 进程状态")
-    job = run("/bin/launchctl", "print", f"gui/{os.getuid()}/{GATEWAY}")
-    if job.returncode == 0:
-        reasons.append("KeyPort 后台项仍已加载")
-    elif "Could not find service" not in job.stderr and "Could not find domain" not in job.stderr:
-        raise UpgradeError("无法确认 KeyPort 后台项状态")
+    for job_label in (GATEWAY, STABLE_JOB):
+        job = run("/bin/launchctl", "print", f"gui/{os.getuid()}/{job_label}")
+        if job.returncode == 0:
+            reasons.append("KeyPort 后台项仍已加载")
+        elif "Could not find service" not in job.stderr and "Could not find domain" not in job.stderr:
+            raise UpgradeError("无法确认 KeyPort 后台项状态")
     return reasons
 
 

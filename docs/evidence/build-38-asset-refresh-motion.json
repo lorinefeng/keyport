@@ -1,0 +1,44 @@
+{
+  "installedBuild": 38,
+  "assetRefresh": {
+    "manualShowsSuccessAndReadsNewRecordSeconds": 0.543,
+    "idleAutomaticRefreshSeconds": 15.845,
+    "busyAutomaticRefreshSeconds": 2.303,
+    "otherApiModelCount": 2,
+    "refreshedWhileSlowRequestInProgress": true,
+    "buttonOnlyOnAssetsPage": true,
+    "recordsRemainAfterTabSwitch": true
+  },
+  "transfer": {
+    "screenshotRecordedDuringTransfer": true,
+    "cancelledAfterBytes": 36700160,
+    "archiveBytes": 46268874,
+    "roundedServerPercentBeforeCapture": 57,
+    "progressDuringTransfer": true,
+    "cancellationRestoredDownloadControl": true
+  },
+  "cancelThenRetryInstalled": true,
+  "inPlaceUpdate": {
+    "build": 38,
+    "gatewayReadySeconds": 0.935,
+    "desktopReadySeconds": 4.64,
+    "realModelsReturnedSeconds": 2.196,
+    "models": 2,
+    "existingCredentialReused": true
+  },
+  "isolatedSparkle": {
+    "isolatedAppAndTestSigningKey": true,
+    "launchFailureClassification": true,
+    "signedFeedRead": true,
+    "archiveDownloaded": true,
+    "installedInPlace": true,
+    "relaunched": true,
+    "waitedForEditingAfterDownload": true,
+    "downloadProgressFromReceivedBytes": true,
+    "tamperedFeedRejected": true,
+    "partialDownloadKeptSignedOldApp": true,
+    "retryAfterInterruptionRelaunched": true,
+    "noModalWindowDuringInterruption": true
+  },
+  "regressionsPassed": 46
+}

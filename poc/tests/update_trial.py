@@ -24,6 +24,7 @@ import Foundation
     let updates = KeyPortUpdates.shared
     private var observation: AnyCancellable?
     private var messageObservation: AnyCancellable?
+    private var progressObservation: AnyCancellable?
     let root = Bundle.main.bundleURL.deletingLastPathComponent()
     let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as! String
 
@@ -51,6 +52,10 @@ import Foundation
         messageObservation = updates.$message.sink { [root] message in
             try? message.write(to:root.appendingPathComponent("status"),atomically:true,encoding:.utf8)
         }
+        progressObservation = updates.$downloadFraction.sink { [root] fraction in
+            guard let fraction, fraction > 0, fraction < 1 else { return }
+            try? Data().write(to:root.appendingPathComponent("download-progress"),options:.atomic)
+        }
         observation = updates.$availableVersion.sink { [weak self] version in
             guard let self, let version else { return }
             try? version.write(to:self.root.appendingPathComponent("offered"),atomically:true,encoding:.utf8)
@@ -62,7 +67,7 @@ import Foundation
             var retried = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds:100_000_000)
-                if NSApp.modalWindow != nil || NSApp.windows.contains(where:{ $0.attachedSheet != nil }) {
+                if NSApp.modalWindow != nil || NSApp.windows.contains(where:{ $0.isVisible || $0.attachedSheet != nil }) {
                     try? Data().write(to:root.appendingPathComponent("modal-window"))
                 }
                 if FileManager.default.fileExists(atPath:root.appendingPathComponent("editing-finished").path) {
@@ -175,12 +180,13 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
         app = root / "KeyPortUpdateTrial.app"
         candidate = root / "staging" / app.name
         authorize = None
-        if migration and migration.stable:
+        if migration:
             from authorize_vault import authorize as authorize_vault
             authorize = lambda app: authorize_vault(app,lambda document: run(
                 binaries / "sign_update","--ed-key-file","-","-p",document,input=private_key))
         make_app(app, framework, executable, 1, public_key, prefix + "appcast.xml", identifier,
-                 gateway=migration.previous if migration else None, authorize=authorize)
+                 gateway=migration.previous if migration else None,
+                 authorize=authorize if migration and migration.old_stable else None)
         make_app(candidate, framework, executable, 2, public_key, prefix + "appcast.xml", identifier,
                  gateway=migration.current if migration else None, authorize=authorize)
         archive = feed_dir / "update.zip"
@@ -248,6 +254,8 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                     raise RuntimeError((root / "process.log").read_text(errors="replace")[-2500:])
                 assert (root / "offered").read_text() == "0.0.2" and "/update.zip" in requests and waitedForEditing
                 assert installed == "2" and (root / "pid-1").read_text() != (root / "pid-2").read_text()
+                assert (root / "download-progress").exists(), "签名归档下载没有产生真实字节进度"
+                assert not (root / "modal-window").exists(), "下载阶段打开了独立的更新窗口"
                 if migration:
                     return migration.verify_upgrade_and_rollback(app, keptOldAfterInterruption)
                 if interruption:
@@ -256,7 +264,7 @@ def trial(root, binaries, framework, executable, public_key, private_key, tamper
                     return {"partialDownloadKeptSignedOldApp":True,"retryAfterInterruptionRelaunched":True,
                             "noModalWindowDuringInterruption":True}
                 return {"signedFeedRead": True, "archiveDownloaded": True, "installedInPlace": True, "relaunched": True,
-                        "waitedForEditingAfterDownload": True}
+                        "waitedForEditingAfterDownload": True, "downloadProgressFromReceivedBytes": True}
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -274,13 +282,11 @@ def main():
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--resource-migration", action="store_true", help="用实际新旧网关源码复验合成凭证、授权与额度")
     parser.add_argument("--stable-vault", action="store_true", help="用两个签名不同的网关复验同一钥匙串组件")
-    parser.add_argument("--confirm-keychain", action="store_true", help="允许 macOS 为隔离测试条目显示钥匙串确认")
     args = parser.parse_args()
-    if args.confirm_keychain and (not args.resource_migration or args.stable_vault):
-        parser.error("--confirm-keychain 只适用于旧版资源迁移验证")
     distribution = ROOT / ".build/sparkle-2.10.1/dist"
     binaries = distribution / "bin"
     framework = ROOT / ".build/KeyPort.app/Contents/Frameworks/Sparkle.framework"
+    release_views = [ROOT / "poc/native" / name for name in ("Release.swift","KeyPortDotSpinner.swift","ProgressMotion.swift")]
     with TemporaryDirectory(prefix="keyport-update-trial-") as temp:
         root = Path(temp).resolve()
         # 测试使用一次性种子，生产签名仍通过钥匙串完成。
@@ -296,19 +302,19 @@ def main():
         result = {"isolatedAppAndTestSigningKey": True, "launchFailureClassification": True}
         if args.resource_migration or args.stable_vault:
             from update_resource_trial import ResourceContinuity
-            migration = ResourceContinuity(root / "migration-support", confirm_keychain=args.confirm_keychain,
-                                           stable_public_key=public_key if args.stable_vault else None)
+            migration = ResourceContinuity(root / "migration-support",
+                                           stable_public_key=public_key, old_stable=args.stable_vault)
             migration_binary = root / "KeyPort"
             run("swiftc", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "-F", framework.parent, "-framework", "Sparkle",
                 "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-                migration.current_wire, ROOT / "poc/native/Release.swift", source, "-o", migration_binary)
+                migration.current_wire, *release_views, source, "-o", migration_binary)
             result["resourceContinuity"] = trial(root / "resource-upgrade", binaries, framework, migration_binary,
                                                  public_key, private_key, interruption=True, migration=migration)
         else:
             binary = root / "KeyPortUpdateTrial"
             run("swiftc", "-swift-version", "5", "-F", framework.parent, "-framework", "Sparkle",
                 "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-                ROOT / "poc/native/Wire.swift", ROOT / "poc/native/Release.swift", source, "-o", binary)
+                ROOT / "poc/native/Wire.swift", *release_views, source, "-o", binary)
             result.update(trial(root / "signed", binaries, framework, binary, public_key, private_key))
             result.update(trial(root / "tampered", binaries, framework, binary, public_key, private_key,tamper=True))
             result.update(trial(root / "interrupted", binaries, framework, binary, public_key, private_key,interruption=True))

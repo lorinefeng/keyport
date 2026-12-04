@@ -87,12 +87,27 @@ enum GatewayRegistration: String {
     case notDiscovered = "not_discovered"
     case unknown
 
-    static var service: SMAppService { .agent(plistName:label + ".plist") }
+    static let stableJob = label + ".launcher"
+    static var legacyService: SMAppService { .agent(plistName:label + ".plist") }
+    static var usesStableJob: Bool {
+        FileManager.default.fileExists(atPath:agentDirectory.appendingPathComponent(stableJob + ".plist").path)
+    }
+    private static var agentDirectory: URL {
+        macDir.deletingLastPathComponent().appendingPathComponent("Library/LaunchAgents")
+    }
+    static var jobLabel: String { usesStableJob ? stableJob : label }
+    static var jobProgram: String { "Contents/MacOS/" + (usesStableJob ? "keyport-launcher" : "keyportd") }
+    static var service: SMAppService { .agent(plistName:jobLabel + ".plist") }
     static var current: Self {
-        let plist = macDir.deletingLastPathComponent().appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
+        let plist = agentDirectory.appendingPathComponent(jobLabel + ".plist")
         guard FileManager.default.isReadableFile(atPath:plist.path),
               FileManager.default.isExecutableFile(atPath:macDir.appendingPathComponent("keyportd").path) else { return .notFound }
-        return Self(service.status)
+        let registration = Self(service.status)
+        if usesStableJob, registration == .notRegistered || registration == .notDiscovered,
+           Self(legacyService.status) == .requiresApproval {
+            return .requiresApproval
+        }
+        return registration
     }
     init(_ status: SMAppService.Status) {
         switch status {
@@ -202,11 +217,11 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     let payload = try bytes(message)
     try checkMessageSize(payload.count,action:message["action"] as? String ?? "")
     remote.exchange(payload) { data = $0; done.signal() }
-    let fast = ["list","describe","result","calls","callStatus","refreshCall","diagnosticReport","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
+    let fast = ["list","describe","result","calls","callStatus","refreshCall","generationDashboard","diagnosticReport","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
                 "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel","provisionQueue"]
         .contains(message["action"] as? String ?? "")
     let action = message["action"] as? String
-    let timeout = fast ? 5 : action == "invoke" ? 330 : action == "doctor" ? 8 : 100
+    let timeout = fast ? 5 : action == "gatewayHealth" ? 2 : action == "invoke" ? 330 : action == "doctor" ? 8 : 100
     #if KEYPORT_DESKTOP_RECOVERY
     let completed = done.wait(timeout: .now() + .seconds(timeout)) == .success
     guard completed, let data else {

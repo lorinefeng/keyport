@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import CoreServices
 import ServiceManagement
+import os
 import UniformTypeIdentifiers
 
 private let lightBrand = NSImage(contentsOf:assets.appendingPathComponent("BrandLight.png"))
@@ -100,8 +101,18 @@ private struct ActionIcon: View {
     @Published private(set) var gatewayRegistration: GatewayRegistration?
     @Published private(set) var online = false
     @Published private(set) var hasLoadedCatalog = false
+    @Published private(set) var generationCalls: [Object]?
+    @Published private(set) var generationRefreshFailed = false
+    @Published private(set) var generationRefreshRevision = 0
+    @Published private(set) var generationFilter: GenerationFilter = .all
+    @Published private(set) var hasArchivedGenerationCalls = false
+    enum GenerationManualRefresh: String {
+        case idle = "刷新"
+        case refreshing = "刷新中"
+        case refreshed = "已刷新"
+    }
+    @Published private(set) var generationManualRefresh = GenerationManualRefresh.idle
     @Published private(set) var configuringGateway = false
-    @Published private(set) var restoringKeychain = false
     @Published var note = ""
     @Published var agents = [String:AgentStatus]()
     @Published var agentNotes = [String:String]()
@@ -109,16 +120,25 @@ private struct ActionIcon: View {
     private var gatewayTimer: Timer?
     private var gatewayRetry: Task<Void,Never>?
     private var fetching = false
+    private var fetchingGenerationCalls = false
+    private var repeatGenerationFetch = false
+    private var generationHasActiveCalls = false
+    private var generationSnapshots = [GenerationFilter:[Object]]()
+    private var clearGenerationRefreshFeedback: Task<Void,Never>?
     private var rejectedProbes = 0
     private var failedProbes = 0
     private var registrationAttempts = 0
     private var nextRegistration = 0.0
+    var connectingGateway: Bool {
+        !online && gatewayRegistration != .requiresApproval && gatewayRegistration != .notFound &&
+            (failedProbes < 3 || configuringGateway)
+    }
     var status: String {
         if online { return "网关已连接" }
         switch gatewayRegistration {
         case .requiresApproval: return GatewayRegistration.requiresApproval.summary
         case .notFound: return GatewayRegistration.notFound.summary
-        default: return failedProbes >= 3 && !configuringGateway ? "网关暂未连接" : "正在连接网关"
+        default: return connectingGateway ? "正在连接网关" : "网关暂未连接"
         }
     }
     func start() {
@@ -130,7 +150,7 @@ private struct ActionIcon: View {
         for (agent, _) in Self.supportedAgents { integration("refresh",agent,false,retries:2) }
     }
     func refresh() {
-        guard !fetching, !configuringGateway, !restoringKeychain,
+        guard !fetching, !configuringGateway,
               !KeyPortUpdates.shared.terminatingForUpdate else { return }
         gatewayRetry?.cancel()
         gatewayRetry = nil
@@ -151,14 +171,19 @@ private struct ActionIcon: View {
             let unavailable: GatewayRegistration?
             switch result {
             case .success: unavailable = nil
-            case .failure(let error): unavailable = (error as? Failure)?.registration ?? .unknown
+            case .failure(let error):
+                let registration = (error as? Failure)?.registration ?? .unknown
+                if registration == .registered || registration == .unknown,
+                   (try? rpc(["action":"gatewayHealth"],admin:true)["connected"] as? Bool) == true {
+                    unavailable = nil
+                } else { unavailable = registration }
             }
             DispatchQueue.main.async {
                 self.fetching = false
-                guard !self.restoringKeychain, !KeyPortUpdates.shared.terminatingForUpdate else { return }
+                guard !KeyPortUpdates.shared.terminatingForUpdate else { return }
                 self.gatewayRegistration = unavailable
                 self.online = unavailable == nil
-                if case .failure(let error) = result {
+                if unavailable != nil, case .failure(let error) = result {
                     let rejected = (error as? Failure)?.transportRejected == true
                     self.failedProbes += 1
                     self.rejectedProbes = unavailable == .registered && rejected ? self.rejectedProbes + 1 : 0
@@ -166,13 +191,15 @@ private struct ActionIcon: View {
                     self.scheduleGatewayRetry()
                     return
                 }
-                guard case .success(let value) = result else { return }
-                self.hasLoadedCatalog = true
                 self.rejectedProbes = 0
                 self.failedProbes = 0
                 self.registrationAttempts = 0
                 self.nextRegistration = 0
-                KeyPortUpdates.shared.gatewayDidConnect()
+                guard case .success(let value) = result else { return }
+                if !self.hasLoadedCatalog {
+                    Logger(subsystem:"org.keyport.poc.desktop",category:"gateway-startup").info("Desktop received first gateway overview")
+                }
+                self.hasLoadedCatalog = true
                 self.catalog = (value["catalog"] as? Object)?["resources"] as? [Object] ?? []
                 self.pending = value["pending"] as? [Object] ?? []
                 self.grants = value["grants"] as? [Object] ?? []
@@ -198,35 +225,55 @@ private struct ActionIcon: View {
             DispatchQueue.main.async { done(result) }
         }
     }
-    func restoreCredentialAccess(_ uri: String, done: @escaping (Bool) -> Void = { _ in }) {
-        restoreSavedResources([uri],done:done)
+    var generationRefreshInterval: UInt64 {
+        generationHasActiveCalls ? 2 : 15
     }
-    func restoreSavedResources(_ uris: [String], done: @escaping (Bool) -> Void = { _ in }) {
-        guard !restoringKeychain, !uris.isEmpty else { return }
-        restoringKeychain = true
-        note = "正在恢复已保存的资源。请查看系统钥匙串提示。"
-        func restore(_ index: Int) {
-            request(["action":"restoreCredentialAccess","uri":uris[index]]) { result in
-                let remaining = uris.count - index - 1
-                switch result {
-                case .success where remaining > 0:
-                    self.note = "已恢复 \(index + 1) 个资源，正在恢复其余资源"
-                    restore(index + 1)
-                case .success:
-                    self.note = "已恢复 \(uris.count) 个已保存的资源"
-                    self.restoringKeychain = false
-                    self.refresh()
-                    done(true)
-                case .failure(let error):
-                    let reason = (error as? Failure)?.message ?? "无法恢复钥匙串访问"
-                    self.note = index > 0 ? "已恢复 \(index) 个资源。\(reason)" : reason
-                    self.restoringKeychain = false
-                    self.refresh()
-                    done(false)
+    func selectGenerationFilter(_ filter: GenerationFilter) {
+        guard generationFilter != filter else { return }
+        generationFilter = filter
+        generationCalls = generationSnapshots[filter]
+        generationRefreshFailed = false
+        refreshGenerationCalls(afterMutation:true)
+    }
+    func refreshGenerationCalls(manual: Bool = false,afterMutation: Bool = false) {
+        if manual {
+            clearGenerationRefreshFeedback?.cancel()
+            generationManualRefresh = .refreshing
+        }
+        guard !fetchingGenerationCalls else {
+            repeatGenerationFetch = repeatGenerationFetch || afterMutation
+            return
+        }
+        fetchingGenerationCalls = true
+        let filter = generationFilter
+        request(["action":"generationDashboard","filter":filter.rawValue]) { result in
+            self.fetchingGenerationCalls = false
+            if self.repeatGenerationFetch {
+                self.repeatGenerationFetch = false
+                self.refreshGenerationCalls()
+                return
+            }
+            if case .success(let value) = result, let calls = value["calls"] as? [Object] {
+                self.generationSnapshots[filter] = calls
+                self.generationCalls = calls
+                self.generationHasActiveCalls = value["hasActive"] as? Bool == true
+                self.hasArchivedGenerationCalls = value["hasArchived"] as? Bool == true
+                self.generationRefreshFailed = false
+            } else {
+                self.generationRefreshFailed = true
+            }
+            self.generationRefreshRevision &+= 1
+            if self.generationManualRefresh == .refreshing {
+                self.generationManualRefresh = self.generationRefreshFailed ? .idle : .refreshed
+                if self.generationManualRefresh == .refreshed {
+                    self.clearGenerationRefreshFeedback = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds:1_500_000_000)
+                        guard !Task.isCancelled else { return }
+                        self?.generationManualRefresh = .idle
+                    }
                 }
             }
         }
-        restore(0)
     }
     private func scheduleGatewayRetry() {
         guard !configuringGateway, failedProbes < 5,
@@ -255,8 +302,7 @@ private struct ActionIcon: View {
                 let service = GatewayRegistration.service
                 switch registration {
                 case .notRegistered, .notDiscovered:
-                    GatewayLaunchRepair.refreshBundleRegistration()
-                    try service.register()
+                    try GatewayLaunchRepair.register()
                     GatewayLaunchRepair.startRegisteredJob()
                 case .registered where registered:
                     if GatewayLaunchRepair.removeStaleJob() {
@@ -388,6 +434,8 @@ private struct DirectAccessEditor: View {
     let currentExpiry: Int?
     let finish: () -> Void
     let pendingID: String?
+    let replacement: Object?
+    let replacementSaved: (() -> Void)?
     @State private var selected: Set<String>
     @State private var duration: Int
     @State private var limit: String
@@ -396,11 +444,14 @@ private struct DirectAccessEditor: View {
     @State private var problem = ""
 
     init(model: Model, uri: String, resource: Object, pendingID: String? = nil,
-         requestedOperation: String? = nil, finish: @escaping () -> Void) {
+         requestedOperation: String? = nil, replacement: Object? = nil, replacementSaved: (() -> Void)? = nil,
+         finish: @escaping () -> Void) {
         self.model = model
         self.uri = uri
         self.finish = finish
         self.pendingID = pendingID
+        self.replacement = replacement
+        self.replacementSaved = replacementSaved
         name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
         let available = (resource["operations"] as? [Object] ?? [])
             .compactMap { $0["name"] as? String }.filter { $0 != "createVideo" }
@@ -409,7 +460,7 @@ private struct DirectAccessEditor: View {
         let expiry = settings?["expiresAt"] as? Int
         let unexpired = expiry.flatMap { $0 > now() ? $0 : nil }
         currentExpiry = unexpired
-        let defaults = requestedOperation.map { [$0,"models"] } ?? available
+        let defaults = replacement == nil ? (requestedOperation.map { [$0,"models"] } ?? available) : []
         let previous = settings?["operations"] as? [String] ?? defaults
         _selected = State(initialValue:Set(previous + (requestedOperation.map { [$0] } ?? [])).intersection(available))
         _duration = State(initialValue:unexpired != nil ? -1 : (expiry != nil ? 86400 : 0))
@@ -429,8 +480,13 @@ private struct DirectAccessEditor: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(pendingID == nil ? "设置授权范围" : "允许，但规定用量范围").font(.title2.weight(.semibold))
+            Text(replacement != nil ? "保存凭证和授权" : pendingID == nil ? "设置授权范围" : "允许，但规定用量范围")
+                .font(.title2.weight(.semibold))
             Text(name).font(.subheadline).foregroundStyle(.secondary)
+            if replacement != nil {
+                Text("旧授权当前无法读取。选好本机 Agent 可调用的操作，Key 会随本次授权一起保存。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Form {
                 Section("允许的操作") {
                     ForEach(operations,id:\.self) { operation in
@@ -469,7 +525,9 @@ private struct DirectAccessEditor: View {
             HStack {
                 Spacer()
                 Button("取消",role:.cancel,action:finish).keyboardShortcut(.cancelAction).disabled(saving)
-                Button(saving ? "正在保存…" : "保存授权") { save() }
+                Button(action:save) {
+                    KeyPortWaitingLabel(saving ? "正在保存…" : replacement == nil ? "保存授权" : "保存并授权",waiting:saving)
+                }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canSave)
             }
         }.padding(22)
@@ -481,13 +539,21 @@ private struct DirectAccessEditor: View {
         if metersSelected { options["tokenLimit"] = tokenLimit }
         if duration == -1 { options["expiresAt"] = currentExpiry }
         else if duration > 0 { options["expiresAt"] = now() + duration }
+        var message: Object = ["action":"access","uri":uri,"enabled":true,"options":options]
+        if let replacement {
+            guard let revision = replacement["lockedAuthorizationRevision"] as? String else { return }
+            message = replacement
+            message.removeValue(forKey:"lockedAuthorizationRevision")
+            message["replacementAuthorization"] = ["revision":revision,"options":options]
+        }
         saving = true
         problem = ""
-        model.send(["action":"access","uri":uri,"enabled":true,"options":options]) { ok in
+        model.send(message) { ok in
             saving = false
             if ok {
                 if let pendingID { model.send(["action":"approve","id":pendingID]) }
-                finish()
+                if let replacementSaved { replacementSaved() }
+                else { finish() }
             }
             else { problem = model.note; model.note = "" }
         }
@@ -538,6 +604,7 @@ private struct ResourceInspector: View {
     @State private var connectionEpoch = 0
     @State private var probeID = UUID()
     @State private var editingAccess = false
+    @State private var replacingCredential = false
     @State private var authorizeReplacement = false
     @State private var importingOpenAPI = false
     @State private var importedOpenAPI: ImportedOperationList?
@@ -561,6 +628,10 @@ private struct ResourceInspector: View {
     private var acceptsOptionalKey: Bool { usesCustomURL(resource["provider"] as? String ?? "") }
     private var requiresCredential: Bool { saved["credentialRequired"] as? Bool == true }
     private var replacesAuthority: Bool { addressChanged || (!hasCredential && !requiresCredential && !trimmed(token).isEmpty) }
+    private var needsReplacementAuthorization: Bool {
+        !replacesAuthority && importedOpenAPI?.operations.isEmpty != false &&
+            !trimmed(token).isEmpty && saved["lockedAuthorizationRevision"] != nil
+    }
     private var editableAddress: Bool { resource["allowsAddressEdit"] as? Bool == true }
     private var supportsModels: Bool {
         (resource["operations"] as? [Object])?.contains { $0["name"] as? String == "models" } == true
@@ -574,7 +645,11 @@ private struct ResourceInspector: View {
     }
     private var slug: String { String(uri.dropFirst("keyport://api/".count)) }
     var body: some View {
-        if editingAccess {
+        if replacingCredential {
+            DirectAccessEditor(model:model,uri:uri,resource:saved,replacement:credentialEditMessage(),replacementSaved:{ close(true) }) {
+                replacingCredential = false
+            }.tint(accent)
+        } else if editingAccess {
             DirectAccessEditor(model:model,uri:uri,resource:saved) { editingAccess = false }.tint(accent)
         } else {
             editorBody
@@ -629,8 +704,9 @@ private struct ResourceInspector: View {
                                 Text("模型列表").font(.headline)
                                 if let models { Text("\(models.count) 个").font(.caption).foregroundStyle(.secondary) }
                                 Spacer()
-                                if testing { ProgressView().controlSize(.small).accessibilityLabel("正在获取模型") }
-                                Button("获取模型列表",action:fetchModels)
+                                Button(action:fetchModels) {
+                                    KeyPortWaitingLabel(testing ? "正在获取模型…" : "获取模型列表",waiting:testing)
+                                }
                                     .disabled(testing || saving || !validConnection || !model.online)
                             }
                             if let models { DiscoveredModels(models:models) }
@@ -649,7 +725,9 @@ private struct ResourceInspector: View {
                 HStack {
                     Spacer()
                     Button("取消") { close(false) }.keyboardShortcut(.cancelAction).disabled(saving)
-                    Button(saving ? "正在保存…" : "保存",action:save)
+                    Button(action:save) {
+                        KeyPortWaitingLabel(saving ? "正在保存…" : needsReplacementAuthorization ? "继续" : "保存",waiting:saving)
+                    }
                         .buttonStyle(.borderedProminent).tint(accent)
                         .disabled(saving || testing || !validConnection || !hasChanges || !model.online)
                 }
@@ -670,10 +748,11 @@ private struct ResourceInspector: View {
     private var maintenance: some View {
         let authorized = saved["access"] as? String == "localAgents"
         let needsRecovery = saved["accessNeedsRecovery"] as? Bool == true
+        let unavailable = saved["access"] as? String == "unavailable"
         return VStack(alignment:.leading,spacing:10) {
             Text("授权").font(.headline)
             HStack {
-                Label(needsRecovery ? "待恢复钥匙串" : requiresCredential ? "待保存 API Key" : authorized ? "本机 Agent 已授权" : "按请求批准",
+                Label(needsRecovery ? "凭证暂不可用" : unavailable ? "暂不可用" : requiresCredential ? "待保存 API Key" : authorized ? "本机 Agent 已授权" : "未开启直接调用",
                       systemImage:needsRecovery ? "key" : "lock.shield")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
@@ -682,24 +761,14 @@ private struct ResourceInspector: View {
                         model.send(["action":"access","uri":uri,"enabled":false])
                     }
                 }
-                Button("设置授权范围") { editingAccess = true }.disabled(needsRecovery || requiresCredential || hasChanges)
+                let canAuthorizeWithoutKey = !hasCredential && !requiresCredential && saved["lockedAuthorizationRevision"] != nil
+                Button("设置授权范围") { editingAccess = true }
+                    .disabled((unavailable && !canAuthorizeWithoutKey) || requiresCredential || hasChanges)
             }
             if let limit = (saved["localAccessSettings"] as? Object)?["tokenLimit"] as? Int {
                 Text("累计上限 \(limit.formatted()) Token").font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                if needsRecovery {
-                    Button("恢复钥匙串访问") {
-                        model.restoreCredentialAccess(uri) { ok in
-                            if ok {
-                                problem = ""
-                                if supportsModels && validConnection { fetchModels() }
-                            } else {
-                                problem = model.note
-                            }
-                        }
-                    }.disabled(model.restoringKeychain)
-                }
                 if hasCredential && resource["provider"] as? String != "vidu" {
                     Button("复用凭证",action:share).disabled(hasChanges)
                 }
@@ -708,7 +777,6 @@ private struct ResourceInspector: View {
                     Link("接口文档",destination:url)
                 }
             }
-            if model.restoringKeychain { Text(model.note).font(.caption).foregroundStyle(.secondary) }
         }.disabled(saving)
     }
     private func entry<V: View>(_ label: String,@ViewBuilder content: () -> V) -> some View {
@@ -748,12 +816,22 @@ private struct ResourceInspector: View {
             }
         }
     }
-    private func save() {
+    private func credentialEditMessage() -> Object {
         var message = connectionMessage("editResource")
         message["provider"] = resource["provider"]
         message["slug"] = slug
         message["displayName"] = name
         if replacesAuthority || importedOpenAPI?.operations.isEmpty == false { message["localAccess"] = authorizeReplacement }
+        message["lockedAuthorizationRevision"] = saved["lockedAuthorizationRevision"]
+        return message
+    }
+    private func save() {
+        var message = credentialEditMessage()
+        if needsReplacementAuthorization {
+            replacingCredential = true
+            return
+        }
+        message.removeValue(forKey:"lockedAuthorizationRevision")
         saving = true
         problem = ""
         model.send(message) { ok in
@@ -816,6 +894,8 @@ private struct ResourceImportPreview: Identifiable {
     @State private var showingResourceGuide = false
     @State private var importingResourceArchive = false
     @State private var exportingResourceArchive = false
+    @State private var resourceTransferStatus: String?
+    @State private var grantOperations = Set<String>()
     @State private var exportedResources: ExportedResources?
     @State private var resourceImportPreview: ResourceImportPreview?
     @State private var copiedResourcePrompt = false
@@ -826,6 +906,9 @@ private struct ResourceImportPreview: Identifiable {
     @State private var choosingProvider = true
     @State private var testEpoch = UUID()
     @State private var rowTest = [String:String]()
+    @State private var testingRows = Set<String>()
+    @State private var openedGenerationChannels = Set<String>()
+    @State private var openedInitialGenerationChannel = false
     @State private var resourceEditorVisible = false
     @State private var undoRemoval: (uri:String, until:Date)?
     @State private var scrollToResource = ""
@@ -859,9 +942,14 @@ private struct ResourceImportPreview: Identifiable {
                     ScrollView {
                         VStack(alignment:.leading,spacing:16) {
                             if !model.note.isEmpty { feedback(model.note,success:nil) }
+                            if let resourceTransferStatus {
+                                KeyPortWaitingLabel(resourceTransferStatus).font(.callout).foregroundStyle(.secondary)
+                            }
                             switch tab {
                             case "资源": resources
-                            case "生成状态与资产": GenerationDashboard(model:model,accent:accent)
+                            case "生成状态与资产":
+                                GenerationDashboard(model:model,accent:accent,opened:$openedGenerationChannels,
+                                                    openedInitialChannel:$openedInitialGenerationChannel)
                             case "授权": approvals
                             case "用量统计": history
                             case "设置":
@@ -999,31 +1087,34 @@ private struct ResourceImportPreview: Identifiable {
             navigation(managementPages).disabled(panelOpen)
             VStack(alignment:.leading,spacing:8) {
                 Rectangle().fill(lineColor).frame(height:1)
-                HStack(alignment:.center,spacing:8) {
-                    VStack(alignment:.leading,spacing:5) {
-                        HStack(spacing:7) {
-                            Circle().fill(model.online ? accent : .secondary).frame(width:6,height:6).accessibilityHidden(true)
-                            Text(model.status).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment:.leading,spacing:5) {
+                    HStack(spacing:7) {
+                        if model.connectingGateway {
+                            KeyPortDotSpinner(size:12)
+                        } else {
+                            Circle().fill(model.online ? accent : .secondary)
+                                .frame(width:6,height:6).frame(width:12).accessibilityHidden(true)
                         }
-                        Text("KeyPort v" + ReleaseInfo.version).font(.caption2).foregroundStyle(.secondary)
+                        Text(model.status).font(.caption).foregroundStyle(.secondary)
                     }
-                    Spacer(minLength:0)
-                    if let version = updates.availableVersion {
-                        Button(action:updates.install) {
-                            Image(systemName:"arrow.down.to.line").font(.system(size:12,weight:.semibold))
-                                .frame(width:26,height:26)
-                                .background(accent,in:Circle()).foregroundStyle(appearance == .dark ? .black : .white)
-                        }.buttonStyle(.plain).disabled(updates.checking || updates.installing)
-                            .help("下载并安装 " + version).accessibilityLabel("下载并安装更新")
-                    }
+                    Text("KeyPort v" + ReleaseInfo.version).font(.caption2).foregroundStyle(.secondary)
                 }
                 if !model.online && model.gatewayRegistration == .requiresApproval {
                     Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small)
                 }
-                if updates.installing {
-                    Text(updates.message).font(.caption).foregroundStyle(.secondary)
+                if tab != "设置" && (updates.availableVersion != nil || updates.installing || updates.showDownloadFeedback) {
+                    HStack(spacing:0) {
+                        if updates.showDownloadFeedback && !updates.installing {
+                            Text(updates.message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength:0)
+                        if updates.availableVersion != nil || updates.installing {
+                            UpdateDownloadControl(updates:updates,accent:accent,compact:true)
+                        }
+                    }
                 }
             }.padding(.horizontal,6)
+                .animation(reduceMotion ? nil : KeyPortMotion.progress,value:updates.installing)
         }.padding(15).frame(width:192).background(panelColor)
     }
     private var updateCanInstall: Bool { !panelOpen && !saving && !testing }
@@ -1056,19 +1147,49 @@ private struct ResourceImportPreview: Identifiable {
                     Button("导出全部资源…") { exportResourceArchive() }
                 } label: {
                     Label("配置",systemImage:"arrow.up.arrow.down")
-                }.disabled(!model.online)
+                }.disabled(!model.online || resourceTransferStatus != nil)
                 Button { showCreate(true) } label: {
                     HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text("新建资源") }
                 }.buttonStyle(.borderedProminent).tint(accent).accessibilityLabel("新建 API 资源")
                     .disabled(!model.online)
+            } else if tab == "生成状态与资产" {
+                if model.hasArchivedGenerationCalls || model.generationFilter == .archived {
+                    Button {
+                        model.selectGenerationFilter(model.generationFilter == .archived ? .all : .archived)
+                    } label: {
+                        Label(model.generationFilter == .archived ? "返回记录" : "已归档",
+                              systemImage:model.generationFilter == .archived ? "chevron.left" : "archivebox")
+                    }.buttonStyle(ResourceActionStyle(accent:accent))
+                }
+                let feedback = model.generationManualRefresh
+                Button { model.refreshGenerationCalls(manual:true) } label: {
+                    HStack(spacing:6) {
+                        if feedback == .refreshing {
+                            KeyPortDotSpinner(size:14)
+                        } else {
+                            Image(systemName:feedback == .refreshed ? "checkmark" : "arrow.clockwise")
+                                .frame(width:14,height:14).accessibilityHidden(true)
+                        }
+                        Text(feedback.rawValue).frame(minWidth:42)
+                    }
+                }
+                .buttonStyle(ResourceActionStyle(accent:accent))
+                .keyboardShortcut("r",modifiers:.command)
+                .accessibilityLabel("刷新调用记录")
+                .accessibilityValue(feedback == .idle ? "" : feedback.rawValue)
+                .help("立即刷新调用记录（⌘R）")
+                .disabled(feedback == .refreshing)
             }
         }.padding(.horizontal,28).padding(.vertical,18)
     }
 
     private func exportResourceArchive(uris: [String]? = nil) {
+        guard resourceTransferStatus == nil else { return }
+        resourceTransferStatus = "正在准备导出…"
         var request: Object = ["action":"exportResourceArchive"]
         request["uris"] = uris
         model.request(request) { result in
+            resourceTransferStatus = nil
             do {
                 let reply = try result.get()
                 guard let archive = reply["archive"] as? Object else { throw Failure("无法读取资源配置") }
@@ -1119,7 +1240,9 @@ private struct ResourceImportPreview: Identifiable {
             try require(data.count <= resourceArchiveLimit,"资源配置文件超过 8 MiB")
         }
         let archive = try decode(data)
+        resourceTransferStatus = "正在读取资源配置…"
         model.request(["action":"inspectResourceArchive","archive":archive]) { result in
+            resourceTransferStatus = nil
             switch result {
             case .success(let reply):
                 resourceImportPreview = ResourceImportPreview(archive:archive,items:reply["items"] as? [Object] ?? [],
@@ -1155,7 +1278,9 @@ private struct ResourceImportPreview: Identifiable {
                 Button("取消",role:.cancel) { resourceImportPreview = nil }.keyboardShortcut(.cancelAction)
                 Button("导入 \(preview.ready) 条资源") {
                     resourceImportPreview = nil
+                    resourceTransferStatus = "正在导入资源…"
                     model.request(["action":"importResourceArchive","archive":preview.archive]) { result in
+                        resourceTransferStatus = nil
                         switch result {
                         case .success(let reply):
                             model.note = "已导入 \(reply["importable"] as? Int ?? 0) 条资源"
@@ -1170,10 +1295,9 @@ private struct ResourceImportPreview: Identifiable {
 
     var resources: some View {
         let filter = trimmed(query)
-        let needsRecovery = model.catalog.filter { $0["accessNeedsRecovery"] as? Bool == true }
         let visible = model.catalog.filter { item in
-            let access = item["access"] as? String == "localAgents"
-            let matchesAccess = resourceAccess == "全部" || (resourceAccess == "已授权" ? access : !access)
+            let access = item["access"] as? String
+            let matchesAccess = resourceAccess == "全部" || access == (resourceAccess == "已授权" ? "localAgents" : "approval")
             let matchedOperation = (item["operations"] as? [Object] ?? []).contains {
                 ($0["name"] as? String ?? "").localizedCaseInsensitiveContains(filter)
             }
@@ -1184,23 +1308,12 @@ private struct ResourceImportPreview: Identifiable {
         return VStack(alignment:.leading,spacing:12) {
             if !model.hasLoadedCatalog {
                 HStack(spacing:10) {
-                    if model.gatewayRegistration != .requiresApproval && model.gatewayRegistration != .notFound {
-                        ProgressView().controlSize(.small)
+                    if model.online || model.connectingGateway {
+                        KeyPortDotSpinner(size:20)
                     }
-                    Text(model.status).foregroundStyle(.secondary)
+                    Text(model.online ? "正在读取资源…" : model.status).foregroundStyle(.secondary)
                 }.padding(.vertical,12)
             } else {
-            if model.online, !needsRecovery.isEmpty {
-                panel {
-                    HStack(spacing:12) {
-                        Label("\(needsRecovery.count) 个资源需要恢复钥匙串访问",systemImage:"key")
-                        Spacer()
-                        Button(model.restoringKeychain ? "正在恢复…" : "恢复已保存资源") {
-                            model.restoreSavedResources(needsRecovery.compactMap { $0["uri"] as? String })
-                        }.disabled(model.restoringKeychain)
-                    }.font(.callout)
-                }
-            }
             if let undoRemoval, undoRemoval.until > Date() {
                 HStack {
                     Label("已删除资源",systemImage:"checkmark.circle")
@@ -1214,7 +1327,7 @@ private struct ResourceImportPreview: Identifiable {
             }
             HStack {
                 Picker("授权筛选",selection:$resourceAccess) {
-                    ForEach(["全部","已授权","待批准"],id:\.self) { Text($0).tag($0) }
+                    ForEach(["全部","已授权","未授权"],id:\.self) { Text($0).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
                 searchField("搜索资源、地址或操作",text:$query).frame(maxWidth:235)
@@ -1360,10 +1473,14 @@ private struct ResourceImportPreview: Identifiable {
                     Button("取消") { showCreate(false) }.disabled(saving)
                     Spacer(minLength:4)
                     if offersTest {
-                        Button(testing ? "测试中…" : "测试连接",action:testResource)
+                        Button(action:testResource) {
+                            KeyPortWaitingLabel(testing ? "测试中…" : "测试连接",waiting:testing)
+                        }
                             .disabled(!canSave || testing)
                     }
-                    Button(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源"),action:saveResource)
+                    Button(action:saveResource) {
+                        KeyPortWaitingLabel(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源"),waiting:saving)
+                    }
                         .buttonStyle(.borderedProminent).tint(accent).disabled(!canSave)
                 }.padding(.horizontal,22).padding(.vertical,14)
             }
@@ -1399,6 +1516,7 @@ private struct ResourceImportPreview: Identifiable {
         let provider = resource["provider"] as? String ?? ""
         let access = resource["access"] as? String == "localAgents"
         let needsRecovery = resource["accessNeedsRecovery"] as? Bool == true
+        let unavailable = resource["access"] as? String == "unavailable"
         let address = (resource["origin"] as? String ?? "") + (resource["basePath"] as? String ?? "")
         let name = resource["displayName"] as? String ?? String(uri.dropFirst("keyport://api/".count))
         return HStack(alignment:.center,spacing:12) {
@@ -1409,13 +1527,15 @@ private struct ResourceImportPreview: Identifiable {
                 Text(uri).font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
                 Text(address).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 if let result = rowTest[uri] {
-                    Text(result).font(.caption).foregroundStyle(.secondary)
+                    KeyPortWaitingLabel(result,waiting:testingRows.contains(uri)).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength:8)
-            Label(uri == demoURI ? "演示资源" : (needsRecovery ? "待恢复钥匙串" : (access ? "已授权" : "按请求批准")),
-                  systemImage:needsRecovery ? "key" : (access ? "checkmark.shield" : "lock"))
-                .font(.caption).foregroundStyle(access ? accent : .secondary).lineLimit(1)
+            if uri == demoURI || needsRecovery || unavailable || access {
+                Label(uri == demoURI ? "演示资源" : needsRecovery ? "凭证暂不可用" : unavailable ? "暂不可用" : "已授权",
+                      systemImage:needsRecovery ? "key" : unavailable ? "exclamationmark.circle" : "checkmark.shield")
+                    .font(.caption).foregroundStyle(access ? accent : .secondary).lineLimit(1)
+            }
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(uri,forType:.string)
@@ -1481,14 +1601,16 @@ private struct ResourceImportPreview: Identifiable {
     func resourceActions(_ uri: String) -> some View {
         VStack(alignment:.leading,spacing:1) {
             if uri != demoURI { quickAction("测试连接",symbol:"bolt.horizontal.circle") {
+                guard testingRows.insert(uri).inserted else { return }
                 rowTest[uri] = "正在测试连接…"
                 model.request(["action":"testConnection","uri":uri]) { result in
+                    testingRows.remove(uri)
                     switch result {
                     case .success(let answer): rowTest[uri] = answer["message"] as? String ?? "连接成功"
                     case .failure(let error): rowTest[uri] = failure(error)["error"] as? String ?? "连接失败"
                     }
                 }
-            }
+            }.disabled(testingRows.contains(uri))
             }
             quickAction("查询用量",symbol:"chart.bar") { showUsage(uri) }
             Divider().padding(.vertical,3)
@@ -1706,6 +1828,7 @@ private struct ResourceImportPreview: Identifiable {
             if model.pending.isEmpty && model.grants.isEmpty { emptyState("暂无待批请求","按请求授权的调用会出现在这里。") }
             ForEach(model.pending.indices,id:\.self) { index in
                 let request = model.pending[index], id = request["id"] as? String ?? ""
+                let running = grantOperations.contains(id)
                 panel {
                     VStack(alignment:.leading,spacing:9) {
                         Text("等待批准").font(.caption).foregroundStyle(.secondary)
@@ -1715,8 +1838,12 @@ private struct ResourceImportPreview: Identifiable {
                             Text("Vidu Q1 · 5 秒 · 1080p · 唯一一次提交").font(.caption).foregroundStyle(.secondary)
                         }
                         HStack {
-                            Button("批准此请求") { model.send(["action":"approve","id":id,"quoteConfirmed":quote]); quote = false }
-                                .buttonStyle(.borderedProminent).tint(accent)
+                            Button {
+                                performGrantAction("approve",id:id,quoteConfirmed:quote)
+                                quote = false
+                            } label: {
+                                KeyPortWaitingLabel(running ? "正在处理…" : "批准此请求",waiting:running)
+                            }.buttonStyle(.borderedProminent).tint(accent)
                             if request["kind"] as? String == "invoke",
                                ["chat","chatStream"].contains(request["operation"] as? String ?? ""),
                                let uri = request["uri"] as? String,
@@ -1729,29 +1856,39 @@ private struct ResourceImportPreview: Identifiable {
                                 }
                             }
                             Button("拒绝") { model.send(["action":"reject","id":id]) }
-                        }
+                        }.disabled(running)
                     }
                 }
             }
             ForEach(model.grants.indices,id:\.self) { index in
                 let grant = model.grants[index], id = grant["id"] as? String ?? ""
+                let running = grantOperations.contains(id)
+                let recovery = grant["operation"] as? String == "createVideo"
                 panel {
                     VStack(alignment:.leading,spacing:9) {
                         Text("固定版本授权").font(.caption).foregroundStyle(.secondary)
                         grantInfo(grant)
                         if let outcome = grant["outcome"] as? Object { videoOutcome(outcome) }
                         HStack {
-                            if grant["operation"] as? String == "createVideo" {
-                                Button("仅查询原任务") { model.send(["action":"recover","id":id]) }
-                            } else {
-                                Button("执行此版本") { model.send(["action":"run","id":id]) }
-                            }
+                            Button {
+                                performGrantAction(recovery ? "recover" : "run",id:id)
+                            } label: {
+                                KeyPortWaitingLabel(running ? "正在处理…" : (recovery ? "仅查询原任务" : "执行此版本"),
+                                                   waiting:running)
+                            }.disabled(running)
                             Button("撤销授权") { model.send(["action":"revoke","id":id]) }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func performGrantAction(_ action: String,id: String,quoteConfirmed: Bool? = nil) {
+        guard grantOperations.insert(id).inserted else { return }
+        var request: Object = ["action":action,"id":id]
+        request["quoteConfirmed"] = quoteConfirmed
+        model.send(request) { _ in grantOperations.remove(id) }
     }
 
     var history: some View {
@@ -1762,10 +1899,11 @@ private struct ResourceImportPreview: Identifiable {
                     Button("打开产物") { NSWorkspace.shared.open(URL(fileURLWithPath:file)) }
                 }
                 if let id = originalGrant(for:entry) {
-                    Button("查询原任务") { model.send(["action":"recover","id":id]) }
+                    Button("查询原任务") { performGrantAction("recover",id:id) }.disabled(grantOperations.contains(id))
                 }
             } label: {
-                Image(systemName:"ellipsis")
+                if let id = originalGrant(for:entry), grantOperations.contains(id) { KeyPortDotSpinner(size:14) }
+                else { Image(systemName:"ellipsis") }
             }.menuIndicator(.hidden).fixedSize().accessibilityLabel("调用详情菜单"))
         }
     }
@@ -1815,10 +1953,7 @@ private struct ResourceImportPreview: Identifiable {
                 if model.syncing.isEmpty {
                     emptyState("暂未检测到可直接同步的 Agent","也可以将 KeyPort 的安装提示词发给你的 Agent。")
                 } else {
-                    HStack(spacing:8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在检测本机 Agent…").font(.callout).foregroundStyle(.secondary)
-                    }
+                    KeyPortWaitingLabel("正在检测本机 Agent…").font(.callout).foregroundStyle(.secondary)
                 }
             }
             ForEach(detected,id:\.0) { agent, name in
@@ -1863,7 +1998,7 @@ private struct ResourceImportPreview: Identifiable {
                     }
                 }
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                if busy { KeyPortDotSpinner(size:16) }
                 if let status,
                    let path = status.skill == "conflict" ? status.target :
                     ["conflict","unavailable","disabled"].contains(status.mcp) ? status.configPath : nil {

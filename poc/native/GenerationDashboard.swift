@@ -3,24 +3,43 @@ import AVFoundation
 import ImageIO
 import SwiftUI
 
+enum GenerationFilter: String, Hashable, CaseIterable {
+    case all, active, failed, assets, archived
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .active: return "进行中"
+        case .failed: return "失败"
+        case .assets: return "有产物"
+        case .archived: return "已归档"
+        }
+    }
+}
+
 @MainActor struct GenerationDashboard: View {
     @ObservedObject var model: Model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let accent: Color
-    @State private var calls: [Object] = []
-    @State private var opened: Set<String> = []
-    @State private var openedInitialChannel = false
+    @Binding var opened: Set<String>
+    @Binding var openedInitialChannel: Bool
     @State private var playingFile: URL?
-    @State private var loading = false
-    @State private var error = ""
-    @State private var refreshingTask: String?
-    private let timer = Timer.publish(every:2,on:.main,in:.common).autoconnect()
+    @State private var taskError = ""
+    @State private var refreshingTasks = Set<String>()
+    @State private var showingFailure: String?
+    @State private var managingArchive = false
+    @State private var archiveFeedback: String?
+    @State private var undoArchive: (uri: String, batch: String)?
+    @State private var trashedFiles = Set<URL>()
+    @State private var visibleChannels = Set<String>()
 
     private struct Channel: Identifiable {
         let id: String
         let name: String
         let calls: [Object]
-        var inProgress: Int { calls.filter { ["queued","sending","submitted","running"].contains($0["state"] as? String ?? "") }.count }
+        var inProgress: Int {
+            calls.filter { ["queued","sending","submitted","running"].contains($0["state"] as? String ?? "") }.count
+        }
     }
 
     private struct Receipt: Identifiable {
@@ -34,7 +53,7 @@ import SwiftUI
     }
 
     private var channels: [Channel] {
-        Dictionary(grouping:calls) { $0["uri"] as? String ?? "" }.compactMap { uri, rows in
+        Dictionary(grouping:model.generationCalls ?? []) { $0["uri"] as? String ?? "" }.compactMap { uri, rows in
             guard !uri.isEmpty else { return nil }
             let resource = model.catalog.first { $0["uri"] as? String == uri }
             let name = (resource?["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ??
@@ -46,34 +65,88 @@ import SwiftUI
         }
     }
 
+    private var initialChannel: String? {
+        guard !openedInitialChannel, let calls = model.generationCalls else { return nil }
+        let newestAsset = calls
+            .filter { !GenerationAsset.from($0).isEmpty }
+            .max { ($0["createdAt"] as? Int ?? 0) < ($1["createdAt"] as? Int ?? 0) }
+        return newestAsset?["uri"] as? String ?? channels.first?.id
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            if !error.isEmpty { Label(error,systemImage:"exclamationmark.circle").font(.callout) }
-            if channels.isEmpty {
-                Text(loading ? "正在读取调用状态…" : "暂无调用和产物")
-                    .font(.headline).padding(.vertical,12)
+            if model.generationFilter == .archived {
+                Text("已归档的记录").font(.headline)
+            } else {
+                HStack(spacing:5) {
+                    ForEach(GenerationFilter.allCases.filter { $0 != .archived },id:\.self) { filter in
+                        let selected = model.generationFilter == filter
+                        Button(filter.title) { model.selectGenerationFilter(filter) }
+                            .buttonStyle(ResourceActionStyle(accent:accent,selected:selected))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }.accessibilityElement(children:.contain).accessibilityLabel("筛选调用记录")
+            }
+            if let archiveFeedback {
+                HStack {
+                    Label(archiveFeedback,systemImage:"archivebox").foregroundStyle(.secondary)
+                    if let undoArchive {
+                        Button("撤销归档") {
+                            changeArchive(uri:undoArchive.uri,restore:true,batch:undoArchive.batch)
+                        }.buttonStyle(.borderless).disabled(managingArchive || !model.online)
+                    }
+                }.font(.callout)
+            }
+            if model.generationRefreshFailed {
+                Label(model.generationCalls == nil ? "暂时无法读取调用记录，正在重试" : "暂时无法刷新，正在显示上次的记录",
+                      systemImage:"arrow.clockwise").font(.callout).foregroundStyle(.secondary)
+            }
+            if !taskError.isEmpty { Label(taskError,systemImage:"exclamationmark.circle").font(.callout) }
+            if model.generationCalls == nil {
+                if !model.generationRefreshFailed {
+                    KeyPortWaitingLabel("正在读取调用状态…").font(.callout).foregroundStyle(.secondary)
+                }
+            } else if channels.isEmpty {
+                Text(emptyLabel).font(.headline).padding(.vertical,12)
             }
             ForEach(channels) { channel in
                 VStack(spacing:0) {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.17)) {
-                            if !opened.insert(channel.id).inserted { opened.remove(channel.id) }
+                    HStack(spacing:0) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration:0.17)) {
+                                if !opened.insert(channel.id).inserted { opened.remove(channel.id) }
+                            }
+                        } label: {
+                            HStack(spacing:12) {
+                                Image(systemName:opened.contains(channel.id) ? "chevron.down" : "chevron.right")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width:14)
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(channel.name).font(.headline)
+                                    Text(channel.id).font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if channel.inProgress > 0 {
+                                    Text("\(channel.inProgress) 项进行中").font(.callout).foregroundStyle(accent)
+                                }
+                                Text("\(channel.calls.count) 条记录").font(.caption).foregroundStyle(.secondary)
+                            }.padding(14).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        if model.generationFilter == .archived || channel.calls.contains(where:{ $0["canArchive"] as? Bool == true }) {
+                            Menu {
+                                if model.generationFilter == .archived {
+                                    Button("恢复该渠道记录") { changeArchive(uri:channel.id,restore:true) }
+                                } else {
+                                    Button("归档已结束的记录") { changeArchive(uri:channel.id) }
+                                }
+                            } label: {
+                                Image(systemName:"ellipsis").frame(width:24,height:24)
+                            }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .padding(.trailing,12)
+                            .accessibilityLabel(channel.name + " 渠道记录选项")
+                            .disabled(managingArchive || !model.online)
                         }
-                    } label: {
-                        HStack(spacing:12) {
-                            Image(systemName:opened.contains(channel.id) ? "chevron.down" : "chevron.right")
-                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width:14)
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(channel.name).font(.headline)
-                                Text(channel.id).font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if channel.inProgress > 0 {
-                                Text("\(channel.inProgress) 项进行中").font(.callout).foregroundStyle(accent)
-                            }
-                            Text("\(channel.calls.count) 条近期调用").font(.caption).foregroundStyle(.secondary)
-                        }.padding(14).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }
                     if opened.contains(channel.id) {
                         LazyVStack(spacing:0) {
                             ForEach(channel.calls.compactMap(Receipt.init)) { receipt in
@@ -86,8 +159,63 @@ import SwiftUI
                     .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.primary.opacity(0.09)))
             }
         }
-        .onAppear(perform:refresh)
-        .onReceive(timer) { _ in refresh() }
+        .onAppear {
+            openInitialChannel(initialChannel)
+            visibleChannels = Set(channels.map(\.id))
+            model.refreshGenerationCalls()
+        }
+        .onChange(of:initialChannel,perform:openInitialChannel)
+        .onChange(of:model.generationFilter) { filter in
+            if filter != .all { opened.formUnion(channels.map(\.id)) }
+        }
+        .onChange(of:channels.map(\.id)) { ids in
+            let next = Set(ids)
+            if model.generationFilter != .all { opened.formUnion(next.subtracting(visibleChannels)) }
+            visibleChannels = next
+        }
+        .onChange(of:model.online) { if $0 { model.refreshGenerationCalls() } }
+        .task(id:model.generationRefreshRevision) {
+            do {
+                try await Task.sleep(nanoseconds:model.generationRefreshInterval * 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                model.refreshGenerationCalls()
+            } catch { /* 切页或请求完成时，重新安排下一次刷新。 */ }
+        }
+    }
+
+    private var emptyLabel: String {
+        switch model.generationFilter {
+        case .all: return "暂无调用和产物"
+        case .active: return "暂无进行中的任务"
+        case .failed: return "暂无失败或待确认的调用"
+        case .assets: return "暂无带产物的记录"
+        case .archived: return "暂无已归档记录"
+        }
+    }
+
+    private func changeArchive(uri: String,restore: Bool = false,batch: String? = nil,receipt: String? = nil) {
+        var request: Object = ["action":restore ? "restoreGeneration" : "archiveGeneration","uri":uri]
+        request["batch"] = batch
+        request["receiptID"] = receipt
+        managingArchive = true
+        taskError = ""
+        model.request(request) { result in
+            managingArchive = false
+            switch result {
+            case .success(let answer):
+                let count = answer["count"] as? Int ?? 0
+                if count == 0 {
+                    archiveFeedback = restore ? "没有待恢复的记录" : "没有可归档的已结束记录"
+                } else {
+                    archiveFeedback = restore ? "已恢复 \(count) 条记录" : "已归档 \(count) 条记录"
+                    if !restore, let batchID = answer["batch"] as? String { undoArchive = (uri,batchID) }
+                    if restore { undoArchive = nil }
+                }
+                model.refreshGenerationCalls(afterMutation:true)
+            case .failure:
+                taskError = restore ? "暂时无法恢复记录，请重试" : "暂时无法归档记录，请重试"
+            }
+        }
     }
 
     private func callRow(_ call: Object) -> some View {
@@ -97,7 +225,10 @@ import SwiftUI
             if !assets.isEmpty {
                 VStack(alignment:.trailing,spacing:10) {
                     ForEach(assets) { asset in
-                        GenerationAssetView(asset:asset,playingFile:$playingFile)
+                        GenerationAssetView(asset:asset,playingFile:$playingFile,removed:trashedFiles.contains(asset.file),
+                                            canTrash:model.online && asset.mayBeManaged,
+                                            moveToTrash:{ trash(asset,from:call) },
+                                            showError:{ taskError = $0 })
                     }
                 }.frame(width:208)
             }
@@ -106,29 +237,48 @@ import SwiftUI
 
     private func callDetails(_ call: Object) -> some View {
         let state = call["state"] as? String ?? ""
+        let id = call["receiptID"] as? String ?? ""
         return VStack(alignment:.leading,spacing:7) {
             HStack {
                 Text(operationTitle(call["operation"] as? String ?? "")).font(.callout.weight(.medium))
                 Text(call["client"] as? String ?? "本机调用").font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                if ["sending","running"].contains(state), call["progressPercent"] == nil { ProgressView().controlSize(.small) }
+                if ["sending","running"].contains(state), call["progressPercent"] == nil { KeyPortDotSpinner(size:14) }
                 Text(label(state)).font(.caption.weight(.medium))
                     .foregroundStyle(["failed","outcome_unknown","not_sent"].contains(state) ? Color.orange : .secondary)
                 if let time = call["createdAt"] as? Int {
                     Text(Date(timeIntervalSince1970:TimeInterval(time)).formatted(date:.abbreviated,time:.shortened))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if call["canRefreshTask"] as? Bool == true, let id = call["receiptID"] as? String {
-                    Button(refreshingTask == id ? "正在查询…" : "查询原任务") {
-                        refreshingTask = id
+                if call["canRefreshTask"] as? Bool == true, !id.isEmpty {
+                    Button {
+                        refreshingTasks.insert(id)
+                        taskError = ""
                         model.request(["action":"refreshCall","receiptID":id]) { result in
-                            refreshingTask = nil
+                            refreshingTasks.remove(id)
                             if case .failure(let failure) = result {
-                                error = (failure as? Failure)?.message ?? "无法查询原任务"
-                            } else { refresh() }
+                                taskError = (failure as? Failure)?.message ?? "无法查询原任务"
+                            } else { model.refreshGenerationCalls(afterMutation:true) }
                         }
-                    }.disabled(refreshingTask != nil)
+                    } label: {
+                        let waiting = refreshingTasks.contains(id)
+                        KeyPortWaitingLabel(waiting ? "正在查询…" : "查询原任务",waiting:waiting)
+                    }.disabled(refreshingTasks.contains(id) || !model.online)
+                }
+                if model.generationFilter == .archived {
+                    Button("恢复") {
+                        if let uri = call["uri"] as? String { changeArchive(uri:uri,restore:true,receipt:id) }
+                    }.buttonStyle(.borderless).disabled(managingArchive || !model.online)
+                }
+            }
+            if ["failed","not_sent","outcome_unknown"].contains(state) {
+                Button(showingFailure == id ? "收起原因" : "查看原因") {
+                    showingFailure = showingFailure == id ? nil : id
+                }.buttonStyle(.borderless).font(.caption)
+                if showingFailure == id {
+                    Text(failureReason(call,state:state)).font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
             if let task = call["upstreamTask"] as? String {
@@ -136,9 +286,14 @@ import SwiftUI
                     .foregroundStyle(.secondary).textSelection(.enabled)
             }
             if let percent = call["progressPercent"] as? Double, ["submitted","running"].contains(state) {
-                ProgressView(value:percent,total:100) {
-                    Text("上游进度 \(percent.formatted(.number.precision(.fractionLength(0))))%")
-                }.font(.caption).tint(accent)
+                VStack(alignment:.leading,spacing:4) {
+                    HStack {
+                        Text("上游进度")
+                        Spacer()
+                        KeyPortProgressPercent(fraction:percent/100)
+                    }
+                    KeyPortProgressTrack(fraction:percent/100,accent:accent)
+                }.font(.caption).foregroundStyle(.secondary)
             }
             if ["sending","submitted","running"].contains(state), let received = call["bytesReceived"] as? Int {
                 Text("已接收 " + ByteCountFormatter.string(fromByteCount:Int64(received),countStyle:.file))
@@ -149,10 +304,43 @@ import SwiftUI
             }
             if let issue = call["trackingIssue"] as? String {
                 Text(trackingMessage(issue)).font(.caption).foregroundStyle(.secondary)
-            } else if state == "outcome_unknown" {
-                Text("先查询原任务或确认上游结果。").font(.caption).foregroundStyle(.secondary)
-            } else if call["retryable"] as? Bool == true {
-                Text("可由 Agent 重试").font(.caption).foregroundStyle(.secondary)
+            } else if state == "outcome_unknown", !(call["canRefreshTask"] as? Bool ?? false) {
+                Text("请先在服务商处确认原任务结果。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func failureReason(_ call: Object,state: String) -> String {
+        if state == "outcome_unknown" {
+            return call["canRefreshTask"] as? Bool == true
+                ? "没有收到最终结果。查询原任务可以确认状态并取回产物。"
+                : "没有收到最终结果。上游可能仍在执行，提交新任务前请先确认原请求。"
+        }
+        switch call["code"] as? String {
+        case "gateway_restarted": return "网关在请求发出前重启了。"
+        case "upstream_auth": return "服务商拒绝了 API Key。可到资源编辑页检查凭证。"
+        case "upstream_rate_limit": return "服务商暂时限制了请求频率或用量。"
+        case "token_quota_exceeded": return "这个资源已达到累计 Token 上限。"
+        case "token_usage_unconfirmed": return "上一笔调用的用量仍待确认。"
+        case "keychain_access_denied","credential_required": return "网关无法读取这个资源的 API Key。"
+        case "upstream_format": return "服务商返回的数据与资源定义的格式不符。"
+        case "upstream_timeout": return "服务商在请求时限内没有返回结果。"
+        default:
+            if state == "not_sent" { return "请求在发往服务商前失败了。" }
+            return "服务商报告任务失败，未返回可展示的详情。"
+        }
+    }
+
+    private func trash(_ asset: GenerationAsset,from call: Object) {
+        guard let receipt = call["receiptID"] as? String else { return }
+        taskError = ""
+        model.request(["action":"trashGenerationAsset","receiptID":receipt,"file":asset.file.path]) { result in
+            switch result {
+            case .success:
+                if playingFile == asset.file { playingFile = nil }
+                trashedFiles.insert(asset.file)
+            case .failure(let error):
+                taskError = (error as? Failure)?.message ?? "无法将文件移到废纸篓"
             }
         }
     }
@@ -177,36 +365,15 @@ import SwiftUI
         case "task_query_not_authorized": return "已暂停查询。可在资源编辑页恢复查询权限。"
         case "task_resource_changed": return "原资源或查询配置已改变。请保留任务编号。"
         case "task_tracking_expired": return "自动查询已满 24 小时。可凭任务编号查询原结果。"
-        case "keychain_access_denied": return "等待恢复此资源的钥匙串访问。"
+        case "keychain_access_denied": return "macOS 暂未允许读取此资源保存的凭证。"
         default: return "暂时无法读取上游状态，稍后会查询原任务。"
         }
     }
 
-    private func refresh() {
-        guard !loading, model.online else {
-            if !model.online { error = model.status }
-            return
-        }
-        loading = true
-        model.request(["action":"calls"]) { result in
-            loading = false
-            switch result {
-            case .success(let value):
-                calls = value["calls"] as? [Object] ?? []
-                if !openedInitialChannel {
-                    let newestAsset = calls
-                        .filter { !GenerationAsset.from($0).isEmpty }
-                        .max { ($0["createdAt"] as? Int ?? 0) < ($1["createdAt"] as? Int ?? 0) }
-                    if let uri = newestAsset?["uri"] as? String ?? channels.first?.id {
-                        opened.insert(uri)
-                        openedInitialChannel = true
-                    }
-                }
-                error = ""
-            case .failure(let failure):
-                error = (failure as? Failure)?.message ?? "无法读取调用状态"
-            }
-        }
+    private func openInitialChannel(_ uri: String?) {
+        guard !openedInitialChannel, let uri else { return }
+        opened.insert(uri)
+        openedInitialChannel = true
     }
 }
 
@@ -214,6 +381,7 @@ private struct GenerationAsset: Identifiable {
     let file: URL
     let size: Int64?
     let kind: Kind
+    let name: String?
 
     enum Kind {
         case image, video, audio, file
@@ -229,10 +397,19 @@ private struct GenerationAsset: Identifiable {
     }
 
     var id: URL { file }
+    var mayBeManaged: Bool {
+        file.deletingLastPathComponent().lastPathComponent == "assets" &&
+            UUID(uuidString:file.deletingPathExtension().lastPathComponent) != nil
+    }
 
     init?(_ response: Object) {
         guard let path = response["file"] as? String, path.hasPrefix("/") else { return nil }
         file = URL(fileURLWithPath:path)
+        if let name = response["name"] as? String, !name.isEmpty,
+           URL(fileURLWithPath:name).lastPathComponent == name,
+           UUID(uuidString:URL(fileURLWithPath:name).deletingPathExtension().lastPathComponent) == nil {
+            self.name = name
+        } else { name = nil }
         size = (response["bytes"] as? NSNumber)?.int64Value
         let type = response["mediaType"] as? String ?? response["contentType"] as? String ?? ""
         switch type.split(separator:"/").first {
@@ -296,49 +473,65 @@ private enum GenerationFrame {
 private struct GenerationAssetView: View {
     let asset: GenerationAsset
     @Binding var playingFile: URL?
+    let removed: Bool
+    let canTrash: Bool
+    let moveToTrash: () -> Void
+    let showError: (String) -> Void
     @State private var frame: CGImage?
     @State private var loaded = false
-    @State private var fileExists = true
+    @State private var fileExists = false
+    @State private var duration: Int?
+    @State private var confirmingTrash = false
 
     private var isPlaying: Bool { playingFile == asset.file }
     private var isVisual: Bool { asset.kind == .image || asset.kind == .video }
+    private var available: Bool { fileExists && !removed }
+    private var displayName: String { asset.name ?? asset.kind.title }
 
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             if isVisual {
-                if isPlaying {
+                if available && isPlaying {
                     GenerationInlinePlayer(file:asset.file,showsPicture:true)
                         .frame(height:126)
-                } else if asset.kind == .video && fileExists {
+                } else if asset.kind == .video && available {
                     Button { playingFile = asset.file } label: {
                         poster.overlay {
                             Image(systemName:"play.fill").font(.system(size:14,weight:.semibold))
                                 .foregroundStyle(.white).padding(11).background(.black.opacity(0.65),in:Circle())
                         }
                     }.buttonStyle(.plain).accessibilityLabel("播放视频").accessibilityHint("当前画面为视频首帧")
+                        .onDrag(fileProvider)
+                } else if available {
+                    poster.onDrag(fileProvider)
                 } else { poster }
-            } else if isPlaying {
+            } else if available && isPlaying {
                 GenerationInlinePlayer(file:asset.file,showsPicture:false).frame(height:32)
             }
             HStack(spacing:6) {
-                if asset.kind == .audio && fileExists && !isPlaying {
+                if asset.kind == .audio && available && !isPlaying {
                     Button { playingFile = asset.file } label: { Image(systemName:"play.circle") }
                         .buttonStyle(.borderless).accessibilityLabel("播放音频")
                 }
-                Text(asset.kind.title).font(.caption.weight(.medium))
-                if let size = asset.size {
-                    Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                if available { fileLabel.onDrag(fileProvider) }
+                else { fileLabel }
                 Spacer(minLength:3)
-                if isPlaying {
+                if available && isPlaying {
                     Button { playingFile = nil } label: { Image(systemName:"xmark") }
                         .buttonStyle(.borderless).accessibilityLabel("关闭播放器").help("关闭播放器")
                 }
-                if fileExists {
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([asset.file]) } label: {
-                        Image(systemName:"folder")
-                    }.buttonStyle(.borderless).accessibilityLabel("在访达显示").help("在访达显示\n" + asset.file.path)
+                if available {
+                    Button(action:saveCopy) { Image(systemName:"square.and.arrow.down") }
+                        .buttonStyle(.borderless).accessibilityLabel("另存产物").help("另存为…")
+                    Menu {
+                        Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([asset.file]) }
+                        if canTrash {
+                            Divider()
+                            Button("移到废纸篓",role:.destructive) { confirmingTrash = true }
+                        }
+                    } label: { Image(systemName:"ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("产物选项 " + displayName)
                 }
             }
         }
@@ -346,22 +539,78 @@ private struct GenerationAssetView: View {
             fileExists = FileManager.default.fileExists(atPath:asset.file.path)
             frame = fileExists && isVisual ? await GenerationFrame.load(asset) : nil
             loaded = true
+            if fileExists && asset.kind == .audio,
+               let time = try? await AVURLAsset(url:asset.file).load(.duration),
+               time.seconds.isFinite, time.seconds >= 0, time.seconds < Double(Int.max) {
+                duration = Int(time.seconds.rounded(.up))
+            }
         }
         .onDisappear { if isPlaying { playingFile = nil } }
+        .confirmationDialog("将「\(displayName)」移到废纸篓？",isPresented:$confirmingTrash,titleVisibility:.visible) {
+            Button("移到废纸篓",role:.destructive,action:moveToTrash)
+            Button("取消",role:.cancel) {}
+        } message: {
+            Text("调用记录和用量会保留。文件可从访达的废纸篓恢复。")
+        }
+    }
+
+    private var fileLabel: some View {
+        VStack(alignment:.leading,spacing:2) {
+            Text(displayName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
+            if loaded && !available {
+                Text("文件已移走").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                let details = [duration.map { String(format:"%d:%02d",$0/60,$0%60) },
+                               asset.size.map { ByteCountFormatter.string(fromByteCount:$0,countStyle:.file) }]
+                    .compactMap { $0 }
+                if !details.isEmpty {
+                    Text(details.joined(separator:" · ")).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .help(asset.name ?? asset.kind.title)
+    }
+
+    private func fileProvider() -> NSItemProvider {
+        NSItemProvider(contentsOf:asset.file) ?? NSItemProvider(object:asset.file as NSURL)
+    }
+
+    private func saveCopy() {
+        let dialog = NSSavePanel()
+        dialog.nameFieldStringValue = asset.name ?? asset.file.lastPathComponent
+        let original = asset.file
+        dialog.begin { result in
+            guard result == .OK, let destination = dialog.url, destination != original else { return }
+            DispatchQueue.global(qos:.userInitiated).async {
+                do {
+                    let files = FileManager.default
+                    if files.fileExists(atPath:destination.path) {
+                        let staging = destination.deletingLastPathComponent().appendingPathComponent(".keyport-" + UUID().uuidString)
+                        defer { try? files.removeItem(at:staging) }
+                        try files.copyItem(at:original,to:staging)
+                        _ = try files.replaceItemAt(destination,withItemAt:staging)
+                    } else {
+                        try files.copyItem(at:original,to:destination)
+                    }
+                } catch {
+                    DispatchQueue.main.async { showError("另存失败，请确认原文件仍在且目标文件夹可写。") }
+                }
+            }
+        }
     }
 
     private var poster: some View {
         ZStack {
             RoundedRectangle(cornerRadius:8).fill(.primary.opacity(0.055))
-            if let frame {
+            if let frame, available {
                 Image(frame,scale:1,label:Text(asset.kind == .video ? "视频首帧" : "生成图片"))
                     .resizable().scaledToFit()
             } else if !loaded {
-                ProgressView().controlSize(.small).accessibilityLabel("正在载入画面")
+                KeyPortDotSpinner(size:28,label:"正在载入画面")
             } else {
-                Image(systemName:fileExists ? "photo" : "questionmark.folder")
+                Image(systemName:available ? "photo" : "questionmark.folder")
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel(fileExists ? "无法显示画面" : "文件已移走")
+                    .accessibilityLabel(available ? "无法显示画面" : "文件已移走")
             }
         }.frame(height:126).clipShape(RoundedRectangle(cornerRadius:8))
     }

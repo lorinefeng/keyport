@@ -85,7 +85,7 @@ private struct UsageGroup: Identifiable {
                     Text("可以换个日期，或查看全部渠道。").foregroundStyle(.secondary)
                 }.padding(.vertical,10)
             } else if !loaded {
-                ProgressView().controlSize(.small).padding(.vertical,10)
+                KeyPortWaitingLabel("正在读取用量…").foregroundStyle(.secondary).padding(.vertical,10)
             }
             let grouped = Dictionary(grouping:filtered,by:{ $0.id.uri })
             ForEach(Set(filtered.map { $0.id.uri }).sorted {
@@ -124,7 +124,8 @@ private struct UsageGroup: Identifiable {
                 Button {
                     resetDate()
                 } label: {
-                    Image(systemName:"arrow.clockwise")
+                    if loading && loaded { KeyPortDotSpinner(size:14) }
+                    else { Image(systemName:"arrow.clockwise") }
                 }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
                     .disabled(loading).help("刷新用量").accessibilityLabel("刷新用量")
             }
@@ -256,10 +257,15 @@ private struct UsageGroup: Identifiable {
                 .accessibilityLabel("\(open ? "折叠" : "展开") " +
                     [key.model,operationName(key.operation)].compactMap { $0 }.joined(separator:" "))
             if open {
-                if detailsLoading.contains(key) && callPages[key] == nil { ProgressView().controlSize(.small).padding(12) }
+                if detailsLoading.contains(key) && callPages[key] == nil {
+                    KeyPortDotSpinner(size:18,label:"正在读取调用明细").padding(12)
+                }
                 ForEach(callPages[key] ?? [],id:\.auditID) { call in requestRow(call) }
                 if more.contains(key) {
-                    Button("更多调用") { fetchCalls(key,append:true) }.padding(10).disabled(detailsLoading.contains(key))
+                    Button { fetchCalls(key,append:true) } label: {
+                        KeyPortWaitingLabel(detailsLoading.contains(key) ? "正在读取…" : "更多调用",
+                                           waiting:detailsLoading.contains(key))
+                    }.padding(10).disabled(detailsLoading.contains(key))
                 }
             }
         }
