@@ -8,6 +8,7 @@ typedef struct {
     size_t observed_bytes;
     int64_t declared_bytes;
     const char *media_type;
+    char content_disposition[1024];
 } kp_response_metadata;
 int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status);

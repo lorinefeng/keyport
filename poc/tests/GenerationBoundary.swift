@@ -75,5 +75,39 @@ extension Boundary {
             try require(try listed("archived").isEmpty && listed("all").contains(later),"按条恢复失效")
         }
         print("PASS 24 组生成回执属性：筛选组合、批次撤销、并存任务、幂等、文件引用和累计额度")
+        try assetFilenameProperties()
+    }
+
+    private static func assetFilenameProperties() throws {
+        let secret = "fixture-header-secret"
+        func name(_ header: String) -> String? {
+            suggestedAssetName(header,mediaType:"audio/mpeg",suffix:"mp3",secret:secret)
+        }
+        let safe = CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+        for index in 0..<24 {
+            let original = "中文录音 \(index).mp3"
+            let encoded = original.addingPercentEncoding(withAllowedCharacters:safe)!
+            try require(name("attachment; filename=\"fallback.mp3\"; filename*=UTF-8''" + encoded) == original,
+                        "文件名属性：应优先读取 UTF-8 名称")
+            let described = "file;\(index).mp3"
+            try require(name("inline; filename=\"\(described)\"") == described,"文件名属性：引号中的分号丢失")
+            for path in ["../../sample\(index).command","folder\\sample\(index).exe"] {
+                let encodedPath = path.addingPercentEncoding(withAllowedCharacters:safe)!
+                let suggestion = name("attachment; filename*=UTF-8''" + encodedPath) ?? ""
+                try require(suggestion.hasSuffix(".mp3") && !suggestion.contains("/") && !suggestion.contains("\\"),
+                            "文件名属性：上游建议改变了保存路径或媒体扩展名")
+            }
+            let base64 = Data(secret.utf8).base64EncodedString()
+            let encodedSecret = Array(secret.utf8).map { String(format:"%%%02X",$0) }.joined()
+            for unsafe in [secret,base64,encodedSecret] {
+                try require(name("attachment; filename=\"\(index)-\(unsafe).mp3\"") == nil,
+                            "文件名属性：回执带出了凭证或其编码")
+            }
+        }
+        for header in ["","inline","attachment; size=100","attachment; filename*=UTF-8''%00bad.mp3",
+                       "attachment; filename=" + String(repeating:"x",count:1400)] {
+            try require(name(header) == nil,"文件名属性：不应显示无效或过长的名称")
+        }
+        print("PASS 24 组产物命名属性：中文、回退名、特殊字符、已验证媒体后缀及凭证回显")
     }
 }

@@ -81,6 +81,29 @@ private let mediaReceiver: kp_stream_receiver = { context, pointer, length in
     return writer.receive(Data(bytes:pointer,count:length)) ? 1 : 0
 }
 
+func suggestedAssetName(_ disposition: String,mediaType: String,suffix: String,secret: String) -> String? {
+    let headerControls = CharacterSet.controlCharacters.subtracting(CharacterSet(charactersIn:"\t"))
+    let decoded = disposition.removingPercentEncoding ?? disposition
+    guard !disposition.isEmpty, disposition.utf8.count < 1024,
+          decoded.rangeOfCharacter(from:headerControls) == nil else { return nil }
+    // 由 Foundation 解码引用字符串和 filename*。比较回退名可以识别缺失或无法解析的名称。
+    let placeholder = URL(string:"https://asset.invalid/keyport-unnamed-media")!
+    let headers = ["Content-Type":mediaType]
+    let response = HTTPURLResponse(url:placeholder,statusCode:200,httpVersion:"HTTP/1.1",
+                                   headerFields:headers.merging(["Content-Disposition":disposition]) { _,name in name })
+    let fallback = HTTPURLResponse(url:placeholder,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers)
+    guard let suggested = response?.suggestedFilename, suggested != fallback?.suggestedFilename,
+          let component = suggested.split(whereSeparator:{ $0 == "/" || $0 == "\\" }).last else { return nil }
+    let unsafe = CharacterSet.controlCharacters.union(.illegalCharacters).union(CharacterSet(charactersIn:":"))
+    let name = String(component).precomposedStringWithCanonicalMapping
+    guard !name.isEmpty, name.rangeOfCharacter(from:unsafe) == nil,
+          (try? inspectManifestResponse(name,secret:secret)) != nil else { return nil }
+    let stem = (name as NSString).deletingPathExtension
+        .trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:".")))
+    guard !stem.isEmpty, stem.utf8.count <= 180 else { return nil }
+    return stem + "." + suffix
+}
+
 func recoverMediaSpool(_ root: URL) throws {
     let directory = root.appendingPathComponent("assets",isDirectory:true)
     guard FileManager.default.fileExists(atPath:directory.path) else { return }
@@ -138,5 +161,10 @@ func retrieveMedia(url: String,method: String,body: Data?,contentType: String?,e
     try file.close()
     try FileManager.default.moveItem(at:staging,to:final)
     let checksum = writer.hash.finalize().map { String(format:"%02x",$0) }.joined()
-    return ["file":final.path,"sha256":checksum,"bytes":writer.received,"mediaType":mediaType,"contentType":mediaType]
+    var asset: Object = ["file":final.path,"sha256":checksum,"bytes":writer.received,"mediaType":mediaType,"contentType":mediaType]
+    let disposition = withUnsafeBytes(of:&metadata.content_disposition) { storage in
+        String(decoding:storage.prefix { $0 != 0 },as:UTF8.self)
+    }
+    asset["name"] = suggestedAssetName(disposition,mediaType:mediaType,suffix:suffix,secret:secret)
+    return asset
 }

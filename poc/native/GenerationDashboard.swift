@@ -572,7 +572,9 @@ private struct GenerationAssetView: View {
     }
 
     private func fileProvider() -> NSItemProvider {
-        NSItemProvider(contentsOf:asset.file) ?? NSItemProvider(object:asset.file as NSURL)
+        let provider = NSItemProvider(contentsOf:asset.file) ?? NSItemProvider(object:asset.file as NSURL)
+        provider.suggestedName = asset.name ?? asset.file.lastPathComponent
+        return provider
     }
 
     private func saveCopy() {

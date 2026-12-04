@@ -98,7 +98,7 @@ private func manifestAssetTarget(_ raw: String,links: ManifestAssetLinks,endpoin
     return nil
 }
 
-private func inspectManifestResponse(_ value: Any, secret: String) throws {
+func inspectManifestResponse(_ value: Any, secret: String) throws {
     guard !secret.isEmpty else { return }
     let raw = Data(secret.utf8)
     let base64 = raw.base64EncodedString()

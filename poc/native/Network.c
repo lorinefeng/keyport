@@ -22,6 +22,7 @@ struct buffer {
     kp_stream_receiver receiver;
     const char *media_type;
     kp_response_metadata *metadata;
+    int disposition_seen, headers_finished;
 };
 int kp_private_ipv4(unsigned int a) {
     return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 ||
@@ -65,6 +66,35 @@ static const char *known_media_type(const char *type, size_t length) {
         same_type(type,length,"audio/vnd.wave")) return "audio/wav";
     if (same_type(type,length,"audio/x-m4a")) return "audio/mp4";
     return NULL;
+}
+
+static size_t media_header(char *line, size_t size, size_t count, void *ctx) {
+    struct buffer *b = ctx;
+    size_t n = size * count;
+    char *value = b->metadata->content_disposition;
+    const char *key = "Content-Disposition:";
+    const size_t key_size = strlen(key);
+    if (n >= 5 && !strncasecmp(line, "HTTP/", 5)) {
+        b->headers_finished = 0;
+        b->disposition_seen = 0;
+        value[0] = 0;
+    } else if (n == 2 && line[0] == '\r' && line[1] == '\n') {
+        b->headers_finished = 1;
+    } else if (!b->headers_finished && n > key_size && !strncasecmp(line, key, key_size)) {
+        size_t start = key_size, end = n;
+        while (start < end && (line[start] == ' ' || line[start] == '\t')) start++;
+        while (end > start && (line[end-1] == '\r' || line[end-1] == '\n' ||
+                               line[end-1] == ' ' || line[end-1] == '\t')) end--;
+        if (!b->disposition_seen && end > start && end - start < sizeof(b->metadata->content_disposition) &&
+            !memchr(line + start, 0, end - start)) {
+            memcpy(value, line + start, end - start);
+            value[end - start] = 0;
+        } else {
+            value[0] = 0;
+        }
+        b->disposition_seen = 1;
+    }
+    return n;
 }
 
 static size_t append(void *src, size_t size, size_t count, void *ctx) {
@@ -160,6 +190,10 @@ static int transfer(const char *url, const char *header, const char *body, const
     if (media_type) {
         curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
         curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
+        if (metadata) {
+            curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, media_header);
+            curl_easy_setopt(c, CURLOPT_HEADERDATA, &buf);
+        }
     }
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 8L);
     if (fixture_socket) curl_easy_setopt(c, CURLOPT_UNIX_SOCKET_PATH, fixture_socket);

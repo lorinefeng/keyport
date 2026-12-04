@@ -317,6 +317,7 @@ extension Engine {
             guard let file = source["file"] as? String, var asset = localAsset(file) else { return nil }
             asset["bytes"] = source["bytes"] as? Int
             asset["sha256"] = source["sha256"] as? String
+            if let name = source["name"] as? String { asset["name"] = name }
             if let type = source["contentType"] as? String, manifestMediaTypes[type] != nil {
                 asset["contentType"] = type
             }

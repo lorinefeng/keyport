@@ -259,6 +259,16 @@ class Upstream(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type",mime)
             self.send_header("Content-Length",str(len(trial_speech)))
+            if voice == "echo-name":
+                self.send_header("Content-Disposition",f'attachment; filename="{token}.mp3"')
+            elif voice == "duplicate-name":
+                self.send_header("Content-Disposition",'attachment; filename="name-a.mp3"')
+                self.send_header("Content-Disposition",'attachment; filename="name-b.mp3"')
+            elif voice == "octet":
+                self.send_header("Content-Disposition",'inline; filename="octet; speech.mp3"')
+            else:
+                self.send_header("Content-Disposition",
+                                 "attachment; filename=fallback.mp3; filename*=UTF-8''%E8%AF%AD%E9%9F%B3%E9%AA%8C%E6%94%B6.mp3")
             self.end_headers()
             self.wfile.write(trial_speech)
             return
@@ -606,6 +616,8 @@ def tts_probe(cli, admin, port):
     assert hashlib.sha256(file.read_bytes()).hexdigest() == audio["sha256"]
     stored = json.loads(run([cli,"call-status",spoken["receiptID"]]))
     assert stored["state"] == "succeeded" and stored["assets"][0]["contentType"] == "audio/mpeg"
+    assert audio["name"] == stored["assets"][0]["name"] == "语音验收.mp3"
+    assert file.name != audio["name"]
 
     other = {"body":{**body["body"],"voice":"octet"}}
     message = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
@@ -613,16 +625,23 @@ def tts_probe(cli, admin, port):
     output = run([cli,"mcp"],input=json.dumps(message) + "\n")
     asset = json.loads(output)["result"]["structuredContent"]["data"]
     assert asset["sha256"] == audio["sha256"] and asset["contentType"] == audio["contentType"] and token not in output
-    assert Path(asset["file"]).read_bytes() == trial_speech
+    assert Path(asset["file"]).read_bytes() == trial_speech and asset["name"] == "octet; speech.mp3"
 
     assert len(speech_requests) == 3
+    for voice in ("echo-name","duplicate-name"):
+        reply = invoke("speech",{"body":{**body["body"],"voice":voice}})
+        payload = reply["data"]
+        receipt = json.loads(run([cli,"call-status",reply["receiptID"]]))
+        assert "name" not in payload and receipt["assets"][0]["name"] == Path(payload["file"]).name
+        assert Path(payload["file"]).read_bytes() == trial_speech
     limit = invoke("speechWithCap",body,"asset_too_large")
     assert "64" in limit["error"] and str(len(trial_speech)) in limit["error"]
     invoke("speech",{"body":{**body["body"],"voice":"wrong-type"}},"asset_type_mismatch")
     assert all(accept and "audio/mpeg" in accept for _,accept in speech_requests[1:])
-    assert len(list(file.parent.glob("*.mp3"))) == 2 and not list(file.parent.glob(".*.part"))
+    assert len(list(file.parent.glob("*.mp3"))) == 4 and not list(file.parent.glob(".*.part"))
     return {"originalURIReused":True,"revisionDidNotPrompt":True,"audioPlayable":True,"mcpOctetStreamMatched":True,
-            "limitAndActualSizeReported":True,"mismatchedMediaRejected":True,"bytes":audio["bytes"],"sha256":audio["sha256"]}
+            "limitAndActualSizeReported":True,"mismatchedMediaRejected":True,"bytes":audio["bytes"],"sha256":audio["sha256"],
+            "filenameShownInReceipt":True,"duplicateAndCredentialNamesIgnored":True}
 
 
 def scoped_access_probe(cli, admin):
