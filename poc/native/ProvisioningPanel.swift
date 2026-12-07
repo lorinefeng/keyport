@@ -151,9 +151,9 @@ private struct ProvisioningForm: View {
             VStack(alignment:.leading,spacing:5) {
                 Text("接入 API 资源").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text(manifest["name"] as? String ?? "").font(.headline)
-                Text(baseURL).font(.system(.callout,design:.monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(baseURL).font(.system(.callout,design:.monospaced)).foregroundStyle(.inkSoft).textSelection(.enabled)
                 if baseURL.hasPrefix("http://") {
-                    Text("此地址使用未加密的 HTTP。").font(.caption).foregroundStyle(.secondary)
+                    Text("此地址使用未加密的 HTTP。").font(.caption).foregroundStyle(.inkSoft)
                 }
             }.padding(.top,40).padding(.bottom,16).padding(.horizontal,24)
             Divider()
@@ -166,12 +166,12 @@ private struct ProvisioningForm: View {
                         VStack(alignment:.leading,spacing:3) {
                             Text(name)
                             Text((operation["method"] as? String ?? "") + " " + baseURL + (operation["path"] as? String ?? ""))
-                                .font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
+                                .font(.system(.caption,design:.monospaced)).foregroundStyle(.inkSoft)
                                 .textSelection(.enabled)
                         }
                     }
                     Text("Agent 可以在此地址下补充接口。服务商可能计费，授权可在资源编辑页调整。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.inkSoft)
                 }.padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:.infinity,alignment:.leading)
             }.disabled(coordinator.saving)
             Divider()
@@ -179,7 +179,7 @@ private struct ProvisioningForm: View {
                 if needsKey {
                     SecureField("填入 API Key",text:$secret).textFieldStyle(.roundedBorder)
                         .accessibilityLabel("API Key").disabled(coordinator.saving)
-                    Text("API Key 仅保存在本机钥匙串。").font(.caption).foregroundStyle(.secondary)
+                    Text("API Key 仅保存在本机钥匙串。").font(.caption).foregroundStyle(.inkSoft)
                 }
                 if !coordinator.problem.isEmpty {
                     Label(coordinator.problem,systemImage:"exclamationmark.circle").font(.callout).foregroundStyle(.red)
@@ -192,7 +192,7 @@ private struct ProvisioningForm: View {
                         secret = ""
                     } label: {
                         KeyPortWaitingLabel(coordinator.saving ? "正在保存…" : "连接并授权",waiting:coordinator.saving)
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(.keyportPrimary)
                         .keyboardShortcut(.defaultAction)
                         .disabled(coordinator.saving || operations.isEmpty || (needsKey && trimmed(secret).isEmpty))
                 }

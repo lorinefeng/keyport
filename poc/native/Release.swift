@@ -6,39 +6,6 @@ import SwiftUI
 import Sparkle
 #endif
 
-struct ResourceActionStyle: ButtonStyle {
-    let accent: Color
-    var selected = false
-    var outline = true
-
-    func makeBody(configuration: Configuration) -> some View {
-        Surface(label:configuration.label,accent:accent,selected:selected,outline:outline,pressed:configuration.isPressed)
-    }
-
-    private struct Surface<Label: View>: View {
-        let label: Label
-        let accent: Color
-        let selected: Bool
-        let outline: Bool
-        let pressed: Bool
-        @State private var hovered = false
-        @Environment(\.isEnabled) private var enabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius:8)
-            label.padding(.horizontal,10).padding(.vertical,7)
-                .contentShape(shape)
-                .background(accent.opacity(!enabled ? 0 : pressed ? 0.19 : selected ? 0.12 : hovered ? 0.08 : 0),in:shape)
-                .overlay(shape.strokeBorder(selected ? accent : .primary.opacity(outline ? 0.12 : 0)))
-                .opacity(enabled ? 1 : 0.58)
-                .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-                .animation(reduceMotion ? nil : KeyPortMotion.press,value:pressed)
-                .animation(reduceMotion ? nil : .easeOut(duration:0.13),value:hovered)
-                .onHover { hovered = $0 }
-        }
-    }
-}
-
 enum ReleaseInfo {
     static let repository = URL(string:"https://github.com/lorinefeng/keyport")!
     static let releases = repository.appendingPathComponent("releases")
@@ -142,7 +109,36 @@ enum DesktopAppearance: String, CaseIterable {
     @Published var appearance: DesktopAppearance {
         didSet {
             UserDefaults.standard.set(appearance.rawValue,forKey:"desktopAppearance")
+            if oldValue != appearance { KeyPortThemeFade.prepare() }
             NSApp.appearance = appearance.nativeAppearance
+        }
+    }
+    /// 浅色外观下使用的配色。深色外观固定为机械主题。
+    @Published var lightTheme: KeyPortLightTheme {
+        didSet {
+            UserDefaults.standard.set(lightTheme.rawValue,forKey:KeyPortLightTheme.defaultsKey)
+            guard oldValue != lightTheme else { return }
+            if !showsDarkRoom { KeyPortThemeFade.prepare() }
+            KeyPortThemeStore.apply(lightTheme.spec)
+        }
+    }
+    /// 当前窗口实际显示的是深色房间。
+    var showsDarkRoom: Bool {
+        (NSApp.appearance ?? NSApp.effectiveAppearance).bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+    }
+    /// 选一间房间并立刻看到它：浅色配色在深色外观下会切回浅色，机械主题会切到深色。
+    func enter(_ room: KeyPortLightTheme?) {
+        guard let room else {
+            if !showsDarkRoom { appearance = .dark }
+            return
+        }
+        if showsDarkRoom {
+            // 先换数据，切回浅色外观时一次重画。
+            KeyPortThemeStore.apply(room.spec,refresh:false)
+            lightTheme = room
+            appearance = .light
+        } else {
+            lightTheme = room
         }
     }
     @Published var closeToMenuBar: Bool {
@@ -158,6 +154,7 @@ enum DesktopAppearance: String, CaseIterable {
     private init() {
         let defaults = UserDefaults.standard
         appearance = DesktopAppearance(rawValue:defaults.string(forKey:"desktopAppearance") ?? "") ?? .system
+        lightTheme = KeyPortLightTheme.stored
         closeToMenuBar = defaults.object(forKey:"closeToMenuBar") as? Bool ?? true
     }
     func refreshLogin() { loginStatus = SMAppService.mainApp.status }
@@ -458,16 +455,19 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     let accent: Color
     var compact = false
     @Environment(\.colorScheme) private var appearance
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
     @State private var showCompletion = false
     @State private var displayedPercent = 0
+    @State private var failures = 0
 
     private let height: CGFloat = 34
     private let inset: CGFloat = 3
     private let gap: CGFloat = 4
     private var keySize: CGFloat { height - 2*inset }
-    private var trackColor: Color { .primary.opacity(appearance == .dark ? 0.11 : 0.07) }
-    private var onAccent: Color { appearance == .dark ? .black : .white }
+    // 填充用主按钮色，经过数字时数字由次墨翻成主按钮的文字色。
+    private var trackColor: Color { KeyPortColor.sunken }
+    private var fillColor: Color { KeyPortColor.primary }
+    private var onAccent: Color { KeyPortColor.onPrimary }
     private var downloadActive: Bool { updates.installing && !updates.showDownloadFeedback }
     private var downloaded: Bool { downloadActive && updates.downloadFraction == 1 }
     private var completionVisible: Bool { downloaded && showCompletion }
@@ -482,8 +482,11 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
         HStack(spacing:0) {
             ZStack {
                 if downloadActive {
+                    // 完成、取消或失败时，填充向起点回落，再交还给下载键。
                     downloadFace
-                        .transition(.opacity.combined(with:.scale(scale:0.93)))
+                        .transition(reduceMotion ? .opacity : .asymmetric(
+                            insertion:.opacity.combined(with:.scale(scale:0.93)),
+                            removal:.keyportDrain.combined(with:.opacity)))
                 } else {
                     downloadButton
                         .transition(.opacity.combined(with:.scale(scale:0.88)))
@@ -496,14 +499,20 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
         .padding(inset)
         .frame(width:trayWidth,height:height)
         .background {
-            Capsule().fill(Color(nsColor:.controlBackgroundColor))
-                .overlay { Capsule().strokeBorder(.primary.opacity(0.12)) }
+            Capsule().fill(KeyPortColor.raised)
+                .overlay { Capsule().strokeBorder(keyportEdge) }
         }
-        .shadow(color:.black.opacity(appearance == .dark ? 0.30 : 0.10),radius:7,x:0,y:3)
-        .animation(reduceMotion ? nil : KeyPortMotion.progress,value:downloadActive)
-        .animation(reduceMotion ? nil : KeyPortMotion.progress,value:cancelVisible)
-        .animation(reduceMotion ? nil : KeyPortMotion.progress,value:completionVisible)
+        .shadow(color:KeyPortColor.shadowContact,radius:1.5,x:0,y:1)
+        .shadow(color:KeyPortColor.shadowKey,radius:10,x:2,y:5)
+        .keyportShake(failures)
+        .animation(reduceMotion ? nil : KeyPortMotion.panel,value:downloadActive)
+        .animation(reduceMotion ? nil : KeyPortMotion.panel,value:cancelVisible)
+        .animation(reduceMotion ? nil : KeyPortMotion.panel,value:completionVisible)
         .font(.system(size:12,weight:.semibold))
+        .onChange(of:updates.showDownloadFeedback) { failed in
+            // 下载失败时填充回落，托盘抖一次。取消不算失败。
+            if failed && updates.message != "下载已取消" { failures += 1 }
+        }
         .task(id:downloaded) {
             showCompletion = false
             guard downloaded else { return }
@@ -520,7 +529,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                 if !compact { Text("更新至 " + (updates.availableVersion ?? "")).lineLimit(1) }
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(accent,in:Capsule())
+            .background(fillColor,in:Capsule())
             .foregroundStyle(onAccent)
             .contentShape(Capsule())
         }
@@ -533,6 +542,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     private var cancelSlot: some View {
         Button(action:updates.cancelDownload) {
             Image(systemName:"xmark").font(.system(size:11,weight:.semibold))
+                .foregroundStyle(.ink)
                 .frame(width:keySize,height:keySize)
                 .background(trackColor,in:Circle()).contentShape(Circle())
         }
@@ -553,12 +563,20 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             Capsule().fill(trackColor)
             if completionVisible {
                 HStack(spacing:5) {
-                    if updates.terminatingForUpdate { Image(systemName:"checkmark") }
-                    else { KeyPortDotSpinner(size:12) }
-                    Text(completionLabel).lineLimit(1)
+                    ZStack {
+                        if updates.terminatingForUpdate {
+                            Image(systemName:"checkmark").transition(.swap(reduced:reduceMotion,scale:0.4))
+                        } else {
+                            KeyPortDotSpinner(size:12,inverted:true).transition(.swap(reduced:reduceMotion,scale:0.5))
+                        }
+                    }
+                    .frame(width:12,height:12)
+                    .animation(KeyPortMotion.resolve(KeyPortMotion.settle,reduced:reduceMotion),value:updates.terminatingForUpdate)
+                    Text(completionLabel).lineLimit(1).contentTransition(.opacity)
+                        .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:completionLabel)
                 }
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-                .foregroundStyle(onAccent).background(accent,in:Capsule())
+                .foregroundStyle(onAccent).background(fillColor,in:Capsule())
                 .accessibilityLabel(updates.message)
                 .help(updates.message)
                 .transition(.opacity)
@@ -567,10 +585,11 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                     .transition(.opacity)
             } else {
                 KeyPortWaitingLabel("准备下载")
+                    .foregroundStyle(.inkSoft)
                     .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration:0.16),value:updates.downloadFraction != nil)
+        .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:updates.downloadFraction != nil)
     }
 
     private var completionLabel: String {
@@ -589,11 +608,20 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             let fill = Rectangle()
                 .frame(width:width*fraction)
                 .frame(width:width,alignment:.leading)
-                .animation(reduceMotion ? nil : KeyPortMotion.progress,value:fraction)
+                .animation(reduceMotion ? nil : KeyPortMotion.follow,value:fraction)
             ZStack {
-                fill.foregroundStyle(accent)
+                fill.foregroundStyle(fillColor)
+                // 填充前沿的门缝光。
+                Rectangle().fill(LinearGradient(colors:[KeyPortColor.bevel.opacity(0),KeyPortColor.bevel.opacity(0.9)],
+                                                startPoint:.leading,endPoint:.trailing))
+                    .frame(width:10)
+                    .offset(x:width*fraction - 10)
+                    .frame(width:width,alignment:.leading)
+                    .opacity(fraction > 0.02 && fraction < 1 ? 1 : 0)
+                    .animation(reduceMotion ? nil : KeyPortMotion.follow,value:fraction)
+                    .allowsHitTesting(false)
                 Group {
-                    percentage.foregroundStyle(.secondary)
+                    percentage.foregroundStyle(.inkSoft)
                     percentage.foregroundStyle(onAccent)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .mask { fill }
@@ -628,19 +656,19 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             Text("%")
         }
         .monospacedDigit().font(.system(size:13,weight:.semibold))
-        .animation(reduceMotion ? nil : KeyPortMotion.press,value:value)
+        .animation(reduceMotion ? nil : KeyPortMotion.swap,value:value)
     }
 
     private struct CapsulePressStyle: ButtonStyle {
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @ReducedMotion private var reduceMotion
         @State private var hovered = false
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
-                .overlay { Capsule().fill(.primary.opacity(hovered ? 0.07 : 0)).allowsHitTesting(false) }
+                .overlay { Capsule().fill(Color.white.opacity(hovered ? 0.16 : 0)).allowsHitTesting(false) }
                 .opacity(configuration.isPressed ? 0.82 : 1)
                 .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-                .animation(reduceMotion ? nil : KeyPortMotion.press,value:configuration.isPressed)
-                .animation(reduceMotion ? nil : .easeOut(duration:0.14),value:hovered)
+                .animation(reduceMotion ? nil : KeyPortMotion.tap,value:configuration.isPressed)
+                .animation(reduceMotion ? nil : KeyPortMotion.hover,value:hovered)
                 .onHover { hovered = $0 }
         }
     }
@@ -651,82 +679,111 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     @ObservedObject var updates: KeyPortUpdates
     let accent: Color
     let exportDiagnostics: () -> Void
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
-        VStack(alignment:.leading,spacing:23) {
-            group("外观") {
-                HStack(spacing:10) {
-                    ForEach([DesktopAppearance.light,.dark,.system],id:\.self) { appearance in
-                        let selected = preferences.appearance == appearance
-                        Button {
-                            preferences.appearance = appearance
-                        } label: {
-                            VStack(alignment:.leading,spacing:9) {
-                                themePreview(appearance)
-                                Text(appearance.title).font(.callout.weight(.medium))
-                            }.frame(maxWidth:.infinity,alignment:.leading)
+        VStack(alignment:.leading,spacing:24) {
+            VStack(alignment:.leading,spacing:10) {
+                Text("外观").font(.keyportSection).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+                // 配色样张直接摆在桌面上：每间房三块瓷片，选中的那块被拿起来。
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:118),spacing:12)],spacing:14) {
+                    ForEach(KeyPortLightTheme.allCases) { room in
+                        RoomTile(spec:room.spec,title:room.title,mood:room.mood,
+                                 selected:!preferences.showsDarkRoom && preferences.lightTheme == room) {
+                            preferences.enter(room)
                         }
-                        .buttonStyle(ResourceActionStyle(accent:accent,selected:selected))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityLabel(room.title + " 配色")
                     }
-                }.padding(12).accessibilityElement(children:.contain).accessibilityLabel("应用主题")
+                    RoomTile(spec:.machine,title:"机械",mood:"精密 · 克制 · 锋利",
+                             selected:preferences.showsDarkRoom) {
+                        preferences.enter(nil)
+                    }
+                    .accessibilityLabel("机械 配色")
+                }
+                HStack(spacing:16) {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("外观模式").font(.subheadline).foregroundStyle(.ink)
+                        Text("深色外观固定使用机械配色。").font(.caption).foregroundStyle(.inkSoft)
+                    }
+                    Spacer()
+                    KeyPortChoiceRow(values:[DesktopAppearance.light,.dark,.system],selection:preferences.appearance,
+                                     spacing:2,inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { appearance in
+                        preferences.appearance = appearance
+                    } content: { appearance, _ in
+                        Text(appearance.title).font(.system(size:12,weight:.medium))
+                    }
+                    .keyportTrack()
+                    .accessibilityElement(children:.contain).accessibilityLabel("应用主题")
+                }.padding(.horizontal,14).padding(.vertical,12)
+                    .keyportCard()
             }
             group("窗口与启动") {
                 row("登录时启动",detail:"打开 KeyPort 窗口。后台网关由独立的登录项管理。") {
                     Toggle("登录时启动",isOn:Binding(get:{ preferences.startsAtLogin },set:preferences.setStartsAtLogin))
                         .labelsHidden().toggleStyle(.switch)
                 }
-                Divider()
+                KeyPortDivider(inset:14)
                 row("关闭窗口时最小化到菜单栏") {
                     Toggle("关闭窗口时最小化到菜单栏",isOn:$preferences.closeToMenuBar)
                         .labelsHidden().toggleStyle(.switch)
                 }
                 if preferences.loginStatus == .requiresApproval {
-                    Divider()
+                    KeyPortDivider(inset:14)
                     row("等待系统允许") {
                         Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
-                    }
+                            .buttonStyle(KeyPortButtonStyle())
+                    }.transition(.reveal(reduced:reduceMotion))
                 }
                 if !preferences.loginMessage.isEmpty {
-                    Divider()
-                    row(preferences.loginMessage) { EmptyView() }
+                    KeyPortDivider(inset:14)
+                    row(preferences.loginMessage) { EmptyView() }.transition(.reveal(reduced:reduceMotion))
                 }
             }
+            .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:preferences.loginStatus)
+            .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:preferences.loginMessage)
             group("软件更新") {
                 row("启动时自动检查更新",detail:"发现新版本后，可在窗口左下角下载并重启应用。") {
                     Toggle("启动时自动检查更新",
                            isOn:Binding(get:{ updates.automaticChecks },set:updates.setAutomaticChecks))
                         .labelsHidden().toggleStyle(.switch).disabled(!updates.enabled)
                 }
-                Divider()
+                KeyPortDivider(inset:14)
                 row(updates.installing ? "应用更新" : updates.message.isEmpty ? "检查版本" : updates.message) {
-                    if updates.installing || updates.availableVersion != nil {
-                        UpdateDownloadControl(updates:updates,accent:accent)
-                    } else {
-                        Button(action:updates.check) {
-                            KeyPortWaitingLabel(updates.checking ? "检查中…" : "检查更新",waiting:updates.checking)
-                        }.disabled(!updates.enabled || updates.checking)
+                    ZStack(alignment:.trailing) {
+                        if updates.installing || updates.availableVersion != nil {
+                            UpdateDownloadControl(updates:updates,accent:accent)
+                                .transition(.swap(reduced:reduceMotion,scale:0.9))
+                        } else {
+                            Button(action:updates.check) {
+                                KeyPortWaitingLabel(updates.checking ? "检查中…" : "检查更新",waiting:updates.checking,
+                                                    reserve:["检查中…","检查更新"])
+                            }
+                            .buttonStyle(KeyPortButtonStyle())
+                            .disabled(!updates.enabled || updates.checking)
+                            .transition(.swap(reduced:reduceMotion,scale:0.9))
+                        }
                     }
+                    .animation(KeyPortMotion.resolve(KeyPortMotion.panel,reduced:reduceMotion),value:updates.availableVersion)
                 }
             }
             group("关于") {
                 row("KeyPort",detail:"版本 \(ReleaseInfo.version) · 构建 \(ReleaseInfo.build)") {
-                    Link("GitHub 仓库",destination:ReleaseInfo.repository)
+                    Link("GitHub 仓库",destination:ReleaseInfo.repository).foregroundStyle(.signalText)
                 }
-                Divider()
+                KeyPortDivider(inset:14)
                 row("更新日志") {
-                    Link("查看更新日志",destination:ReleaseInfo.changelog)
+                    Link("查看更新日志",destination:ReleaseInfo.changelog).foregroundStyle(.signalText)
                 }
-                Divider()
+                KeyPortDivider(inset:14)
                 row("连接与调用故障",detail:"包含版本、出错环节和脱敏回执。") {
-                    Button("导出诊断…",action:exportDiagnostics)
+                    Button("导出诊断…",action:exportDiagnostics).buttonStyle(KeyPortButtonStyle())
                 }
             }
             group("本机历史") {
                 row("调用明细保留 \(detailedHistoryDays) 天",detail:"到期后保留额度汇总与调用去重记录。待确认请求可继续核对。") {
                     EmptyView()
                 }
-                Divider()
+                KeyPortDivider(inset:14)
                 row("审批有效期",detail:"资源接入申请 15 分钟，单次调用申请 24 小时。") {
                     EmptyView()
                 }
@@ -735,45 +792,92 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             .task { preferences.refreshLogin() }
     }
 
-    private func themePreview(_ appearance: DesktopAppearance) -> some View {
-        HStack(spacing:0) {
-            switch appearance {
-            case .light: themeSample(dark:false)
-            case .dark: themeSample(dark:true)
-            case .system: themeSample(dark:false); themeSample(dark:true)
+    /// 一间房的样张：固定色值，不随当前外观变化。三块瓷片带着右下方的影子和上沿的高光。
+    private struct RoomTile: View {
+        let spec: KeyPortThemeSpec
+        let title: String
+        let mood: String
+        let selected: Bool
+        let action: () -> Void
+        @State private var hovered = false
+        @ReducedMotion private var reduceMotion
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius:KeyPortShape.large,style:.continuous)
+            let shadow = Color(nsColor:spec.shadow)
+            Button(action:action) {
+                VStack(alignment:.leading,spacing:0) {
+                    HStack(spacing:8) {
+                        ForEach(Array(spec.swatches.enumerated()),id:\.offset) { _, swatch in
+                            VStack(spacing:6) {
+                                let tile = RoundedRectangle(cornerRadius:8,style:.continuous)
+                                tile.fill(KeyPortThemeSpec.tone(swatch.hex))
+                                    .overlay(tile.fill(LinearGradient(colors:[Color.white.opacity(0.45),Color.white.opacity(0)],
+                                                                       startPoint:.top,endPoint:.center)))
+                                    .overlay(tile.strokeBorder(LinearGradient(colors:[Color.white.opacity(0.75),Color.white.opacity(0.05)],
+                                                                                startPoint:.topLeading,endPoint:.bottomTrailing)))
+                                    .shadow(color:shadow.opacity(spec.dark ? 0.7 : 0.30),radius:6,x:2.5,y:4.5)
+                                    .aspectRatio(1,contentMode:.fit)
+                                Text(String(format:"#%06X",swatch.hex))
+                                    .font(.system(size:8,weight:.medium,design:.monospaced))
+                                    .foregroundStyle(Color(nsColor:spec.inkSoft))
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                            }
+                        }
+                    }
+                    Text(title).font(.keyportSection).foregroundStyle(Color(nsColor:spec.ink))
+                        .padding(.top,13)
+                    Text(mood).font(.caption).foregroundStyle(Color(nsColor:spec.inkSoft))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.top,2)
+                }
+                .padding(13)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .background {
+                    ZStack {
+                        shape.fill(Color(nsColor:spec.canvas))
+                        shape.fill(LinearGradient(colors:[Color(nsColor:spec.keyLight),Color(nsColor:spec.keyLight).opacity(0)],
+                                                  startPoint:.topLeading,endPoint:.bottom))
+                    }
+                    .shadow(color:shadow.opacity(selected ? 0.30 : 0.17),radius:selected ? 20 : 9,x:selected ? 5 : 2,y:selected ? 12 : 5)
+                    .shadow(color:shadow.opacity(0.12),radius:1.5,x:0,y:1)
+                }
+                .overlay(shape.strokeBorder(selected ? Color(nsColor:spec.signal) : Color(nsColor:spec.ink).opacity(0.10),
+                                            lineWidth:selected ? 1.5 : 1))
+                .scaleEffect(hovered && !reduceMotion ? 1.012 : 1)
             }
-        }.frame(height:32)
-            .clipShape(RoundedRectangle(cornerRadius:5))
-            .overlay(RoundedRectangle(cornerRadius:5).strokeBorder(.primary.opacity(0.18)))
-            .accessibilityHidden(true)
+            .buttonStyle(RoomTilePressStyle())
+            .animation(reduceMotion ? KeyPortMotion.fade : KeyPortMotion.lift,value:selected)
+            .animation(reduceMotion ? nil : KeyPortMotion.hover,value:hovered)
+            .onHover { hovered = $0 }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 
-    private func themeSample(dark: Bool) -> some View {
-        HStack(alignment:.top,spacing:5) {
-            RoundedRectangle(cornerRadius:2).fill(dark ? .white.opacity(0.16) : .black.opacity(0.12))
-                .frame(width:11)
-            VStack(alignment:.leading,spacing:4) {
-                Capsule().fill(dark ? .white.opacity(0.58) : .black.opacity(0.48)).frame(width:20,height:3)
-                Capsule().fill(accent.opacity(0.54)).frame(height:3)
-            }.frame(maxWidth:.infinity,alignment:.leading)
-        }.padding(6).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            .background(dark ? Color(white:0.14) : Color(white:0.95))
+    private struct RoomTilePressStyle: ButtonStyle {
+        @ReducedMotion private var reduceMotion
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+                .animation(reduceMotion ? nil : KeyPortMotion.tap,value:configuration.isPressed)
+        }
     }
 
     private func group<V:View>(_ title: String,@ViewBuilder content: () -> V) -> some View {
-        VStack(alignment:.leading,spacing:9) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+        VStack(alignment:.leading,spacing:10) {
+            Text(title).font(.keyportSection).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
             VStack(spacing:0,content:content)
-                .background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:10))
-                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(.primary.opacity(0.10)))
+                .keyportCard()
         }
     }
 
     private func row<V:View>(_ label: String,detail: String? = nil,@ViewBuilder action: () -> V) -> some View {
         HStack(spacing:16) {
             VStack(alignment:.leading,spacing:4) {
-                Text(label).font(.subheadline)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                Text(label).font(.subheadline).foregroundStyle(.ink)
+                    .contentTransition(.opacity)
+                    .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:label)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.inkSoft) }
             }
             Spacer()
             action()

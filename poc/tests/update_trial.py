@@ -286,7 +286,7 @@ def main():
     distribution = ROOT / ".build/sparkle-2.10.1/dist"
     binaries = distribution / "bin"
     framework = ROOT / ".build/KeyPort.app/Contents/Frameworks/Sparkle.framework"
-    release_views = [ROOT / "poc/native" / name for name in ("Release.swift","KeyPortDotSpinner.swift","ProgressMotion.swift")]
+    release_views = [ROOT / "poc/native" / name for name in ("Release.swift","KeyPortDotSpinner.swift","ProgressMotion.swift","KeyPortStyle.swift","KeyPortTheme.swift")]
     with TemporaryDirectory(prefix="keyport-update-trial-") as temp:
         root = Path(temp).resolve()
         # 测试使用一次性种子，生产签名仍通过钥匙串完成。

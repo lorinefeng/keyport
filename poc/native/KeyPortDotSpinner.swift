@@ -24,26 +24,32 @@ import SwiftUI
 struct KeyPortDotSpinner: View {
     let size: CGFloat
     let label: String?
+    /// 画在墨色填充上时反相，例如下载胶囊的完成态。
+    let inverted: Bool
     @Environment(\.colorScheme) private var appearance
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var rooms = KeyPortRoom.shared
+    @ReducedMotion private var reduceMotion
     @State private var startedAt = Date()
 
-    init(size: CGFloat = 44.8, label: String? = nil) {
+    init(size: CGFloat = 44.8, label: String? = nil, inverted: Bool = false) {
         self.size = size
         self.label = label
+        self.inverted = inverted
     }
 
     private static let speed = 0.9
     private static let cycle = speed * 1.111
 
     var body: some View {
-        let ink = appearance == .dark
-            ? Color(red:154/255,green:183/255,blue:221/255)
-            : Color(red:24/255,green:49/255,blue:83/255)
         TimelineView(.animation(minimumInterval:1.0/30,paused:reduceMotion)) { frame in
+            // 点用当前房间的墨色，变大的点过渡到信号色。画在主按钮色上时改用按钮上的文字色。
+            let room = rooms.spec(appearance)
+            let palette = inverted
+                ? Palette(ink:room.rgb(\.onPrimary),signal:room.dark ? room.rgb(\.onPrimary) : room.rgb(\.accent))
+                : Palette(ink:room.rgb(\.ink),signal:room.rgb(\.signal))
             let elapsed = max(0,frame.date.timeIntervalSince(startedAt))
             Canvas { context, surface in
-                drawDots(in:context,surface:surface,elapsed:elapsed,ink:ink)
+                drawDots(in:context,surface:surface,elapsed:elapsed,palette:palette)
             }
         }
         .frame(width:size,height:size)
@@ -52,10 +58,19 @@ struct KeyPortDotSpinner: View {
         .accessibilityHidden(label == nil)
     }
 
-    private func drawDots(in context: GraphicsContext,surface: CGSize,elapsed: Double,ink: Color) {
+    private struct Palette {
+        let ink: (Double,Double,Double)
+        let signal: (Double,Double,Double)
+
+        func color(_ warmth: Double,opacity: Double) -> Color {
+            func mix(_ a: Double,_ b: Double) -> Double { (a + (b-a)*warmth) / 255 }
+            return Color(.sRGB,red:mix(ink.0,signal.0),green:mix(ink.1,signal.1),blue:mix(ink.2,signal.2),opacity:opacity)
+        }
+    }
+
+    private func drawDots(in context: GraphicsContext,surface: CGSize,elapsed: Double,palette: Palette) {
         let center = CGPoint(x:surface.width/2,y:surface.height/2)
         let distance = size*0.4
-        let shadow = Color(red:18.0/255,green:31.0/255,blue:53.0/255,opacity:0.3)
         for index in 0..<8 {
             let offset = Double((8-index)%8) * Self.speed / 8
             let position = (elapsed+offset).truncatingRemainder(dividingBy:Self.cycle) / Self.cycle
@@ -65,9 +80,8 @@ struct KeyPortDotSpinner: View {
             let x = center.x - CGFloat(cos(angle))*distance - diameter/2
             let y = center.y - CGFloat(sin(angle))*distance - diameter/2
             let box = CGRect(x:x,y:y,width:diameter,height:diameter)
-            var dot = context
-            dot.addFilter(.shadow(color:shadow,radius:size/44.8*20*CGFloat(scale)))
-            dot.fill(Path(ellipseIn:box),with:.color(ink.opacity(0.5 + scale*0.5)))
+            let warmth = reduceMotion ? 0 : min(1,max(0,(scale-0.5)/0.5))
+            context.fill(Path(ellipseIn:box),with:.color(palette.color(warmth,opacity:0.5 + scale*0.5)))
         }
     }
 
@@ -84,19 +98,34 @@ struct KeyPortDotSpinner: View {
     }
 }
 
+/// 等待动画放在发起操作的控件内。传入 reserve 时按最长文案预留宽度，切换时不挤动旁边的控件。
 struct KeyPortWaitingLabel: View {
     let title: String
     let waiting: Bool
+    let reserve: [String]
+    @ReducedMotion private var reduceMotion
 
-    init(_ title: String, waiting: Bool = true) {
+    init(_ title: String, waiting: Bool = true, reserve: [String] = []) {
         self.title = title
         self.waiting = waiting
+        self.reserve = reserve
     }
 
     var body: some View {
-        HStack(spacing:6) {
-            if waiting { KeyPortDotSpinner(size:14) }
-            Text(title)
+        ZStack {
+            ForEach(reserve,id:\.self) { text in
+                HStack(spacing:6) { Color.clear.frame(width:14,height:14); Text(text) }
+                    .hidden().accessibilityHidden(true)
+            }
+            HStack(spacing:6) {
+                if waiting {
+                    KeyPortDotSpinner(size:14)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with:.scale(scale:0.5)))
+                }
+                Text(title).contentTransition(.opacity)
+            }
         }
+        .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:waiting)
+        .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:title)
     }
 }

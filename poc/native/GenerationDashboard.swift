@@ -19,7 +19,7 @@ enum GenerationFilter: String, Hashable, CaseIterable {
 
 @MainActor struct GenerationDashboard: View {
     @ObservedObject var model: Model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
     let accent: Color
     @Binding var opened: Set<String>
     @Binding var openedInitialChannel: Bool
@@ -78,57 +78,60 @@ enum GenerationFilter: String, Hashable, CaseIterable {
             if model.generationFilter == .archived {
                 Text("已归档的记录").font(.headline)
             } else {
-                HStack(spacing:5) {
-                    ForEach(GenerationFilter.allCases.filter { $0 != .archived },id:\.self) { filter in
-                        let selected = model.generationFilter == filter
-                        Button(filter.title) { model.selectGenerationFilter(filter) }
-                            .buttonStyle(ResourceActionStyle(accent:accent,selected:selected))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }.accessibilityElement(children:.contain).accessibilityLabel("筛选调用记录")
+                KeyPortChoiceRow(values:GenerationFilter.allCases.filter { $0 != .archived },selection:model.generationFilter,
+                                 spacing:2,inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { filter in
+                    model.selectGenerationFilter(filter)
+                } content: { filter, _ in
+                    Text(filter.title).font(.system(size:12,weight:.medium))
+                }
+                .keyportTrack()
+                .accessibilityElement(children:.contain).accessibilityLabel("筛选调用记录")
             }
             if let archiveFeedback {
-                HStack {
-                    Label(archiveFeedback,systemImage:"archivebox").foregroundStyle(.secondary)
+                KeyPortBanner(archiveFeedback,tone:.success) {
                     if let undoArchive {
                         Button("撤销归档") {
                             changeArchive(uri:undoArchive.uri,restore:true,batch:undoArchive.batch)
-                        }.buttonStyle(.borderless).disabled(managingArchive || !model.online)
+                        }.buttonStyle(KeyPortButtonStyle(compact:true)).disabled(managingArchive || !model.online)
                     }
-                }.font(.callout)
+                }.transition(.drop(reduced:reduceMotion))
             }
             if model.generationRefreshFailed {
-                Label(model.generationCalls == nil ? "暂时无法读取调用记录，正在重试" : "暂时无法刷新，正在显示上次的记录",
-                      systemImage:"arrow.clockwise").font(.callout).foregroundStyle(.secondary)
+                KeyPortBanner(model.generationCalls == nil ? "暂时无法读取调用记录，正在重试" : "暂时无法刷新，正在显示上次的记录",
+                              tone:.pending)
+                    .transition(.drop(reduced:reduceMotion))
             }
-            if !taskError.isEmpty { Label(taskError,systemImage:"exclamationmark.circle").font(.callout) }
+            if !taskError.isEmpty {
+                KeyPortBanner(taskError,tone:.failure).transition(.drop(reduced:reduceMotion))
+            }
             if model.generationCalls == nil {
                 if !model.generationRefreshFailed {
-                    KeyPortWaitingLabel("正在读取调用状态…").font(.callout).foregroundStyle(.secondary)
+                    KeyPortWaitingLabel("正在读取调用状态…").font(.callout).foregroundStyle(.inkSoft)
                 }
             } else if channels.isEmpty {
                 Text(emptyLabel).font(.headline).padding(.vertical,12)
             }
             ForEach(channels) { channel in
+                let open = opened.contains(channel.id)
                 VStack(spacing:0) {
                     HStack(spacing:0) {
                         Button {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration:0.17)) {
+                            withKeyPortAnimation(KeyPortMotion.reveal,reduced:reduceMotion) {
                                 if !opened.insert(channel.id).inserted { opened.remove(channel.id) }
                             }
                         } label: {
                             HStack(spacing:12) {
-                                Image(systemName:opened.contains(channel.id) ? "chevron.down" : "chevron.right")
-                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width:14)
+                                DisclosureChevron(expanded:open,size:10)
+                                    .foregroundStyle(.inkSoft)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(channel.name).font(.headline)
-                                    Text(channel.id).font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
+                                    Text(channel.id).font(.system(.caption,design:.monospaced)).foregroundStyle(.inkSoft)
                                 }
                                 Spacer()
                                 if channel.inProgress > 0 {
                                     Text("\(channel.inProgress) 项进行中").font(.callout).foregroundStyle(accent)
                                 }
-                                Text("\(channel.calls.count) 条记录").font(.caption).foregroundStyle(.secondary)
+                                Text("\(channel.calls.count) 条记录").font(.caption).foregroundStyle(.inkSoft)
                             }.padding(14).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                         if model.generationFilter == .archived || channel.calls.contains(where:{ $0["canArchive"] as? Bool == true }) {
@@ -147,16 +150,17 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                             .disabled(managingArchive || !model.online)
                         }
                     }
-                    if opened.contains(channel.id) {
+                    if open {
                         LazyVStack(spacing:0) {
                             ForEach(channel.calls.compactMap(Receipt.init)) { receipt in
-                                Divider()
+                                KeyPortDivider()
                                 callRow(receipt.call)
                             }
                         }
                     }
-                }.background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:12))
-                    .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.primary.opacity(0.09)))
+                }
+                .keyportCard()
+                .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:open)
             }
         }
         .onAppear {
@@ -241,15 +245,15 @@ enum GenerationFilter: String, Hashable, CaseIterable {
         return VStack(alignment:.leading,spacing:7) {
             HStack {
                 Text(operationTitle(call["operation"] as? String ?? "")).font(.callout.weight(.medium))
-                Text(call["client"] as? String ?? "本机调用").font(.caption).foregroundStyle(.secondary)
+                Text(call["client"] as? String ?? "本机调用").font(.caption).foregroundStyle(.inkSoft)
             }
             HStack {
                 if ["sending","running"].contains(state), call["progressPercent"] == nil { KeyPortDotSpinner(size:14) }
                 Text(label(state)).font(.caption.weight(.medium))
-                    .foregroundStyle(["failed","outcome_unknown","not_sent"].contains(state) ? Color.orange : .secondary)
+                    .foregroundStyle(["failed","outcome_unknown","not_sent"].contains(state) ? KeyPortColor.cinnabar : KeyPortColor.inkSoft)
                 if let time = call["createdAt"] as? Int {
                     Text(Date(timeIntervalSince1970:TimeInterval(time)).formatted(date:.abbreviated,time:.shortened))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.inkSoft)
                 }
                 if call["canRefreshTask"] as? Bool == true, !id.isEmpty {
                     Button {
@@ -277,13 +281,13 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                     showingFailure = showingFailure == id ? nil : id
                 }.buttonStyle(.borderless).font(.caption)
                 if showingFailure == id {
-                    Text(failureReason(call,state:state)).font(.caption).foregroundStyle(.secondary)
+                    Text(failureReason(call,state:state)).font(.caption).foregroundStyle(.inkSoft)
                         .textSelection(.enabled)
                 }
             }
             if let task = call["upstreamTask"] as? String {
                 Text("上游任务 " + task).font(.system(.caption,design:.monospaced))
-                    .foregroundStyle(.secondary).textSelection(.enabled)
+                    .foregroundStyle(.inkSoft).textSelection(.enabled)
             }
             if let percent = call["progressPercent"] as? Double, ["submitted","running"].contains(state) {
                 VStack(alignment:.leading,spacing:4) {
@@ -293,19 +297,19 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                         KeyPortProgressPercent(fraction:percent/100)
                     }
                     KeyPortProgressTrack(fraction:percent/100,accent:accent)
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.caption).foregroundStyle(.inkSoft)
             }
             if ["sending","submitted","running"].contains(state), let received = call["bytesReceived"] as? Int {
                 Text("已接收 " + ByteCountFormatter.string(fromByteCount:Int64(received),countStyle:.file))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.inkSoft)
             }
             if let errors = call["assetErrors"] as? [String], !errors.isEmpty {
-                Text("\(errors.count) 个媒体文件未能保存").font(.caption).foregroundStyle(.secondary)
+                Text("\(errors.count) 个媒体文件未能保存").font(.caption).foregroundStyle(.inkSoft)
             }
             if let issue = call["trackingIssue"] as? String {
-                Text(trackingMessage(issue)).font(.caption).foregroundStyle(.secondary)
+                Text(trackingMessage(issue)).font(.caption).foregroundStyle(.inkSoft)
             } else if state == "outcome_unknown", !(call["canRefreshTask"] as? Bool ?? false) {
-                Text("请先在服务商处确认原任务结果。").font(.caption).foregroundStyle(.secondary)
+                Text("请先在服务商处确认原任务结果。").font(.caption).foregroundStyle(.inkSoft)
             }
         }
     }
@@ -558,13 +562,13 @@ private struct GenerationAssetView: View {
         VStack(alignment:.leading,spacing:2) {
             Text(displayName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
             if loaded && !available {
-                Text("文件已移走").font(.caption2).foregroundStyle(.secondary)
+                Text("文件已移走").font(.caption2).foregroundStyle(.inkSoft)
             } else {
                 let details = [duration.map { String(format:"%d:%02d",$0/60,$0%60) },
                                asset.size.map { ByteCountFormatter.string(fromByteCount:$0,countStyle:.file) }]
                     .compactMap { $0 }
                 if !details.isEmpty {
-                    Text(details.joined(separator:" · ")).font(.caption2).foregroundStyle(.secondary)
+                    Text(details.joined(separator:" · ")).font(.caption2).foregroundStyle(.inkSoft)
                 }
             }
         }
@@ -611,10 +615,14 @@ private struct GenerationAssetView: View {
                 KeyPortDotSpinner(size:28,label:"正在载入画面")
             } else {
                 Image(systemName:available ? "photo" : "questionmark.folder")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.inkSoft)
                     .accessibilityLabel(available ? "无法显示画面" : "文件已移走")
             }
-        }.frame(height:126).clipShape(RoundedRectangle(cornerRadius:8))
+        }
+        .frame(height:126)
+        .clipShape(RoundedRectangle(cornerRadius:8))
+        // 画面载入完成时扫过一道光，像照片显影。
+        .keyportShine(loaded && frame != nil,duration:0.8)
     }
 }
 

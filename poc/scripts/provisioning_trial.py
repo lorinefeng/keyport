@@ -74,7 +74,10 @@ def bundle(directory, client):
         "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
                              "Engine", "Grants", "GatewayDispatch", "Daemon"], network),
         "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard",
-                            "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion"], ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
+                            "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion", "KeyPortStyle", "KeyPortTheme",
+                            "KeyPortShine"] +
+                           sorted(path.name for path in (SOURCE / "Pow").glob("*.swift")),
+                           ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
         "keyport-cli": (["CLI"], []),
     }
     for name, (files, flags) in targets.items():

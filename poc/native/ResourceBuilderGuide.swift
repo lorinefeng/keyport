@@ -74,9 +74,9 @@ struct ResourceBuilderGuide: View {
         let prompt = ResourceImportPrompt(source:source,goal:goal,cliPath:cliPath)
         VStack(alignment:.leading,spacing:16) {
             VStack(alignment:.leading,spacing:5) {
-                Text("让 Agent 接入").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("让 Agent 接入").font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
                 Text("Agent 会查文档并优先使用已有资源。首次接入时，在 KeyPort 填入 API Key 即可。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .font(.callout).foregroundStyle(.inkSoft).fixedSize(horizontal:false,vertical:true)
             }
             VStack(alignment:.leading,spacing:6) {
                 Text("官方文档链接或服务商").font(.subheadline.weight(.medium))
@@ -97,11 +97,11 @@ struct ResourceBuilderGuide: View {
                     Text(prompt.text).font(.callout).textSelection(.enabled)
                         .frame(maxWidth:.infinity,alignment:.leading).padding(12)
                 }.frame(height:138)
-                 .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
+                 .keyportWell(radius:KeyPortShape.medium)
             }
             if copyFailed {
                 Text("暂时无法写入剪贴板，可以直接选中并复制预览。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.inkSoft)
             }
             HStack {
                 Button("取消",action:close).keyboardShortcut(.cancelAction)
@@ -112,7 +112,7 @@ struct ResourceBuilderGuide: View {
                     else { copyFailed = true }
                 } label: {
                     Label("复制提示词",systemImage:"doc.on.doc")
-                }.buttonStyle(.borderedProminent).tint(accent).disabled(!prompt.canCopy)
+                }.buttonStyle(.keyportPrimary).disabled(!prompt.canCopy)
             }
         }.padding(22).frame(width:530)
             .onAppear { focused = source.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? .source : .goal }

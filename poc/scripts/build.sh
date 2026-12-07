@@ -33,8 +33,8 @@ python3 - "$app" "${KEYPORT_STABLE_VAULT:-0}" <<'PY'
 import base64,os,pathlib,plistlib,re,sys
 app=pathlib.Path(sys.argv[1])
 label="org.keyport.poc.gateway"
-build=os.environ.get("KEYPORT_BUILD","40")
-version=os.environ.get("KEYPORT_VERSION","0.4.8")
+build=os.environ.get("KEYPORT_BUILD","41")
+version=os.environ.get("KEYPORT_VERSION","0.5.1")
 assert re.fullmatch(r"[1-9][0-9]*",build) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 info=dict(CFBundleIdentifier="org.keyport.poc.desktop",CFBundleExecutable="KeyPort",CFBundleName="KeyPort",CFBundleDisplayName="KeyPort",CFBundleIconFile="AppIcon",CFBundlePackageType="APPL",CFBundleVersion=build,CFBundleShortVersionString=version,LSMinimumSystemVersion=os.environ["MACOSX_DEPLOYMENT_TARGET"],NSHighResolutionCapable=True)
 info["CFBundleURLTypes"] = [dict(CFBundleURLName="org.keyport.resource",CFBundleTypeRole="Viewer",CFBundleURLSchemes=["keyport"])]
@@ -93,7 +93,8 @@ if [ "${KEYPORT_STABLE_VAULT:-0}" = 1 ]; then
 fi
 swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} Wire.swift Catalog.swift Resources.swift Manifest.swift ManifestHTTP.swift MediaTransfer.swift Provisioning.swift ResourceTransfer.swift CallReceipts.swift Usage.swift Streaming.swift Store.swift Video.swift Engine.swift Grants.swift GatewayDispatch.swift Daemon.swift -o "$bin/keyportd"
 swiftc -target "$swift_target" -swift-version 5 -O ${vault_sources[@]+"${vault_sources[@]}"} Wire.swift CLI.swift -o "$bin/keyport-cli"
-swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift KeyPortDotSpinner.swift ProgressMotion.swift -o "$bin/KeyPort"
+swiftc "${common[@]}" ${vault_sources[@]+"${vault_sources[@]}"} -D KEYPORT_DESKTOP_RECOVERY "${sparkle_link[@]}" Wire.swift Catalog.swift Resources.swift Manifest.swift Release.swift Desktop.swift ResourceBuilderGuide.swift ProvisioningPanel.swift UsageDashboard.swift GenerationDashboard.swift KeyPortDotSpinner.swift ProgressMotion.swift KeyPortStyle.swift KeyPortTheme.swift KeyPortShine.swift \
+  "$root"/poc/native/Pow/*.swift -o "$bin/KeyPort"
 cd ../..
 cp poc/skills/keyport/SKILL.md poc/examples/fixture-server.mjs "$resources/"
 cp poc/examples/*.mjs "$resources/examples/"
@@ -105,6 +106,12 @@ cp integrations/registry/cc-switch/LICENSE "$resources/ThirdParty/CC-Switch/LICE
 mkdir -p "$resources/Actions" "$resources/ThirdParty/Lucide"
 cp poc/assets/actions/*.svg "$resources/Actions/"
 cp poc/assets/actions/LICENSE-lucide "$resources/ThirdParty/Lucide/LICENSE"
+mkdir -p "$resources/Fonts" "$resources/ThirdParty/InstrumentSerif" "$resources/ThirdParty/Doto"
+cp poc/assets/fonts/*.ttf "$resources/Fonts/"
+cp poc/assets/fonts/OFL-InstrumentSerif.txt "$resources/ThirdParty/InstrumentSerif/OFL.txt"
+cp poc/assets/fonts/OFL-Doto.txt "$resources/ThirdParty/Doto/OFL.txt"
+mkdir -p "$resources/ThirdParty/Pow"
+cp poc/native/Pow/LICENSE "$resources/ThirdParty/Pow/LICENSE"
 mkdir -p "$resources/ThirdParty/Uiverse"
 sed -n '/^import SwiftUI/q; s|^// ||p; s|^//$||p' poc/native/KeyPortDotSpinner.swift > "$resources/ThirdParty/Uiverse/LICENSE"
 cp upstreams.lock.json "$resources/ThirdParty/"

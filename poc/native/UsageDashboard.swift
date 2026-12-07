@@ -23,6 +23,7 @@ private struct UsageGroup: Identifiable {
     let operationName: (String) -> String
     let statusName: (Object) -> String
     let actions: (Object) -> AnyView
+    @ReducedMotion private var reduceMotion
 
     private enum Period: String, CaseIterable {
         case today = "今天", yesterday = "昨天", date = "指定日期", all = "全部日期"
@@ -78,14 +79,14 @@ private struct UsageGroup: Identifiable {
             filters
             if !filtered.isEmpty { overview }
             if let error {
-                Label(error,systemImage:"exclamationmark.circle").foregroundStyle(.secondary)
+                Label(error,systemImage:"exclamationmark.circle").foregroundStyle(.inkSoft)
             } else if loaded && filtered.isEmpty {
                 VStack(alignment:.leading,spacing:5) {
                     Text("这段时间没有调用").font(.headline)
-                    Text("可以换个日期，或查看全部渠道。").foregroundStyle(.secondary)
+                    Text("可以换个日期，或查看全部渠道。").foregroundStyle(.inkSoft)
                 }.padding(.vertical,10)
             } else if !loaded {
-                KeyPortWaitingLabel("正在读取用量…").foregroundStyle(.secondary).padding(.vertical,10)
+                KeyPortWaitingLabel("正在读取用量…").foregroundStyle(.inkSoft).padding(.vertical,10)
             }
             let grouped = Dictionary(grouping:filtered,by:{ $0.id.uri })
             ForEach(Set(filtered.map { $0.id.uri }).sorted {
@@ -116,17 +117,20 @@ private struct UsageGroup: Identifiable {
     private var filters: some View {
         VStack(alignment:.leading,spacing:9) {
             HStack(spacing:8) {
-                ForEach(Period.allCases,id:\.self) { choice in
-                    Button(choice.rawValue) { period = choice }
-                        .buttonStyle(ResourceActionStyle(accent:accent,selected:period == choice))
+                KeyPortChoiceRow(values:Period.allCases,selection:period,spacing:2,
+                                 inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { choice in
+                    period = choice
+                } content: { choice, _ in
+                    Text(choice.rawValue).font(.system(size:12,weight:.medium))
                 }
+                .keyportTrack()
                 Spacer(minLength:0)
                 Button {
                     resetDate()
                 } label: {
                     if loading && loaded { KeyPortDotSpinner(size:14) }
                     else { Image(systemName:"arrow.clockwise") }
-                }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
+                }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
                     .disabled(loading).help("刷新用量").accessibilityLabel("刷新用量")
             }
             HStack(spacing:8) {
@@ -183,18 +187,18 @@ private struct UsageGroup: Identifiable {
             }
             if priced > 0 {
                 Text("按官方公开峰值单价估算，实际扣费以服务商账单为准。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.inkSoft)
             }
         }
     }
 
     private func metric(_ label: String,_ value: String,_ detail: String) -> some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.system(size:20,weight:.semibold)).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
-            Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(11)
-            .background(Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:9))
+            Text(label).font(.caption).foregroundStyle(.inkSoft)
+            Text(value).font(.keyportFigure(23)).minimumScaleFactor(0.6).lineLimit(1)
+            Text(detail).font(.caption2).foregroundStyle(.inkSoft).lineLimit(1)
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            .keyportCard(radius:KeyPortShape.medium+1)
     }
 
     private func channel(_ uri: String,_ entries: [UsageGroup]) -> some View {
@@ -204,18 +208,18 @@ private struct UsageGroup: Identifiable {
                 if open { expandedResources.remove(uri) } else { expandedResources.insert(uri) }
             } label: {
                 HStack(spacing:10) {
-                    Image(systemName:open ? "chevron.down" : "chevron.right")
-                        .foregroundStyle(.secondary).frame(width:12)
+                    DisclosureChevron(expanded:open,size:10)
+                        .foregroundStyle(.inkSoft)
                     VStack(alignment:.leading,spacing:3) {
-                        Text(name(uri)).font(.headline).lineLimit(1)
-                        Text(brand(uri,rows:entries) + " · " + uri).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(name(uri)).font(.keyportHeadline).foregroundStyle(.ink).lineLimit(1)
+                        Text(brand(uri,rows:entries) + " · " + uri).font(.caption).foregroundStyle(.inkSoft).lineLimit(1)
                     }
                     Spacer()
                     let tokens = sum("inputTokens",entries) + sum("outputTokens",entries)
-                    if tokens > 0 { Text("\(number(tokens)) Token").foregroundStyle(.secondary) }
+                    if tokens > 0 { Text("\(number(tokens)) Token").foregroundStyle(.inkSoft) }
                     Text("\(sum("count",entries)) 次").monospacedDigit()
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
+            }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
                 .accessibilityLabel("\(open ? "折叠" : "展开") " + name(uri))
             if open {
                 ForEach(entries) { entry in
@@ -223,8 +227,9 @@ private struct UsageGroup: Identifiable {
                     operation(entry)
                 }
             }
-        }.background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:10))
-            .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.primary.opacity(0.11)))
+        }
+        .keyportCard(radius:KeyPortShape.large-1)
+        .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:open)
     }
 
     private func operation(_ group: UsageGroup) -> some View {
@@ -239,21 +244,21 @@ private struct UsageGroup: Identifiable {
                 }
             } label: {
                 HStack(spacing:9) {
-                    Image(systemName:open ? "chevron.down" : "chevron.right").frame(width:12)
+                    DisclosureChevron(expanded:open,size:10)
                     VStack(alignment:.leading,spacing:3) {
                         Text(key.model ?? operationName(key.operation)).font(.callout.weight(.medium)).lineLimit(1)
-                        if key.model != nil { Text(operationName(key.operation)).font(.caption).foregroundStyle(.secondary) }
+                        if key.model != nil { Text(operationName(key.operation)).font(.caption).foregroundStyle(.inkSoft) }
                         if let first = group.data["firstTokenMS"] as? Double {
-                            Text("平均首字 " + seconds(first)).font(.caption).foregroundStyle(.secondary)
+                            Text("平均首字 " + seconds(first)).font(.caption).foregroundStyle(.inkSoft)
                         }
                     }
                     Spacer()
                     if let speed = group.data["tokensPerSecond"] as? Double {
-                        Text(speed.formatted(.number.precision(.fractionLength(1))) + " tok/s").foregroundStyle(.secondary)
+                        Text(speed.formatted(.number.precision(.fractionLength(1))) + " tok/s").foregroundStyle(.inkSoft)
                     }
                     Text("\(group.data["count"] as? Int ?? 0) 次")
                 }.padding(.leading,16).padding(.trailing,9).padding(.vertical,5).contentShape(Rectangle())
-            }.buttonStyle(ResourceActionStyle(accent:accent,outline:false))
+            }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
                 .accessibilityLabel("\(open ? "折叠" : "展开") " +
                     [key.model,operationName(key.operation)].compactMap { $0 }.joined(separator:" "))
             if open {
@@ -279,14 +284,14 @@ private struct UsageGroup: Identifiable {
                     Text(Date(timeIntervalSince1970:Double(time)),format:.dateTime.month().day().hour().minute().second())
                         .monospacedDigit()
                 }
-                Text(statusName(call)).foregroundStyle(.secondary)
+                Text(statusName(call)).foregroundStyle(.inkSoft)
                 Spacer()
                 if let amount = call["estimatedUSD"] as? Double { Text(cost(amount) + " 估算") }
                 actions(call)
             }.font(.caption)
             let values = metrics(call)
-            if !values.isEmpty { Text(values.joined(separator:"  ·  ")).font(.caption).foregroundStyle(.secondary) }
-            if let reason = call["reason"] as? String { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if !values.isEmpty { Text(values.joined(separator:"  ·  ")).font(.caption).foregroundStyle(.inkSoft) }
+            if let reason = call["reason"] as? String { Text(reason).font(.caption).foregroundStyle(.inkSoft) }
         }.padding(.leading,29).padding(.trailing,12).padding(.bottom,9)
     }
 
