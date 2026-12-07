@@ -4,6 +4,7 @@ import Security
 
 final class Engine {
     typealias Transport = (String, String?, Object?, String?, Int, CustomEndpoint?) throws -> Data
+    typealias VideoDownload = (String,String,URL,((Object) -> Void)?) throws -> Object
     struct Execution {
         // 只有在准备阶段已取齐凭证、且执行不再访问 SQLite 和钥匙串时，才离开决策队列。
         let background: Bool
@@ -25,6 +26,7 @@ final class Engine {
         }
     }
     let transport: Transport
+    let videoDownload: VideoDownload
     let db: Store, vault: Vault, root: URL
     let provisionTime: () -> Int
     let grantCancellation = GrantCancellation()
@@ -37,8 +39,10 @@ final class Engine {
     var nextHistoryMaintenance = 0
     let fixtureResource: Object = ["uri":demoURI,"provider":"fixture","origin":"本机独立 HTTP 测试服务","path":"/studio","operation":"inspect","docs":"随应用提供的合成工作室目录"]
     init(root: URL = home, service: String = label, credentialVault: Vault? = nil, provisionTime: @escaping () -> Int = now,
+         videoDownload: @escaping VideoDownload = downloadRecoveredVideo,
          transport: @escaping Transport = request) throws {
         self.transport = transport
+        self.videoDownload = videoDownload
         self.provisionTime = provisionTime
         self.root = root
         db = try Store(root)
@@ -104,7 +108,7 @@ final class Engine {
         }
         return r
     }
-    private func activeResources() throws -> [Object] {
+    func activeResources() throws -> [Object] {
         let active = try (db.all("resource") + db.all(manifestResourceKind)).filter { $0["retired"] as? Bool != true }
         return try db.demoHidden() ? active : [fixtureResource] + active
     }
@@ -342,7 +346,7 @@ final class Engine {
         let links = try db.all("credential-link")
         if !links.contains(where:{ $0["shared"] as? String == id }) { vault.remove(id) }
         if let link, !links.contains(where:{ $0["shared"] as? String == link }) {
-            let active = try db.all("resource").contains {
+            let active = try (db.all("resource") + db.all(manifestResourceKind)).contains {
                 guard $0["credentialRef"] as? String == link else { return false }
                 return $0["retired"] as? Bool != true || (try? db.get("retired-undo",$0["uri"] as? String ?? "")) != nil
             }
@@ -671,12 +675,9 @@ final class Engine {
             var u = URLComponents(string:"https://quickchart.io/qr")!
             u.queryItems = [URLQueryItem(name:"size",value:"320"),URLQueryItem(name:"format",value:"png"),URLQueryItem(name:"text",value:try field(input,"text"))]
             let url = u.url!.absoluteString
-            return Execution(background:true) { [self] in
-                let png = try fetch(url,limit:1_048_576)
-                try require(png.starts(with:[137,80,78,71,13,10,26,10]),"上游未返回 PNG")
-                let hash = digest(png), path = root.appendingPathComponent("qr-" + hash.prefix(16) + ".png")
-                try png.write(to:path,options:.atomic)
-                return ["file":path.path,"sha256":hash,"bytes":png.count]
+            return Execution(background:true) { [root] in
+                try retrieveMedia(url:url,method:"GET",body:nil,contentType:nil,endpoint:nil,header:nil,secret:"",
+                                  mediaType:"image/png",root:root,limit:nil,progress:progress)
             }
         }
         let secret = r["authKind"] as? String == "none" ? "" : try credential(r).secret
@@ -688,9 +689,18 @@ final class Engine {
                 throw Failure("请先读取此资源的模型列表，再选择返回的模型调用",code:"model_discovery_required")
             }
         }
-        if op == "createVideo" || op == "getVideo" {
+        if op == "createVideo" {
             return Execution(background:false) { [self] in
-                try executeVideo(r,op,input,secret:secret,paid:paid)
+                try submitLegacyVideo(r,input,secret:secret,paid:paid)
+            }
+        }
+        if op == "getVideo" {
+            let origin = try field(r,"origin")
+            let header = try authHeader(r,secret)
+            let id = try existingTask(uri,origin:origin,header:header,secret:secret)
+            try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#),"上游任务号无效")
+            return Execution(background:true) { [self] in
+                try readLegacyVideo(origin:origin,id:id,header:header,secret:secret,progress:progress)
             }
         }
         return Execution(background:true) { [self] in
@@ -723,40 +733,36 @@ final class Engine {
             return projectResponse(obj) as? Object ?? [:]
         }
     }
-    private func executeVideo(_ r: Object, _ op: String, _ input: Object, secret: String, paid: Bool) throws -> Object {
+    private func submitLegacyVideo(_ r: Object,_ input: Object,secret: String,paid: Bool) throws -> Object {
         let uri = try field(r,"uri"), origin = try field(r,"origin")
-        if op == "createVideo" {
-            let header = try authHeader(r,secret)
-            try require(paid, "付费操作仅限已核价的固定程序")
-            // Keychain 中的唯一占位在联网之前落地。未知结果和进程崩溃都不能重新提交。
-            try vault.add("phase-one-paid-reservation",try bytes(["uri":uri,"usdCents":100,"time":now(),"promptHash":digest(Data((try field(input,"prompt")).utf8))]))
-            let body: Object = ["model":"viduq1","duration":5,"resolution":"1080p","audio":false,"off_peak":false,"prompt":try field(input,"prompt")]
-            let result = try verifiedJSON(fetch(origin + "/ent/v2/text2video",header:header,body:body),secret:secret)
-            let id = try field(result,"task_id")
-            try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#), "任务号无效；预算已预留")
-            try db.put("task",uri,["id":id],insertOnly:true)
-            return ["task":String(digest(Data(id.utf8)).prefix(12)),"state":"submitted"]
-        }
-        do {
-            let header = try authHeader(r,secret)
-            let id = try existingTask(uri, origin:origin, header:header, secret:secret)
-            try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#),"任务号无效")
-            let result = try verifiedJSON(fetch(origin + "/ent/v2/tasks/" + id + "/creations",header:header),secret:secret)
-            try require(try field(result,"id") == id, "上游返回了不同的任务号")
-            let state = try field(result,"state")
-            try require(states.contains(state), "未识别的任务状态")
-            var output: Object = ["state":state,"task":String(digest(Data(id.utf8)).prefix(12))]
-            if let credits = result["credits"] as? Int { output["credits"] = credits }
-            if state == "success" {
-                guard let raw = (result["creations"] as? [Object])?.first?["url"] as? String, !raw.isEmpty else {
-                    throw Failure("原任务显示成功，但上游还未提供视频地址")
-                }
-                let video = try fetch(mediaURL(raw),limit:64*1024*1024)
-                try require(video.count > 16 && String(decoding:video[4..<8],as:UTF8.self) == "ftyp" && video.range(of:Data(secret.utf8)) == nil, "产物未通过文件检查")
-                for (key,value) in try saveVideo(video,in:root) { output[key] = value }
+        let header = try authHeader(r,secret)
+        try require(paid, "付费操作仅限已核价的固定程序")
+        // Keychain 中的唯一占位在联网之前落地。未知结果和进程崩溃都不能重新提交。
+        try vault.add("phase-one-paid-reservation",try bytes(["uri":uri,"usdCents":100,"time":now(),"promptHash":digest(Data((try field(input,"prompt")).utf8))]))
+        let body: Object = ["model":"viduq1","duration":5,"resolution":"1080p","audio":false,"off_peak":false,"prompt":try field(input,"prompt")]
+        let result = try verifiedJSON(fetch(origin + "/ent/v2/text2video",header:header,body:body),secret:secret)
+        let id = try field(result,"task_id")
+        try require(matches(id,#"[A-Za-z0-9_-]{1,128}"#), "任务号无效；预算已预留")
+        try db.put("task",uri,["id":id],insertOnly:true)
+        return ["task":String(digest(Data(id.utf8)).prefix(12)),"state":"submitted"]
+    }
+
+    private func readLegacyVideo(origin: String,id: String,header: String,secret: String,
+                                 progress: ((Object) -> Void)?) throws -> Object {
+        let result = try verifiedJSON(fetch(origin + "/ent/v2/tasks/" + id + "/creations",header:header),secret:secret)
+        try require(try field(result,"id") == id, "上游返回了不同的任务号")
+        let state = try field(result,"state")
+        try require(states.contains(state), "未识别的任务状态")
+        var output: Object = ["state":state,"task":String(digest(Data(id.utf8)).prefix(12))]
+        if let credits = result["credits"] as? Int { output["credits"] = credits }
+        if state == "success" {
+            guard let raw = (result["creations"] as? [Object])?.first?["url"] as? String, !raw.isEmpty else {
+                throw Failure("原任务显示成功，但上游还未提供视频地址")
             }
-            return output
+            let video = try videoDownload(mediaURL(raw),secret,root,progress)
+            output.merge(video) { previous,_ in previous }
         }
+        return output
     }
     // 只能在已批准的 getVideo 中调用。恢复路径始终只发 GET。
     func existingTask(_ uri: String, origin: String, header: String, secret: String) throws -> String {

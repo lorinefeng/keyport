@@ -1063,6 +1063,7 @@ private struct ResourceImportPreview: Identifiable {
     @ReducedMotion private var reduceMotion
     private let libraryPages = [("资源","square.stack"),("生成状态与资产","waveform.path.ecg")]
     private let managementPages = [("Agent 接入","terminal"), ("授权","lock.shield"), ("用量统计","list.bullet.rectangle"), ("设置","gearshape")]
+    private let pageHeaderHeight: CGFloat = 68
     /// 门缝光的信号色：进度、开关和细描边。文字请用 `.signalText`。
     var accent: Color { KeyPortColor.signal }
     var lineColor: Color { KeyPortColor.hairline }
@@ -1117,8 +1118,6 @@ private struct ResourceImportPreview: Identifiable {
                         scroll.scrollTo("keyport.page.top",anchor:.top)
                     }
                 }
-                // 侧栏的影子只画在页头以下：页头和侧栏拼成一体，那里只有一条细线。
-                .background(alignment:.leading) { KeyPortSeamShadow() }
             }
             .disabled(panelOpen)
             .overlay {
@@ -1168,6 +1167,10 @@ private struct ResourceImportPreview: Identifiable {
                 }
             }
             .clipped()
+            .overlay(alignment:.leading) {
+                KeyPortSeamShadow()
+                    .padding(.top,pageHeaderHeight)
+            }
         }
         .background { KeyPortRoomBackdrop(room:roomIndex).id(roomID) }
         .frame(minWidth:800,minHeight:530)
@@ -1337,7 +1340,7 @@ private struct ResourceImportPreview: Identifiable {
         .padding(15)
         .frame(width:216)
         // 贴住窗口的左边和上边，把窗口按钮包在里面；右上角是直角，右边线一直通到窗口上沿。
-        // 右边线就是和页头之间的那条细线。影子由内容列在页头以下另画（KeyPortSeamShadow）。
+        // 右边线就是和页头之间的那条细线。
         .keyportShellGlass(topRight:0,level:.none)
     }
     private var updateCanInstall: Bool { !panelOpen && !saving && !testing }
@@ -1376,18 +1379,13 @@ private struct ResourceImportPreview: Identifiable {
 
     var pageHeader: some View {
         HStack(alignment:.center,spacing:14) {
-            VStack(alignment:.leading,spacing:5) {
-                Text("ROOM " + String(format:"%02d",roomIndex + 1))
-                    .font(.keyportEyebrow).foregroundStyle(.signalText)
-                    .accessibilityHidden(true)
-                ZStack(alignment:.leading) {
-                    Text(pageTitle)
-                        .font(.keyportTitle).foregroundStyle(.ink)
-                        .lineLimit(1)
-                        .id(pageTitle)
-                        .transition(.opacity)
-                        .accessibilityAddTraits(.isHeader)
-                }
+            ZStack(alignment:.leading) {
+                Text(pageTitle)
+                    .font(.keyportTitle).foregroundStyle(.ink)
+                    .lineLimit(1)
+                    .id(pageTitle)
+                    .transition(.opacity)
+                    .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength:12)
             ZStack(alignment:.trailing) {
@@ -1400,7 +1398,7 @@ private struct ResourceImportPreview: Identifiable {
         .frame(maxWidth:820)
         .padding(.horizontal,28)
         .frame(maxWidth:.infinity)
-        .padding(.top,16).padding(.bottom,13)
+        .frame(height:pageHeaderHeight)
         // 紧贴侧栏右缘，和侧栏拼成一体：不投影，左缘不画线，中间只有侧栏的那条右边线。
         .keyportShellGlass(topRight:0,level:.none)
         .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:tab)

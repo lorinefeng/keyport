@@ -30,7 +30,7 @@ GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次�
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.5.1-macOS-arm64-development.dmg'
+dmg='KeyPort-0.5.2-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 

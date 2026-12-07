@@ -1,6 +1,6 @@
 # Resource Builder 与 Resource Manifest v1
 
-把官方 API 文档和任务交给已同步 KeyPort Skill 的 Agent。Agent 提交资源申请后，KeyPort 会显示目标地址和操作。凭证填在 KeyPort 弹窗里，点一次「连接并授权」即可继续。应用保存的是资源配置、授权和本机钥匙串引用。Agent 得到资源 URI 和可调用操作。
+把官方 API 文档和任务交给已同步 KeyPort Skill 的 Agent。Agent 提交资源申请后，KeyPort 会显示目标地址和操作。同一 Base URL 与鉴权已保存可用的 API Key 时，可用 Touch ID 或本机登录密码确认复用。首次接入的凭证填在 KeyPort 弹窗里。Agent 得到资源 URI 和可调用操作。
 
 在「新建资源 → 让 Agent 接入」可以生成完整提示词。填文档链接或服务商名称，用途可选。将提示词粘贴给能访问该 Mac 的 Agent，由它把官方文档或示例转换为 Manifest。提示词同时包含 MCP 与当前应用的 CLI 入口。
 
@@ -82,9 +82,13 @@ keyport invoke "$uri" generateImage --input input.json
 
 已有持续查询权限时，网关每 15 秒查询原任务，持续最多 24 小时。查询使用资源的现有调用额度，失败会延长间隔，重启后从存档接续。撤销授权、替换端点或改变查询定义会停止出站查询。Agent 可通过 `call-status` 和 `keyport_call_status` 查看上游任务、进度及文件。对支持幂等的上游，写操作可声明 `idempotencyHeader` 为 `Idempotency-Key` 或 `X-Idempotency-Key`。用原 UUID 调用会返回已经保存的回执。结果待确认时，网关不会自动重发写请求。
 
-直接接收文件时用 `responseFormat: "file"` 与 `mediaType`。JSON 返回的媒体地址使用 `assetLinks`，例如 `{"pointer":"/output/*/url","mediaType":"video/mp4","hosts":["cdn.example.com"]}`。也可以用 `same-origin` 指定 Base URL 下的文件。网关会先确认域名或同源路径，再单独下载。下载请求省略上游凭证，回执保留本机路径、大小和 SHA-256，签名查询参数不进入回执。每次最多提取 8 个地址，每个文件最高 512 MiB。异步状态操作只有在上游报告成功后才读取媒体地址。格式不符或检测到凭证回显时，网关清除未完成文件并返回状态。
+直接接收文件时用 `responseFormat: "file"` 与 `mediaType`。JSON 返回的媒体地址使用 `assetLinks`，例如 `{"pointer":"/output/*/url","mediaType":"video/mp4","hosts":["cdn.example.com"]}`。也可以用 `same-origin` 指定 Base URL 下的文件。网关确认端点后单独下载，下载请求省略生成接口的凭证，签名查询参数不进入回执。每次最多提取 8 个文件。异步状态操作只有在上游报告成功后才发布媒体文件。格式不符或检测到凭证回显时，网关清除未完成文件并返回状态。
 
-例如 OpenAI 兼容的 `POST /audio/speech` 若返回 MP3，将原操作的 `responseFormat` 改为 `file`，并声明 `mediaType: "audio/mpeg"`。`data` 包含本机 `file`、`bytes`、`sha256` 和 `contentType`。`application/octet-stream` 也可落盘，网关会检查内容是否符合声明的格式。需要限制单个文件时给操作设置 `maxResponseBytes`。超过限制返回 `asset_too_large`，提示上限和上游声明的大小，或已收到的字节数。在旧资源上通过 `resource revise` 更新响应格式，可以沿用现有 URI 和钥匙串凭证。 [Issue #1](https://github.com/lorinefeng/keyport/issues/1)
+JSON 内嵌文件用 `responseFormat: "json"` 和 `embeddedAssets`。例如火山方舟 Seedream 的 `POST /images/generations` 请求指定 `response_format: "b64_json"`。透明 PNG 使用 `"embeddedAssets": {"pointer":"/data/*/b64_json","mediaType":"image/png"}`。KeyPort 将声明的字段替换为 `null`，分块解码 Base64，回执从 `assets[].file`、`assets[].bytes` 与 `assets[].sha256` 提供文件信息。「生成状态与资产」读取同一个本机文件。若服务商拒绝下载 URL，回执标记为 `asset_link_forbidden`，可核对原任务结果。 [火山方舟图片生成 API](https://docs.volcengine.com/docs/ark/image-generation-api?lang=en)
+
+网关按剩余磁盘空间保存上述三种文件，默认不设文件体积上限。可用 `maxResponseBytes` 为某项操作设置上限。对内嵌文件，该值限制单次响应的解码总字节数。普通 JSON 和提取文件后的 JSON 元数据仍限 1 MiB，CLI、MCP 和调用历史只传输与保存元数据。
+
+例如 OpenAI 兼容的 `POST /audio/speech` 若返回 MP3，将原操作的 `responseFormat` 改为 `file`，并声明 `mediaType: "audio/mpeg"`。`data` 包含本机 `file`、`bytes`、`sha256` 和 `contentType`。`application/octet-stream` 也可落盘，网关会检查内容是否符合声明的格式。在旧资源上通过 `resource revise` 更新响应格式，可以沿用现有 URI 和钥匙串凭证。 [Issue #1](https://github.com/lorinefeng/keyport/issues/1)
 
 ## 授权与兼容
 

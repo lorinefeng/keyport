@@ -12,20 +12,40 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
     if let media = operation.mediaType {
         let asset = try retrieveMedia(url:request.url,method:operation.method,body:request.body,contentType:request.contentType,
                                       endpoint:endpoint,header:header,secret:secret,mediaType:media,root:root,
-                                      limit:operation.maxResponseBytes ?? maximumMediaFileBytes,progress:progress)
+                                      limit:operation.maxResponseBytes,progress:progress)
         var envelope = asset
         envelope["data"] = asset
         envelope["assets"] = [asset]
         return envelope
     }
+    if let embedded = operation.embeddedAssets {
+        let extracted = try retrieveEmbeddedJSON(url:request.url,method:operation.method,body:request.body,
+            contentType:request.contentType,endpoint:endpoint,header:header,root:root,secret:secret,options:embedded,
+            limit:operation.maxResponseBytes,progress:progress)
+        try inspectManifestResponse(extracted.value,secret:secret)
+        var answer = try operation.task?.response(extracted.value,input:input) ?? [:]
+        answer["data"] = projectResponse(extracted.value)
+        if operation.task == nil || answer["state"] as? String == "succeeded" {
+            var assets = [Object]()
+            var errors = extracted.errors
+            for staged in extracted.staged {
+                do { assets.append(try staged.publish()) }
+                catch { errors.append((error as? Failure)?.code ?? "asset_write_failed") }
+            }
+            if !assets.isEmpty { answer["assets"] = assets }
+            if !errors.isEmpty { answer["assetErrors"] = errors }
+        }
+        return answer
+    }
     var pointer: UnsafeMutablePointer<UInt8>?
     var length = 0, status = 0
     var metadata = kp_response_metadata()
     let payload = request.body.map(Array.init)
+    let responseLimit = 1_048_576
     func transfer(_ body: UnsafePointer<UInt8>?) -> Int32 {
         kp_http_request(request.url,header,operation.method,body,payload?.count ?? 0,
                         request.contentType.map { "Content-Type: " + $0 },
-                        endpoint.literalIP,endpoint.port,1_048_576,&pointer,&length,&status,&metadata)
+                        endpoint.literalIP,endpoint.port,responseLimit,&pointer,&length,&status,&metadata)
     }
     // libcurl uses a non-null pointer even for an explicitly empty form.
     let result = payload.map { ($0.isEmpty ? [0] : $0).withUnsafeBufferPointer { transfer($0.baseAddress) } } ?? transfer(nil)
@@ -37,7 +57,7 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
         throw Failure("上游返回二进制内容。请原地修订此操作为 responseFormat=file，并\(mode)。",
                       code:"upstream_binary_requires_file")
     }
-    if metadata.limit_exceeded == 1 { throw responseLimitFailure(metadata,limit:1_048_576,media:false) }
+    if metadata.limit_exceeded == 1 { throw responseLimitFailure(metadata,limit:responseLimit,media:false) }
     guard result == 0, (200..<300).contains(status) else {
         throw Failure("上游传输失败",code:"upstream_transport")
     }
@@ -57,17 +77,18 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
         try inspectManifestResponse(value,secret:secret)
         output = projectResponse(value)
         if let task = operation.task { taskResult = try task.response(value,input:input) }
-        if let links = operation.assetLinks, operation.task == nil || taskResult["state"] as? String == "succeeded" {
+        let hasResult = operation.task == nil || taskResult["state"] as? String == "succeeded"
+        if let links = operation.assetLinks, hasResult {
             let candidates = links.links(in:value)
             if candidates.isEmpty { assetErrors.append("asset_link_missing") }
-            let downloadsExpire = DispatchTime.now() + .seconds(270)
             for raw in candidates {
                 do {
                     let target = try manifestAssetTarget(raw,links:links,endpoint:endpoint)
                     assets.append(try retrieveMedia(url:raw,method:"GET",body:nil,contentType:nil,endpoint:target,header:nil,
                                                     secret:secret,mediaType:links.mediaType,root:root,
-                                                    limit:operation.maxResponseBytes ?? maximumMediaFileBytes,
-                                                    progress:progress,deadline:downloadsExpire))
+                                                    limit:operation.maxResponseBytes,progress:progress))
+                } catch let error as Failure where error.code == "upstream_auth" {
+                    assetErrors.append("asset_link_forbidden")
                 } catch {
                     assetErrors.append((error as? Failure)?.code ?? "asset_transport")
                 }

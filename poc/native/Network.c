@@ -54,6 +54,11 @@ static int same_type(const char *type, size_t length, const char *expected) {
     return length == strlen(expected) && !strncasecmp(type, expected, length);
 }
 
+static int json_type(const char *type, size_t length) {
+    return same_type(type,length,"application/json") ||
+           (length > 17 && !strncasecmp(type,"application/",12) && !strncasecmp(type + length - 5,"+json",5));
+}
+
 static const char *known_media_type(const char *type, size_t length) {
     const char *types[] = {"audio/mpeg","audio/wav","audio/mp4","video/mp4","video/quicktime",
                            "image/png","image/jpeg","image/webp","image/gif","application/octet-stream"};
@@ -113,12 +118,14 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
         b->size += n;
         if (status < 200 || status >= 300) return n;
         size_t length = type ? strcspn(type, "; ") : 0;
-        const char *known = b->media_type ? known_media_type(type,length) : NULL;
-        if (b->media_type && (!known || (strcmp(known,b->media_type) && strcmp(known,"application/octet-stream")))) {
+        const char *known = known_media_type(type,length);
+        int acceptable = !b->media_type ? same_type(type,length,"text/event-stream") :
+                         !strcmp(b->media_type,"application/json") ? json_type(type,length) :
+                         known && (!strcmp(known,b->media_type) || !strcmp(known,"application/octet-stream"));
+        if (!acceptable) {
             if (b->metadata) b->metadata->media_mismatch = 1;
             return 0;
         }
-        if (!b->media_type && !same_type(type,length,"text/event-stream")) return 0;
         return b->receiver(b->context, src, n) ? n : 0;
     }
     unsigned char *next = realloc(b->data, b->size + n + 1);
@@ -188,7 +195,7 @@ static int transfer(const char *url, const char *header, const char *body, const
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
     if (media_type) {
-        curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
         curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
         if (metadata) {
             curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, media_header);
@@ -223,10 +230,7 @@ static int transfer(const char *url, const char *header, const char *body, const
         metadata->declared_bytes = declared;
         metadata->media_type = known_media_type(type,len);
         if (same_type(type,len,"text/plain")) metadata->format = 2;
-        if (same_type(type,len,"application/json") ||
-            (len > 17 && !strncasecmp(type,"application/",12) && !strncasecmp(type + len - 5,"+json",5))) {
-            metadata->format = 1;
-        }
+        if (json_type(type,len)) metadata->format = 1;
     }
     curl_slist_free_all(headers);
     curl_easy_cleanup(c);

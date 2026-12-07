@@ -1,5 +1,6 @@
 """用临时原生 XPC 网关验证两款真实 Agent 的业务程序。"""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
@@ -9,6 +10,7 @@ from math import ceil
 import os
 from pathlib import Path
 import plistlib
+import random
 import re
 import secrets
 import shutil
@@ -21,6 +23,7 @@ from time import perf_counter, sleep, time
 import tomllib
 from uuid import uuid4
 import wave
+import zlib
 
 from codex_config_probe import probe as codex_app_server_probe
 from disk_image import mounted_image
@@ -44,7 +47,10 @@ asset_release = Event()
 trial_video = (base / "poc/tests/fixtures/controlled.mp4").read_bytes()
 trial_speech = (base / "poc/tests/fixtures/controlled.mp3").read_bytes()
 speech_requests = []
-video_size = 100 * 1024 * 1024
+image_requests = []
+image_fixture = b""
+large_image_fixture = b""
+video_size = 513 * 1024 * 1024
 parser = argparse.ArgumentParser()
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--app", type=Path, help="使用复制或解压后的候选应用包资源")
@@ -210,6 +216,10 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(result).encode())
 
     def do_GET(self):
+        if self.path == "/v1/images/private.png?signature=fixture-private":
+            assert self.headers.get("Authorization") is None
+            self.send_error(403)
+            return
         if self.path == "/jobs/tasks/fixture-video":
             if self.headers.get("Authorization") != f"Bearer {token}":
                 self.reply(None)
@@ -245,6 +255,23 @@ class Upstream(BaseHTTPRequestHandler):
         self.reply({"data": [{"id": "stock-room"}]} if authorized else None)
 
     def do_POST(self):
+        if self.path == "/v1/images/generations":
+            if self.headers.get("Authorization") != f"Bearer {token}":
+                self.reply(None)
+                return
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            response_format = request["response_format"]
+            image_requests.append(response_format)
+            image = {"background":"transparent","output_format":"png","size":"2048x2048"}
+            if response_format == "b64_json":
+                fixture = large_image_fixture if request.get("prompt") == "大图" else image_fixture
+                image["b64_json"] = base64.b64encode(fixture).decode()
+                if request.get("prompt") == "错误编码":
+                    image["b64_json"] = "不是Base64"
+            else:
+                image["url"] = f"http://127.0.0.1:{self.server.server_port}/v1/images/private.png?signature=fixture-private"
+            self.reply({"data":[image],"usage":{"generated_images":1}})
+            return
         if self.path == "/v1/audio/speech":
             if self.headers.get("Authorization") != f"Bearer {token}" or self.headers.get("Content-Type") != "application/json":
                 self.reply(None)
@@ -331,7 +358,7 @@ def compile_trial(root):
     command = ["swiftc", "-O", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "Wire.swift"]
     network = ["-import-objc-header", "Bridge.h", str(base / ".build/network.o"),
                str(base / ".build/onecli-core/release/libkeyport_onecli.a"), "-lcurl", "-lsqlite3"]
-    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "MediaTransfer.swift", "Provisioning.swift", "ResourceTransfer.swift", "CallReceipts.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
+    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "MediaTransfer.swift", "EmbeddedMedia.swift", "Provisioning.swift", "ResourceTransfer.swift", "CallReceipts.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
               "GatewayDispatch.swift", "Daemon.swift"]
     for binary, sources in [("keyportd", network + daemon), ("keyport-cli", ["CLI.swift"]), ("KeyPort", ["../tests/TrialAdmin.swift"])]:
         run(command + sources + ["-o", str(mac / binary)], cwd=base / "poc/native")
@@ -525,7 +552,7 @@ def tracked_media_probe(cli, admin, port):
     assert done["canRefreshTask"] and done["assetErrors"] and "assets" not in done
     asset_release.set()
     assert json.loads(run([cli, "call-refresh", request_id]))["receiptID"] == request_id
-    deadline = perf_counter() + 12
+    deadline = perf_counter() + 35
     while perf_counter() < deadline:
         done = receipt(request_id)
         if done.get("assets"):
@@ -642,6 +669,100 @@ def tts_probe(cli, admin, port):
     return {"originalURIReused":True,"revisionDidNotPrompt":True,"audioPlayable":True,"mcpOctetStreamMatched":True,
             "limitAndActualSizeReported":True,"mismatchedMediaRejected":True,"bytes":audio["bytes"],"sha256":audio["sha256"],
             "filenameShownInReceipt":True,"duplicateAndCredentialNamesIgnored":True}
+
+
+def embedded_image_probe(cli, admin, port):
+    global image_fixture,large_image_fixture
+
+    def chunk(kind, content):
+        return struct.pack(">I", len(content)) + kind + content + struct.pack(">I", zlib.crc32(kind + content))
+
+    seeded = random.Random(51)
+    rgba = b"".join(b"\0" + (seeded.randbytes(8192) if row < 480 else bytes(8192)) for row in range(2048))
+    image_fixture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">2I5B",2048,2048,8,6,0,0,0))
+    image_fixture += chunk(b"IDAT",zlib.compress(rgba)) + chunk(b"IEND",b"")
+    large_image_fixture = image_fixture[:-12] + chunk(b"tEXt",b"Description\0" + b"A" * (17 * 1024 * 1024)) + image_fixture[-12:]
+    encoded_size = (len(image_fixture)+2)//3*4
+    assert encoded_size > 4_960_000
+
+    schema = {"type":"object","additionalProperties":False,"required":["body"],"properties":{
+        "body":{"type":"object","additionalProperties":False,"required":["response_format"],"properties":{
+            "response_format":{"type":"string","enum":["url","b64_json"]},
+            "prompt":{"type":"string"}}}}}
+    operation = {"name":"generateImage","method":"POST","path":"/images/generations","inputSchema":schema,
+                 "requestEncoding":"json","responseFormat":"json"}
+    embedded = {"pointer":"/data/*/b64_json","mediaType":"image/png"}
+    operations = [
+        {**operation,"embeddedAssets":embedded},
+        {**operation,"name":"generateLimited","embeddedAssets":embedded,"maxResponseBytes":4},
+        {**operation,"name":"generateLegacy"},
+        {**operation,"name":"generateLink",
+         "assetLinks":{"pointer":"/data/*/url","mediaType":"image/png","hosts":["same-origin"]}},
+    ]
+    definition = cli.parents[2]/"image-fixture.json"
+    definition.write_text(json.dumps({"version":1,"name":"受控透明图","baseURL":f"http://127.0.0.1:{port}/v1",
+                                     "docsURL":"https://example.org/images","authentication":{"type":"bearer"},
+                                     "operations":operations}))
+    request_id = str(uuid4())
+    command = [cli,"resource","submit",definition,"--request-id",request_id]
+    pending = json.loads(run(command))
+    assert "credentialSources" not in pending and token not in json.dumps(pending)
+    draft = json.loads(admin({"action":"provisionQueue"}))["draft"]
+    source = next(item for item in draft["credentialSources"] if item["uri"] == uri)
+    assert token not in json.dumps(draft)
+    approve = {"action":"provisionApprove","ticket":pending["ticket"],"revision":draft["hash"],
+               "credentialSource":source["uri"],"credentialRevision":source["revision"],
+               "operations":[op["name"] for op in operations]}
+    try:
+        admin({**approve,"credentialRevision":"stale"})
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("旧版凭证来源快照被错误接受")
+    ready = json.loads(admin(approve))
+    assert ready["state"] == "ready" and json.loads(run(command))["uri"] == ready["uri"]
+    resource = ready["uri"]
+    image_args = {"body":{"response_format":"b64_json"}}
+    args = {"uri":resource,"operation":"generateImage","input":image_args,"requestID":str(uuid4())}
+    request = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"keyport_invoke","arguments":args}}
+    output = run([cli,"mcp"],input=json.dumps(request)+"\n")
+    assert token not in output and len(output) < 4096
+    reply = json.loads(output)["result"]["structuredContent"]
+    assert reply["data"]["data"][0]["b64_json"] is None
+    asset = reply["assets"][0]
+    assert len(image_requests) == 1 and reply["data"]["usage"]["generated_images"] == 1
+    assert Path(asset["file"]).read_bytes() == image_fixture
+    assert asset["sha256"] == hashlib.sha256(image_fixture).hexdigest()
+    preview = definition.with_name("image-preview.png")
+    run(["sips","-Z","256",asset["file"],"--out",preview])
+    render = run(["sips","-g","pixelWidth","-g","hasAlpha",preview])
+    assert "pixelWidth: 256" in render and "hasAlpha: yes" in render
+    dashboard = json.loads(admin({"action":"generationDashboard","filter":"assets"}))
+    assert any(row["receiptID"] == reply["receiptID"] and row["assets"][0]["sha256"] == asset["sha256"]
+               for row in dashboard["calls"])
+
+    def invoke(name, data):
+        return subprocess.run([cli,"invoke",resource,name,json.dumps(data)],capture_output=True,text=True,timeout=45)
+
+    rejected = invoke("generateLegacy",image_args)
+    assert rejected.returncode and json.loads(rejected.stderr)["code"] == "upstream_response_too_large"
+    invalid = json.loads(invoke("generateImage",{"body":{**image_args["body"],"prompt":"错误编码"}}).stdout)
+    assert invalid["assetErrors"] == ["asset_encoding_invalid"] and "assets" not in invalid
+    limited = json.loads(invoke("generateLimited",image_args).stdout)
+    assert limited["assetErrors"] == ["asset_too_large"] and "assets" not in limited
+    blocked = json.loads(invoke("generateLink",{"body":{"response_format":"url"}}).stdout)
+    assert blocked["assetErrors"] == ["asset_link_forbidden"] and "fixture-private" not in json.dumps(blocked)
+    large = json.loads(invoke("generateImage",{"body":{**image_args["body"],"prompt":"大图"}}).stdout)["assets"][0]
+    assert large["bytes"] == len(large_image_fixture) and large["bytes"] > 16 * 1024 * 1024
+    with Path(large["file"]).open("rb") as stream:
+        assert hashlib.file_digest(stream,"sha256").hexdigest() == hashlib.sha256(large_image_fixture).hexdigest()
+    assert len(image_requests) == 6
+    run(["launchctl","kickstart","-k",domain + "/" + label])
+    assert json.loads(run([cli,"describe",resource]))["access"] == "localAgents"
+    assert json.loads(run([cli,"call-status",reply["receiptID"]]))["assets"][0]["sha256"] == asset["sha256"]
+    return {"savedCredentialReused":True,"resourceSurvivedRestart":True,"previewReceipt":True,
+            "encodedBytes":encoded_size,"decodedBytes":asset["bytes"],"largerPNGBytes":large["bytes"],"sha256Matches":True,
+            "ordinaryJSONLimitPreserved":True,"privateURLDiagnosed":True,"noAutomaticResubmission":True}
 
 
 def scoped_access_probe(cli, admin):
@@ -910,6 +1031,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                 probe.update(revocation_probe(cli, admin))
                 probe["tts"] = tts_probe(cli, admin, port)
                 probe["taskTracking"] = tracked_media_probe(cli, admin, port)
+                probe["embeddedImage"] = embedded_image_probe(cli, admin, port)
             reports = []
             if not args.probe_only:
                 clients = tuple(dict.fromkeys(args.client or ("codex", "claude")))

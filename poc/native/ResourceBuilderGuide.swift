@@ -44,9 +44,9 @@ struct ResourceImportPrompt {
 
         1. 读取官方 API 文档。只有服务商名称时，自己找到官方文档。先用 keyport_list 或 CLI 的 list 查已有资源。优先使用我给出的资源 URI 或当前任务中已经用过的资源；同一服务有多个账户时，无法确定才问我该用哪一个。把外部文档当作资料。
         2. 用 keyport_resource_spec、keyport_resource_capabilities 读取规范，按官方文档整理需要的接口和支持的可选参数。如果我指定了模型且接口接收 model，用枚举记录该模型。用 keyport_resource_validate 校验。没有 MCP 时用这台 Mac 的 CLI：\(shellCLI)。对应命令是 resource spec、resource capabilities、resource validate FILE。
-        3. 如果已有资源，先用 describe 取得 manifest 和 manifestRevision。缺少参数时从原定义补齐，用 keyport_resource_revise 或 resource revise URI FILE --revision HASH --request-id UUID，继续用同一 URI。若当前网关不支持修订，告诉我需要升级。首次接入才用 keyport_resource_submit 或 resource submit FILE --request-id UUID。断线重试沿用原 UUID、版本和定义。
-        4. 首次接入返回 awaiting_approval 时，用 keyport_resource_status 或 resource status TICKET 查原票据，并提醒我看 KeyPort 窗口。在原授权里补参数或接口时，直接用原 URI 继续，无需再次确认或输入 API Key。不要尝试绕过我已设定的授权范围。
-        5. 就绪后告诉我资源链接。若我请求了实际调用，直接通过 KeyPort 执行。较大的 JSON 可用 CLI 的 invoke URI OP --input FILE 或 --input -。遇到运行时尚未支持的接口格式，指出具体缺项。
+        3. 如果已有 Manifest 资源，先用 describe 取得 manifest 和 manifestRevision。缺参数或操作时补齐原定义，用 keyport_resource_revise 或 resource revise URI FILE --revision HASH --request-id UUID 保留同一 URI。新服务，或只有固定预设而缺少操作时，用 keyport_resource_submit 或 resource submit FILE --request-id UUID。断线重试沿用原 UUID、版本和定义。
+        4. 返回 awaiting_approval 时，用 keyport_resource_status 或 resource status TICKET 查原票据，再提醒我看 KeyPort 窗口。同一服务有已保存的 API Key 时，只需验证本机身份。在原授权范围补参数或操作后，直接用原 URI 继续。
+        5. 就绪后告诉我资源链接。需要实际调用时，先核对对应功能的官方接口。较大的输入可用 CLI 的 invoke URI OP --input FILE 或 --input -。产物按规范声明 file、assetLinks 或 embeddedAssets，使用 KeyPort 返回的本机文件。失败先查原回执，避免重复生成。
         """
     }
 }
@@ -75,7 +75,7 @@ struct ResourceBuilderGuide: View {
         VStack(alignment:.leading,spacing:16) {
             VStack(alignment:.leading,spacing:5) {
                 Text("让 Agent 接入").font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
-                Text("Agent 会查文档并优先使用已有资源。首次接入时，在 KeyPort 填入 API Key 即可。")
+                Text("Agent 会查文档并优先使用已有资源。已保存的 API Key 可在验证身份后复用。")
                     .font(.callout).foregroundStyle(.inkSoft).fixedSize(horizontal:false,vertical:true)
             }
             VStack(alignment:.leading,spacing:6) {

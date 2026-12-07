@@ -195,10 +195,35 @@ extension Engine {
     }
 
     func nextProvision() throws -> Object {
-        let draft = try db.all(draftKind).reversed().first {
+        var draft = try db.all(draftKind).reversed().first {
             $0["state"] as? String == "awaiting_approval" && ($0["expiresAt"] as? Int ?? 0) > provisionTime()
         }
+        if let raw = draft?["manifest"] as? Object {
+            let manifest = try ResourceManifest(raw)
+            if manifest.authentication != "none" {
+                let candidates = try activeResources().compactMap { source -> Object? in
+                    guard let uri = source["uri"] as? String, source["credentialRef"] is String,
+                          try matchesProvisionCredential(source,manifest.resourceFields),
+                          (try? credential(source)) != nil else { return nil }
+                    let name = try db.get("presentation",uri)?["displayName"] as? String ?? uri
+                    return ["uri":uri,"name":name,"revision":digest(try bytes(source))]
+                }
+                draft?["credentialSources"] = candidates
+            }
+        }
         return ["draft":draft as Any? ?? NSNull()]
+    }
+
+    private func matchesProvisionCredential(_ source: Object,_ target: Object) throws -> Bool {
+        var available = credentialScope(source)
+        var requested = credentialScope(target)
+        // 预设与 Manifest 来自不同目录，但凭证只发送到用户确认的同一 origin 与鉴权头。
+        available["provider"] = nil
+        requested["provider"] = nil
+        let slash = CharacterSet(charactersIn:"/")
+        available["path"] = (source["path"] as? String ?? "").trimmingCharacters(in:slash)
+        requested["path"] = (target["path"] as? String ?? "").trimmingCharacters(in:slash)
+        return try bytes(available) == bytes(requested)
     }
 
     private func provisionDraft(_ input: Object) throws -> Object {
@@ -249,7 +274,25 @@ extension Engine {
         resource["uri"] = uri
         let names = input["operations"] as? [String] ?? []
         let policy = try localAccessPolicy(resource,options:["operations":names])
-        let secret = manifest.authentication == "none" ? nil : try normalizedSecret(input,resource:resource)
+        let secret: String?
+        let shared: (reference: String, binding: String)?
+        if let sourceURI = input["credentialSource"] as? String {
+            try require(manifest.authentication != "none" && trimmed(input["secret"] as? String ?? "").isEmpty,
+                        "请选择一种凭证来源")
+            let source = try self.resource(sourceURI)
+            guard try matchesProvisionCredential(source,resource) else {
+                throw Failure("仅能复用同一服务地址和鉴权方式的凭证",code:"credential_scope_changed")
+            }
+            guard try digest(bytes(source)) == input["credentialRevision"] as? String else {
+                throw Failure("已保存的凭证配置有变化，请重新选择",code:"credential_source_changed")
+            }
+            let usable = try credential(source)
+            secret = usable.secret
+            shared = (usable.reference,usable.binding)
+        } else {
+            secret = manifest.authentication == "none" ? nil : try normalizedSecret(input,resource:resource)
+            shared = nil
+        }
         if let secret { _ = try authHeader(resource,secret) }
         let reference = secret == nil ? nil : UUID().uuidString
         resource["credentialRef"] = reference
@@ -260,12 +303,20 @@ extension Engine {
         let receipt = finishedDraft(draft,"ready",uri:uri)
         do {
             if let secret, let reference {
-                try vault.add(reference,try bytes(["secret":secret,"binding":digest(try bytes(resource))]))
+                var binding: Object = ["binding":digest(try bytes(resource))]
+                if let shared {
+                    binding["shared"] = shared.reference
+                    binding["sourceBinding"] = shared.binding
+                } else { binding["secret"] = secret }
+                try vault.add(reference,try bytes(binding))
             }
             try changeResource(resource,policy:policy,stagedSeal:seal) {
                 // 旧版本只能看到退役占位，无法把定义解释为带凭证的默认 GET。
                 try db.put("resource",uri,["uri":uri,"retired":true],insertOnly:true)
                 try db.put(manifestResourceKind,uri,resource,insertOnly:true)
+                if let shared, let reference {
+                    try db.put("credential-link",reference,["shared":shared.reference],insertOnly:true)
+                }
                 try db.put("presentation",uri,["displayName":manifest.name])
                 try db.put(draftKind,ticket,receipt)
                 try db.remove(stagingKind,ticket)

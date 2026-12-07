@@ -90,8 +90,6 @@ extension Font {
     /// 编辑栏、新建面板和弹窗的标题。
     static let keyportPanelTitle = KeyPortFonts.display(25)
     static let keyportSection = KeyPortFonts.display(19)
-    /// 页眉上方的小号字距标签。
-    static let keyportEyebrow = Font.system(size:10,weight:.semibold).width(.expanded)
     static let keyportHeadline = Font.system(size:13,weight:.semibold)
     static let keyportBody = Font.system(size:13)
     static let keyportCaption = Font.system(size:12)
@@ -626,23 +624,20 @@ private struct KeyPortShadowStack: ViewModifier {
     }
 }
 
-/// 侧栏右缘在页头以下投下的影子。投影体整个放在裁剪区域之外，只露出向右的影子。
-/// 页头所在的高度里不画影子，侧栏和页头之间只剩一条细线。
+/// 侧栏接缝固定在内容列上，随滚动、页面和浮层切换保持原位。
 struct KeyPortSeamShadow: View {
-    /// 侧栏宽度。
-    var width: CGFloat = 216
-
     var body: some View {
-        Color.clear
-            .frame(width:120)
-            .overlay(alignment:.leading) {
-                Rectangle()
-                    .fill(KeyPortColor.surface)
-                    .frame(width:width)
-                    .offset(x:-width)
-                    .modifier(KeyPortShadowStack(level:.float))
+        LinearGradient(stops:[
+            .init(color:.shadowContact,location:0),
+            .init(color:KeyPortColor.shadowKey.opacity(0.36),location:0.35),
+            .init(color:.clear,location:1)
+        ],startPoint:.leading,endPoint:.trailing)
+            .frame(width:24)
+            .frame(maxHeight:.infinity)
+            .transaction {
+                $0.animation = nil
+                $0.disablesAnimations = true
             }
-            .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

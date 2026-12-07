@@ -50,7 +50,7 @@ def wait(get, timeout=22):
     raise TimeoutError("等待隔离试验回执超时")
 
 
-def bundle(directory, client):
+def bundle(directory, client, credential_reuse):
     suffix = uuid4().hex[:10]
     bundle_id = f"org.keyport.poc.desktop.provision-{suffix}"
     label = f"org.keyport.poc.gateway.provision-{suffix}"
@@ -71,17 +71,34 @@ def bundle(directory, client):
                BUILD / "onecli-core/release/libkeyport_onecli.a", "-lcurl", "-lsqlite3"]
     base = ["Catalog", "Resources", "Manifest"]
     targets = {
-        "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
+        "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "EmbeddedMedia", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
                              "Engine", "Grants", "GatewayDispatch", "Daemon"], network),
         "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard",
                             "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion", "KeyPortStyle", "KeyPortTheme",
                             "KeyPortShine"] +
-                           sorted(path.name for path in (SOURCE / "Pow").glob("*.swift")),
+                           sorted(str(path.relative_to(SOURCE).with_suffix("")) for path in (SOURCE / "Pow").glob("*.swift")),
                            ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
         "keyport-cli": (["CLI"], []),
     }
     for name, (files, flags) in targets.items():
-        run(*common, *flags, *(SOURCE / (name + ".swift") for name in files), "-o", mac / name)
+        inputs = [SOURCE / (name + ".swift") for name in files]
+        if name == "KeyPort" and credential_reuse:
+            # Only the disposable desktop has this function for seeding synthetic state through management XPC.
+            source = directory / "Desktop.swift"
+            source.write_text((SOURCE / "Desktop.swift").read_text().replace("@main struct KeyPortApp", "struct KeyPortApp") + """
+@main enum IsolatedDesktop {
+    @MainActor static func main() throws {
+        if CommandLine.arguments.contains("--seed-test-resource") {
+            let request = try decode(FileHandle.standardInput.readDataToEndOfFile())
+            FileHandle.standardOutput.write(try bytes(rpc(request,admin:true)))
+        } else {
+            KeyPortApp.main()
+        }
+    }
+}
+""")
+            inputs[inputs.index(SOURCE / "Desktop.swift")] = source
+        run(*common, *flags, *inputs, "-o", mac / name)
     run("codesign", "--force", "--sign", "-", "--options", "runtime", mac / "keyportd", mac / "keyport-cli", app)
     service = directory / (label + ".plist")
     service.write_bytes(plistlib.dumps({
@@ -240,7 +257,7 @@ def agent_network():
 def trial(args):
     with TemporaryDirectory(prefix="keyport-builder-") as tmp:
         directory = Path(tmp).resolve()
-        app, bundle_id, label, service = bundle(directory, args.client)
+        app, bundle_id, label, service = bundle(directory, args.client, args.credential_reuse)
         mac = app / "Contents/MacOS"
         cli = mac / "keyport-cli"
         registration = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -254,7 +271,8 @@ def trial(args):
                 pass
 
             def do_POST(self):
-                if self.path not in ("/v1/catalog/matches", "/v1/catalog/preview") or self.headers.get("Authorization") is not None:
+                expected_auth = f"Bearer {token}" if args.credential_reuse else None
+                if self.path not in ("/v1/catalog/matches", "/v1/catalog/preview") or self.headers.get("Authorization") != expected_auth:
                     self.send_error(401)
                     return
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -280,11 +298,16 @@ def trial(args):
             assert json.loads(run(cli, "resource", "capabilities")) == mcp(cli, "keyport_resource_capabilities")
             focus = check_focus()
             base_url = f"http://127.0.0.1:{server.server_port}/v1"
+            if args.credential_reuse:
+                config = {"action":"add","provider":"openai-compatible","slug":"saved-account",
+                          "origin":base_url,"secret":token,"localAccess":True}
+                saved = json.loads(run(mac / "KeyPort","--seed-test-resource",input=json.dumps(config)))
+                assert saved["uri"] == "keyport://api/saved-account"
             if args.client in ("smoke", "ark"):
                 obj = object_schema
                 manifest = manual_ark_manifest() if args.client == "ark" else {
                             "version": 1, "name": "资料目录", "baseURL": base_url, "docsURL": "https://example.org/catalog",
-                            "authentication": {"type": "none"}, "operations": [{"name": "findMatches", "method": "POST",
+                            "authentication": {"type": "bearer" if args.credential_reuse else "none"}, "operations": [{"name": "findMatches", "method": "POST",
                             "path": "/catalog/matches", "requestEncoding": "json", "responseFormat": "json",
                             "inputSchema": obj({"body": obj({"filters": obj({"categories": {"type": "array", "items": {"type": "string"}},
                                                                           "limit": {"type": "integer"}})})})}]}
@@ -331,7 +354,8 @@ def trial(args):
                 ticket = None
                 print("开始观察新 Agent 会话。", flush=True)
             try:
-                wait(lambda: find(bundle_id, "连接并授权", optional=True), timeout=150)
+                button_name = "验证身份并授权" if args.credential_reuse else "连接并授权"
+                wait(lambda: find(bundle_id, button_name, optional=True), timeout=150)
             except TimeoutError:
                 if agent:
                     calls, _ = observe_agent(log, str(cli))
@@ -353,6 +377,12 @@ def trial(args):
                 if not args.screenshot.is_file():
                     desktop("screenshot", "--app", bundle_id, str(args.screenshot), optional=True)
             assert not upstream
+            if args.credential_reuse:
+                assert find(bundle_id, "API Key", optional=True) is None
+                assert json.loads(run(cli,"resource","cancel",ticket))["state"] == "cancelled"
+                wait(lambda: find(bundle_id,button_name,optional=True) is None)
+                return {"nativePanelColdWake":True,"foregroundUnchanged":focused,"credentialReusePanel":True,
+                        "showsSecureKeyField":False,"cancelled":True,"upstreamRequests":len(upstream)}
             if args.client in ("ark", "codex"):
                 print("等待在原生面板录入火山方舟测试凭证并确认。", flush=True)
                 if args.client == "codex":
@@ -486,7 +516,10 @@ if __name__ == "__main__":
     parser.add_argument("--client", choices=("smoke", "claude", "codex", "ark"), default="smoke")
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--screenshot", type=Path)
+    parser.add_argument("--credential-reuse", action="store_true")
     args = parser.parse_args()
+    if args.credential_reuse and args.client != "smoke":
+        parser.error("--credential-reuse 仅用于本机合成凭证试验")
     result = trial(args)
     args.evidence.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(result, ensure_ascii=False))

@@ -1,11 +1,11 @@
 import AVFoundation
-import Darwin
 
-// 先写临时文件并解码，只有验证通过的内容才发布到固定的产物路径。
-func saveVideo(_ data: Data, in directory: URL) throws -> Object {
-    let staging = directory.appendingPathComponent(".incoming-" + UUID().uuidString + ".mp4")
-    try data.write(to:staging,options:.withoutOverwriting)
-    defer { try? FileManager.default.removeItem(at:staging) }
+func downloadRecoveredVideo(_ url: String,_ secret: String,_ root: URL,_ progress: ((Object) -> Void)?) throws -> Object {
+    try retrieveMedia(url:url,method:"GET",body:nil,contentType:nil,endpoint:nil,header:nil,secret:secret,
+                      mediaType:"video/mp4",root:root,limit:nil,progress:progress,validate:inspectRecoveredVideo)
+}
+
+func inspectRecoveredVideo(_ staging: URL) throws -> Object {
     let options = [AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue]
     let asset = AVURLAsset(url:staging,options:options)
     guard let track = asset.tracks(withMediaType:.video).first else { throw Failure("产物缺少视频轨道") }
@@ -31,9 +31,5 @@ func saveVideo(_ data: Data, in directory: URL) throws -> Object {
         frames += 1
     }
     try require(reader.status == .completed && frames > 0,"视频未能完整解码")
-    let hash = digest(data)
-    let path = directory.appendingPathComponent("video-" + hash.prefix(16) + ".mp4")
-    try require(rename(staging.path,path.path) == 0,"无法保存已验证的视频")
-    return ["file":path.path,"sha256":hash,"width":Int(size.width),"height":Int(size.height),
-            "seconds":duration,"decodedFrames":frames,"bytes":data.count]
+    return ["width":Int(size.width),"height":Int(size.height),"seconds":duration,"decodedFrames":frames]
 }

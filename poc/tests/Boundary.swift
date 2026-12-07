@@ -163,7 +163,11 @@ func denied(_ body: () throws -> Void) throws {
         var matchesCount = 0, downloads = 0, detailQueries = 0
         var taskDetails: Object = ["id":"test-only","state":"success","credits":80]
         var responseVideo = Data([0,0,0,20]) + Data("ftypisom00000000".utf8)
-        let reconciler = try Engine(root:root,service:service) { url,header,body,_,_,_ in
+        let reconciler = try Engine(root:root,service:service,videoDownload:videoFixture { url in
+            try require(url.hasPrefix("https://example.com/video.mp4"),"恢复使用了非预期的下载地址")
+            downloads += 1
+            return responseVideo
+        }) { url,header,body,_,_,_ in
             try require(body == nil,"只读恢复出现 POST")
             if url.hasPrefix("https://api.vidu.com/ent/v2/tasks?") {
                 try require(url.contains("created_at.from") && header == "Authorization: Token " + secret,"核对窗口或鉴权错误")
@@ -174,9 +178,7 @@ func denied(_ body: () throws -> Void) throws {
                 detailQueries += 1
                 return try bytes(taskDetails)
             }
-            try require(url.hasPrefix("https://example.com/video.mp4") && header == nil,"媒体请求错误地携带凭证")
-            downloads += 1
-            return responseVideo
+            throw Failure("原任务恢复发出了意外请求")
         }
         try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
         matchesCount = 2
@@ -189,7 +191,7 @@ func denied(_ body: () throws -> Void) throws {
         try require(downloads == 0,"任务不匹配或无媒体仍访问下载地址")
         taskDetails["id"] = "test-only"
         try denied { _ = try reconciler.execute(resource,"getVideo",[:],paid:false) }
-        try require(try !FileManager.default.contentsOfDirectory(atPath:root.path).contains { $0.hasSuffix(".mp4") },"无效视频落盘")
+        try require(try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("assets").path).isEmpty,"无效视频落盘")
         responseVideo = media
         let recovered = try reconciler.execute(resource,"getVideo",[:],paid:false)
         try require(downloads == 2 && recovered["sha256"] as? String == digest(media) && submissions == 1, "恢复过程中出现重复提交或文件未保存")
@@ -215,7 +217,7 @@ func denied(_ body: () throws -> Void) throws {
         poll["nextQuery"] = now() - 1
         try reconciler.db.put("reconciliation",paidID,poll)
         taskDetails["state"] = "success"
-        let resumed = try Engine(root:root,service:service,transport:reconciler.transport)
+        let resumed = try Engine(root:root,service:service,videoDownload:reconciler.videoDownload,transport:reconciler.transport)
         try resumed.tick()
         try resumed.tick()
         let final = try resumed.handle(["action":"result","ticket":paidID],admin:false)
@@ -1026,16 +1028,23 @@ func denied(_ body: () throws -> Void) throws {
         print("PASS 火山引擎、腾讯云两站点与 xAI 的地址、Bearer 鉴权、模型列表和文本协议")
     }
 
+    static func videoFixture(_ load: @escaping (String) throws -> Data) -> Engine.VideoDownload {
+        { url,secret,root,progress in
+            let staged = try StagedMedia(mediaType:"video/mp4",secret:secret,root:root,progress:progress)
+            try require(try staged.writer.receive(load(url)),"无法保存测试样片")
+            return try staged.publish(validate:inspectRecoveredVideo)
+        }
+    }
+
     static func acceptedVideo(in root: URL, media: Data) throws {
         let service = "org.keyport.test." + UUID().uuidString
         let secret = UUID().uuidString
         var creates = 0, details = 0, downloads = 0
-        let e = try Engine(root:root,service:service) { url,header,body,_,_,_ in
-            if url == "https://example.com/output" {
-                try require(header == nil && body == nil,"下载携带鉴权或请求体")
-                downloads += 1
-                return media
-            }
+        let e = try Engine(root:root,service:service,videoDownload:videoFixture { url in
+            try require(url == "https://example.com/output","视频下载地址不符")
+            downloads += 1
+            return media
+        }) { url,header,body,_,_,_ in
             try require(header == "Authorization: Token " + secret,"缺少受控凭证")
             if url == "https://api.vidu.com/ent/v2/tasks?pager.pagesz=1" && body == nil { return try bytes(["tasks":[]]) }
             if url == "https://api.vidu.com/ent/v2/text2video", body?["model"] as? String == "viduq1" {

@@ -7,7 +7,6 @@ let manifestEncodings = ["none","json","form"]
 let manifestResponses = ["json","text","empty","file"]
 let manifestMediaTypes = ["image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif",
                           "video/mp4":"mp4","video/quicktime":"mov","audio/mpeg":"mp3","audio/mp4":"m4a","audio/wav":"wav"]
-let maximumMediaFileBytes = 512 * 1024 * 1024
 private let schemaTypes = ["object","array","string","integer","number","boolean","null"]
 private let schemaKeywords = ["type","properties","required","additionalProperties","items","enum","minLength","maxLength","minItems","maxItems","minimum","maximum"]
 private let builtinOperations = ["createVideo","getVideo","renderQR","models","chat","chatStream","inspect"]
@@ -175,6 +174,7 @@ struct ManifestOperation {
     let mediaType: String?
     let maxResponseBytes: Int?
     let assetLinks: ManifestAssetLinks?
+    let embeddedAssets: ManifestEmbeddedAssets?
     let idempotencyHeader: String?
     let task: ManifestTask?
 
@@ -193,6 +193,7 @@ struct ManifestOperation {
         contract["mediaType"] = mediaType
         contract["maxResponseBytes"] = maxResponseBytes
         contract["assetLinks"] = assetLinks?.value
+        contract["embeddedAssets"] = embeddedAssets?.value
         contract["idempotencyHeader"] = idempotencyHeader
         contract["task"] = task?.value
         return contract
@@ -200,7 +201,7 @@ struct ManifestOperation {
 
     init(_ value: Object,_ pointer: String, credentialName: String?) throws {
         try noExtra(value,["name","method","path","inputSchema","requestEncoding","responseFormat","mediaType",
-                           "maxResponseBytes","assetLinks","idempotencyHeader","task"],pointer)
+                           "maxResponseBytes","assetLinks","embeddedAssets","idempotencyHeader","task"],pointer)
         guard let name = value["name"] as? String, matches(name,#"[a-z][A-Za-z0-9]{0,31}"#), !builtinOperations.contains(name) else {
             throw ManifestIssue(at(pointer,"name"),"操作名称无效或为内置保留名称")
         }
@@ -218,10 +219,15 @@ struct ManifestOperation {
             try accepts(response == "json",at(pointer,"assetLinks"),"媒体链接只能从 JSON 响应提取")
             assetLinks = try ManifestAssetLinks(links,at(pointer,"assetLinks"))
         } else { assetLinks = nil }
+        if let encoded = value["embeddedAssets"] {
+            try accepts(response == "json" && assetLinks == nil,at(pointer,"embeddedAssets"),
+                        "内嵌文件使用 JSON 响应，每项操作请选择一种文件来源")
+            embeddedAssets = try ManifestEmbeddedAssets(encoded,at(pointer,"embeddedAssets"))
+        } else { embeddedAssets = nil }
         if let limit = value["maxResponseBytes"] {
-            guard mediaType != nil || assetLinks != nil, !isBoolean(limit), let size = limit as? Int,
-                  (1...maximumMediaFileBytes).contains(size) else {
-                throw ManifestIssue(at(pointer,"maxResponseBytes"),"仅媒体响应支持最大文件大小，范围为 1 至 \(maximumMediaFileBytes) 字节")
+            guard mediaType != nil || assetLinks != nil || embeddedAssets != nil, !isBoolean(limit), let size = limit as? Int,
+                  size > 0 else {
+                throw ManifestIssue(at(pointer,"maxResponseBytes"),"仅媒体响应支持文件大小上限，请填写正整数")
             }
             maxResponseBytes = size
         } else { maxResponseBytes = nil }
@@ -419,6 +425,28 @@ struct ManifestTask {
     }
 }
 
+struct ManifestEmbeddedAssets {
+    let pointer: String
+    let mediaType: String
+    var value: Object { ["pointer":pointer,"mediaType":mediaType] }
+
+    init(_ raw: Any,_ path: String) throws {
+        guard let options = raw as? Object else { throw ManifestIssue(path,"内嵌文件需要对象定义") }
+        try noExtra(options,["pointer","mediaType"],path)
+        pointer = try manifestAssetPointer(options,path)
+        mediaType = try supported(options["mediaType"] as? String,manifestMediaTypes.keys.sorted(),at(path,"mediaType"))
+    }
+
+}
+
+private func manifestAssetPointer(_ options: Object,_ path: String) throws -> String {
+    guard let pointer = options["pointer"] as? String,
+          matches(pointer,#"(?:/(?:[^/~]|~[01])*){1,10}"#), pointer.utf8.count <= 256 else {
+        throw ManifestIssue(at(path,"pointer"),"填写媒体字段的 JSON Pointer，可用 * 遍历数组")
+    }
+    return pointer
+}
+
 struct ManifestAssetLinks {
     let pointer: String
     let mediaType: String
@@ -428,17 +456,13 @@ struct ManifestAssetLinks {
     init(_ raw: Any,_ path: String) throws {
         guard let options = raw as? Object else { throw ManifestIssue(path,"媒体链接需要对象定义") }
         try noExtra(options,["pointer","mediaType","hosts"],path)
-        guard let pointer = options["pointer"] as? String,
-              matches(pointer,#"(?:/(?:[^/~]|~[01])*){1,10}"#), pointer.utf8.count <= 256 else {
-            throw ManifestIssue(at(path,"pointer"),"填写媒体地址的 JSON Pointer，可用 * 遍历数组")
-        }
+        pointer = try manifestAssetPointer(options,path)
         guard let hosts = options["hosts"] as? [String], (1...6).contains(hosts.count),
               Set(hosts).count == hosts.count,
               hosts.allSatisfy({ $0 == "same-origin" ||
                   matches($0,#"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z][a-z0-9-]+"#) && $0.utf8.count <= 253 }) else {
             throw ManifestIssue(at(path,"hosts"),"填写 1 至 6 个 HTTPS 下载域名，或用 same-origin 指定当前端点")
         }
-        self.pointer = pointer
         self.mediaType = try supported(options["mediaType"] as? String,manifestMediaTypes.keys.sorted(),at(path,"mediaType"))
         self.hosts = hosts
     }
@@ -533,7 +557,8 @@ struct ResourceManifest {
          "inputLocations":["path","query","body"],"approvalTimeoutSeconds":900,
          "revision":true,"maximumInvokeMessageBytes":invokeMessageLimit,
          "maximumJSONBodyStringLength":manifestStringLimit,"defaultStringLength":defaultStringLimit,
-         "mediaTypes":manifestMediaTypes.keys.sorted(),"maximumMediaFileBytes":maximumMediaFileBytes,
+         "mediaTypes":manifestMediaTypes.keys.sorted(),"maximumMediaFileBytes":NSNull(),
+         "embeddedAssets":["encoding":"base64","storage":"disk","maximumFiles":8],
          "signedAssetLinks":true,"idempotencyHeaders":["Idempotency-Key","X-Idempotency-Key"],
          "trackedTasks":["automaticStatus":true,"statusMethod":"GET","states":ManifestTask.states,
                          "progressUnit":"percent","trackingHours":24]]
@@ -569,8 +594,9 @@ struct ResourceManifest {
         let operation = schema(["name":["type":"string"],"method":["enum":manifestMethods],"path":["type":"string"],
                                 "inputSchema":input,"requestEncoding":["enum":manifestEncodings],"responseFormat":["enum":manifestResponses],
                                 "mediaType":media, "idempotencyHeader":["enum":["Idempotency-Key","X-Idempotency-Key"]],
-                                "maxResponseBytes":["type":"integer","minimum":1,"maximum":maximumMediaFileBytes],
+                                "maxResponseBytes":["type":"integer","minimum":1],
                                 "task":["oneOf":[taskSubmit,taskStatus]],
+                                "embeddedAssets":schema(["pointer":["type":"string"],"mediaType":media]),
                                 "assetLinks":schema(["pointer":["type":"string"],"mediaType":media,
                                                      "hosts":["type":"array","items":["type":"string"],"minItems":1,"maxItems":6]])],
                                required:["name","method","path","inputSchema","requestEncoding","responseFormat"])
@@ -591,11 +617,12 @@ struct ResourceManifest {
                          "路径相对于 Base URL 前缀，{id} 独占一段并在 path 中必填。路径参数只允许 ASCII URL 非保留字符。",
                          "query 与 form 为标量或标量数组，数组按同名键重复编码；json 保留嵌套结构。",
                          "GET、HEAD 不接受请求体，HEAD 使用 empty。其他方法可用 none、json 或 form。",
-                         "凭证仅在桌面输入，Manifest 只声明鉴权类型。调用结果为 {data: ...}。",
+                         "凭证录入或复用均在桌面确认，Manifest 只声明鉴权类型。调用结果为 {data: ...}。",
                          "已有资源用 describe 读取 manifest 与 manifestRevision，校验后用 resource revise 原地更新。",
                          "在已授权的 Base URL、鉴权和模型范围内补充参数或操作，沿用原授权与钥匙串凭证。用户主动限定的接口范围持续生效。",
                          "较大的 JSON 请求体字段须明确声明 maxLength。CLI 使用 invoke URI OP --input FILE|- 传入 JSON。",
                          "直接返回 MP3 的语音合成使用 responseFormat=file、mediaType=audio/mpeg。结果 data 含 file、bytes、sha256 和 contentType。",
+                         "JSON 内嵌图片使用 embeddedAssets（例如 pointer=/data/*/b64_json、mediaType=image/png）。原字段由网关解码并落盘，从 assets[].file 读取文件。",
                          "异步任务可声明 task.kind=submit，使用 idPointer 提取任务编号，并引用 task.kind=status 的 GET。",
                          "查询操作使用 idInput 指定 /path/id 或 /query/id 一类字符串输入，states 把上游状态映射为 submitted、running、succeeded 或 failed。"]]
     }

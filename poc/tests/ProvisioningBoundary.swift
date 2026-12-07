@@ -89,6 +89,19 @@ extension Boundary {
         let ready = try admin(restarted,"provisionApprove",approval), uri = try field(ready,"uri")
         let saved = try restarted.resource(uri)
         cleanup.append(try field(saved,"credentialRef"))
+        for (key,value): (String,Any) in [("baseURL","http://127.0.0.1:\(port)/another-account"),
+                                          ("authentication",["type":"bearer"])] {
+            var other = manifest
+            other[key] = value
+            let request = try submit(restarted,other)
+            let otherTicket = try field(request,"ticket")
+            let otherDraft = try admin(restarted,"provisionQueue")["draft"] as? Object ?? [:]
+            try require((otherDraft["credentialSources"] as? [Object])?.isEmpty == true,"不同端点或鉴权进入了凭证建议")
+            let forged = try approval.merging(["ticket":otherTicket,"revision":field(otherDraft,"hash"),
+                "credentialSource":uri,"credentialRevision":digest(bytes(saved)),"secret":""]) { _, right in right }
+            try denied { _ = try admin(restarted,"provisionApprove",forged) }
+            _ = try publicCall(restarted,"provisionCancel",["ticket":otherTicket])
+        }
         if let seal = try restarted.db.get("access",uri)?["seal"] as? String { cleanup.append(seal) }
         let rollbackMarker = try restarted.db.get("resource",uri)
         try require(rollbackMarker?["retired"] as? Bool == true && rollbackMarker?["credentialRef"] == nil,
@@ -221,6 +234,12 @@ extension Boundary {
         let expiring = try field(submit(restarted,manifest),"ticket")
         clock += 901
         try require(try publicCall(restarted,"provisionStatus",["ticket":expiring])["state"] as? String == "expired","过期草案仍待审批")
+        clock += 86401
+        try restarted.pruneProvisioning()
+        try denied { _ = try publicCall(restarted,"provisionStatus",["ticket":ticket]) }
+        let afterCleanup = try Engine(root:root,service:service,provisionTime:{ clock })
+        try require(try publicCall(afterCleanup,"describe",["uri":uri])["uri"] as? String == uri,
+                    "已创建的资源随申请票据被清理或在重启后丢失")
         print("PASS Manifest 校验、审批事务、持久票据、原生传输、额度授权、响应脱敏、取消和过期")
         print("PASS Manifest 无感补参数和接口，复用原凭证，保留用量和授权期限，拒绝变更目标模型与已收紧的权限")
         print("PASS 100 MiB 可播放视频写入与 SHA-256 校验，拒绝保存包含凭证的媒体")

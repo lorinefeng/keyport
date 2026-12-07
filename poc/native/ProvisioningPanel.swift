@@ -1,9 +1,11 @@
 import SwiftUI
 import AppKit
+import LocalAuthentication
 
 @MainActor final class ProvisioningPanelCoordinator: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var saving = false
     @Published private(set) var problem = ""
+    @Published private(set) var credentialSources = [Object]()
     private var currentTicket: String?
     private var panel: NSPanel?
     private var observer: NSObjectProtocol?
@@ -35,9 +37,12 @@ import AppKit
             if case .success(let response) = result, !self.saving, !KeyPortUpdates.shared.terminatingForUpdate {
                 let draft = response["draft"] as? Object
                 let ticket = draft?["ticket"] as? String
+                let sources = draft?["credentialSources"] as? [Object] ?? []
                 if ticket != self.currentTicket {
                     self.dismiss()
-                    if let ticket, let draft { self.present(draft,ticket:ticket) }
+                    if let ticket, let draft { self.present(draft,ticket:ticket,sources:sources) }
+                } else if sources.map({ $0["revision"] as? String }) != self.credentialSources.map({ $0["revision"] as? String }) {
+                    self.credentialSources = sources
                 }
             }
             if self.refreshRequested {
@@ -52,10 +57,11 @@ import AppKit
         panel?.orderFrontRegardless()
     }
 
-    private func present(_ draft: Object,ticket: String) {
+    private func present(_ draft: Object,ticket: String,sources: [Object]) {
         guard let manifest = draft["manifest"] as? Object,
               let revision = draft["hash"] as? String else { return }
         currentTicket = ticket
+        credentialSources = sources
         problem = ""
         let operationCount = (manifest["operations"] as? [Object])?.count ?? 1
         let height = CGFloat(350 + min(operationCount,4) * 38)
@@ -94,8 +100,37 @@ import AppKit
         return false
     }
 
-    func approve(_ ticket: String,revision: String,operations: [String],secret: String) {
-        complete(["action":"provisionApprove","ticket":ticket,"revision":revision,"operations":operations,"secret":secret])
+    func approve(_ ticket: String,revision: String,operations: [String],secret: String,source: Object?) {
+        var message: Object = ["action":"provisionApprove","ticket":ticket,"revision":revision,"operations":operations]
+        guard let source else {
+            message["secret"] = secret
+            complete(message)
+            return
+        }
+        guard !saving, currentTicket == ticket,
+              let uri = source["uri"] as? String, let fingerprint = source["revision"] as? String else { return }
+        message["credentialSource"] = uri
+        message["credentialRevision"] = fingerprint
+        saving = true
+        problem = ""
+        Task { @MainActor in
+            let context = LAContext()
+            defer { context.invalidate() }
+            do {
+                let verified = try await context.evaluatePolicy(.deviceOwnerAuthentication,
+                    localizedReason:"验证身份，允许 KeyPort 为此资源复用已保存的 API Key")
+                guard verified else {
+                    saving = false
+                    problem = "身份验证未完成，可再次确认。"
+                    return
+                }
+                saving = false
+                complete(message)
+            } catch {
+                saving = false
+                problem = "身份验证未完成，可再次确认。"
+            }
+        }
     }
 
     func cancel(_ ticket: String) {
@@ -109,7 +144,9 @@ import AppKit
         send(message) { result in
             self.saving = false
             switch result {
-            case .failure(let error): self.problem = failure(error)["error"] as? String ?? "操作失败"
+            case .failure(let error):
+                self.problem = failure(error)["error"] as? String ?? "操作失败"
+                self.refresh()
             case .success:
                 self.dismiss()
                 self.refresh()
@@ -132,6 +169,8 @@ private struct ProvisioningForm: View {
     let ticket: String
     let height: CGFloat
     @State private var secret = ""
+    @State private var sourceURI: String?
+    @State private var useNewKey: Bool
     @ObservedObject private var settings = DesktopSettings.shared
 
     init(coordinator: ProvisioningPanelCoordinator,manifest: Object,revision: String,ticket: String,height: CGFloat) {
@@ -140,11 +179,20 @@ private struct ProvisioningForm: View {
         self.revision = revision
         self.ticket = ticket
         self.height = height
+        let sources = coordinator.credentialSources
+        _sourceURI = State(initialValue:sources.count == 1 ? sources.first?["uri"] as? String : nil)
+        _useNewKey = State(initialValue:false)
     }
 
     private var needsKey: Bool { (manifest["authentication"] as? Object)?["type"] as? String != "none" }
     private var operations: [Object] { manifest["operations"] as? [Object] ?? [] }
     private var baseURL: String { manifest["baseURL"] as? String ?? "" }
+    private var sources: [Object] { coordinator.credentialSources }
+    private var enteringKey: Bool { useNewKey || sources.isEmpty }
+    private var selectedSource: Object? {
+        guard !useNewKey, let sourceURI else { return nil }
+        return sources.first { $0["uri"] as? String == sourceURI }
+    }
 
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
@@ -176,7 +224,28 @@ private struct ProvisioningForm: View {
             }.disabled(coordinator.saving)
             Divider()
             VStack(alignment:.leading,spacing:9) {
-                if needsKey {
+                if needsKey && !sources.isEmpty {
+                    if useNewKey {
+                        Button("改用已保存的凭证") { useNewKey = false; secret = "" }
+                            .buttonStyle(.plain).disabled(coordinator.saving)
+                    } else {
+                        if sources.count == 1, let name = selectedSource?["name"] as? String {
+                            Label("复用「\(name)」的 API Key",systemImage:"key")
+                                .font(.callout)
+                        } else {
+                            Picker("复用已保存的凭证",selection:$sourceURI) {
+                                Text("请选择来源").tag(nil as String?)
+                                ForEach(sources.indices,id:\.self) { index in
+                                    let source = sources[index]
+                                    Text(source["name"] as? String ?? "").tag(source["uri"] as? String)
+                                }
+                            }.disabled(coordinator.saving)
+                        }
+                        Button("使用另一个 API Key") { useNewKey = true }
+                            .buttonStyle(.plain).disabled(coordinator.saving)
+                    }
+                }
+                if needsKey && enteringKey {
                     SecureField("填入 API Key",text:$secret).textFieldStyle(.roundedBorder)
                         .accessibilityLabel("API Key").disabled(coordinator.saving)
                     Text("API Key 仅保存在本机钥匙串。").font(.caption).foregroundStyle(.inkSoft)
@@ -188,16 +257,23 @@ private struct ProvisioningForm: View {
                     Spacer()
                     Button("取消申请") { coordinator.cancel(ticket) }.keyboardShortcut(.cancelAction).disabled(coordinator.saving)
                     Button {
-                        coordinator.approve(ticket,revision:revision,operations:operations.compactMap { $0["name"] as? String },secret:secret)
+                        coordinator.approve(ticket,revision:revision,operations:operations.compactMap { $0["name"] as? String },
+                                            secret:secret,source:selectedSource)
                         secret = ""
                     } label: {
-                        KeyPortWaitingLabel(coordinator.saving ? "正在保存…" : "连接并授权",waiting:coordinator.saving)
+                        KeyPortWaitingLabel(coordinator.saving ? "正在确认…" : selectedSource == nil ? "连接并授权" : "验证身份并授权",
+                                            waiting:coordinator.saving)
                     }.buttonStyle(.keyportPrimary)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(coordinator.saving || operations.isEmpty || (needsKey && trimmed(secret).isEmpty))
+                        .disabled(coordinator.saving || operations.isEmpty ||
+                                  (needsKey && (enteringKey ? trimmed(secret).isEmpty : selectedSource == nil)))
                 }
             }.padding(24)
         }.frame(width:490,height:height)
             .preferredColorScheme(settings.appearance.colorScheme)
+            .onChange(of:sources.compactMap { $0["uri"] as? String }) { available in
+                if available.count == 1 { sourceURI = available.first }
+                else if let sourceURI, !available.contains(sourceURI) { self.sourceURI = nil }
+            }
     }
 }

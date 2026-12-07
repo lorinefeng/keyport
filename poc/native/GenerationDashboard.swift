@@ -305,6 +305,12 @@ enum GenerationFilter: String, Hashable, CaseIterable {
             }
             if let errors = call["assetErrors"] as? [String], !errors.isEmpty {
                 Text("\(errors.count) 个媒体文件未能保存").font(.caption).foregroundStyle(.inkSoft)
+                if errors.contains("asset_link_forbidden") {
+                    Text("服务商拒绝下载该文件。先核对原结果，避免重复提交。")
+                        .font(.caption).foregroundStyle(.inkSoft)
+                } else if errors.contains("asset_too_large") {
+                    Text("媒体文件超过此操作的大小上限。").font(.caption).foregroundStyle(.inkSoft)
+                }
             }
             if let issue = call["trackingIssue"] as? String {
                 Text(trackingMessage(issue)).font(.caption).foregroundStyle(.inkSoft)

@@ -11,7 +11,7 @@ func responseLimitFailure(_ metadata: kp_response_metadata,limit: Int,media: Boo
     return Failure("响应超过 \(limit) 字节的上限。\(size)。",code:media ? "asset_too_large" : "upstream_response_too_large")
 }
 
-private final class MediaWriter {
+final class MediaWriter {
     let file: FileHandle
     let progress: ((Object) -> Void)?
     var hash = SHA256()
@@ -108,9 +108,9 @@ func recoverMediaSpool(_ root: URL) throws {
     let directory = root.appendingPathComponent("assets",isDirectory:true)
     guard FileManager.default.fileExists(atPath:directory.path) else { return }
     for item in try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil) {
-        let name = item.lastPathComponent
-        if name.hasPrefix("."), name.hasSuffix(".part"),
-           UUID(uuidString:String(name.dropFirst().dropLast(5))) != nil {
+        let name = manifestMediaTypes.values.contains(item.pathExtension) ?
+            item.deletingPathExtension().lastPathComponent : item.lastPathComponent
+        if name.hasPrefix("."), name.hasSuffix(".part"), UUID(uuidString:String(name.dropFirst().dropLast(5))) != nil {
             try FileManager.default.removeItem(at:item)
         }
     }
@@ -118,53 +118,75 @@ func recoverMediaSpool(_ root: URL) throws {
 
 func retrieveMedia(url: String,method: String,body: Data?,contentType: String?,endpoint: CustomEndpoint?,
                    header: String?,secret: String,mediaType: String,root: URL,
-                   limit: Int,progress: ((Object) -> Void)?,deadline: DispatchTime = .now() + .seconds(300)) throws -> Object {
-    guard let suffix = manifestMediaTypes[mediaType] else { throw Failure("媒体格式不受支持",code:"upstream_format") }
-    let start = DispatchTime.now()
-    guard deadline > start else { throw Failure("媒体下载已达时限",code:"asset_timeout") }
-    let timeout = max(1,Int((deadline.uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000_000))
-    let directory = root.appendingPathComponent("assets",isDirectory:true)
-    try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-    let identifier = UUID().uuidString.lowercased()
-    let staging = directory.appendingPathComponent("." + identifier + ".part")
-    let final = directory.appendingPathComponent(identifier + "." + suffix)
-    let descriptor = open(staging.path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,0o600)
-    guard descriptor >= 0 else { throw Failure("无法创建媒体文件",code:"asset_write_failed") }
-    let file = FileHandle(fileDescriptor:descriptor,closeOnDealloc:true)
-    defer {
-        try? file.close()
-        try? FileManager.default.removeItem(at:staging)
-    }
-    let writer = MediaWriter(file:file,secret:secret,progress:progress)
+                   limit: Int?,progress: ((Object) -> Void)?,validate: ((URL) throws -> Object)? = nil) throws -> Object {
+    let staged = try StagedMedia(mediaType:mediaType,secret:secret,root:root,progress:progress)
+    let writer = staged.writer
     let data = body.map(Array.init)
     var status = 0
     var metadata = kp_response_metadata()
     let headers = [header,"Accept: " + mediaType + ", application/octet-stream"].compactMap { $0 }.joined(separator:"\n")
     func transfer(_ pointer: UnsafePointer<UInt8>?) -> Int32 {
         kp_media_request(url,headers,method,pointer,data?.count ?? 0,contentType.map { "Content-Type: " + $0 },
-                         endpoint?.literalIP,endpoint?.port ?? 0,limit,mediaType,timeout,
+                         endpoint?.literalIP,endpoint?.port ?? 0,limit ?? Int.max,mediaType,0,
                          Unmanaged.passUnretained(writer).toOpaque(),mediaReceiver,&status,&metadata)
     }
     let result = data.map { ($0.isEmpty ? [0] : $0).withUnsafeBufferPointer { transfer($0.baseAddress) } } ?? transfer(nil)
     if let error = writer.error { throw error }
     if status > 0 && !(200..<300).contains(status) { throw upstreamHTTPFailure(status) }
-    if metadata.limit_exceeded == 1 { throw responseLimitFailure(metadata,limit:limit,media:true) }
+    if let limit, metadata.limit_exceeded == 1 { throw responseLimitFailure(metadata,limit:limit,media:true) }
     if metadata.media_mismatch == 1 {
         let reported = metadata.media_type.map { "上游返回 " + String(cString:$0) + "。" } ?? ""
         throw Failure("媒体类型不匹配。配置要求 \(mediaType)。" + reported,code:"asset_type_mismatch")
     }
     guard result == 0 else { throw Failure("媒体传输失败",code:"asset_transport") }
-    guard writer.matchesMedia(mediaType) else {
-        throw Failure("文件内容与声明的 \(mediaType) 格式不符",code:"asset_type_mismatch")
-    }
-    try file.synchronize()
-    try file.close()
-    try FileManager.default.moveItem(at:staging,to:final)
-    let checksum = writer.hash.finalize().map { String(format:"%02x",$0) }.joined()
-    var asset: Object = ["file":final.path,"sha256":checksum,"bytes":writer.received,"mediaType":mediaType,"contentType":mediaType]
     let disposition = withUnsafeBytes(of:&metadata.content_disposition) { storage in
         String(decoding:storage.prefix { $0 != 0 },as:UTF8.self)
     }
-    asset["name"] = suggestedAssetName(disposition,mediaType:mediaType,suffix:suffix,secret:secret)
-    return asset
+    return try staged.publish(disposition:disposition,validate:validate)
+}
+
+final class StagedMedia {
+    let writer: MediaWriter
+    private let mediaType: String
+    private let suffix: String
+    private let secret: String
+    private let staging: URL
+    private let final: URL
+
+    init(mediaType: String,secret: String,root: URL,progress: ((Object) -> Void)?) throws {
+        guard let suffix = manifestMediaTypes[mediaType] else { throw Failure("媒体格式不受支持",code:"upstream_format") }
+        self.mediaType = mediaType
+        self.suffix = suffix
+        self.secret = secret
+        let directory = root.appendingPathComponent("assets",isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let identifier = UUID().uuidString.lowercased()
+        staging = directory.appendingPathComponent("." + identifier + ".part." + suffix)
+        final = directory.appendingPathComponent(identifier + "." + suffix)
+        let descriptor = open(staging.path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,0o600)
+        guard descriptor >= 0 else { throw Failure("无法创建媒体文件",code:"asset_write_failed") }
+        let file = FileHandle(fileDescriptor:descriptor,closeOnDealloc:true)
+        writer = MediaWriter(file:file,secret:secret,progress:progress)
+    }
+    deinit {
+        try? writer.file.close()
+        try? FileManager.default.removeItem(at:staging)
+    }
+
+    func publish(disposition: String = "",validate: ((URL) throws -> Object)? = nil) throws -> Object {
+        guard writer.matchesMedia(mediaType) else {
+            throw Failure("文件内容与声明的 \(mediaType) 格式不符",code:"asset_type_mismatch")
+        }
+        try writer.file.synchronize()
+        try writer.file.close()
+        var asset = try validate?(staging) ?? [:]
+        try FileManager.default.moveItem(at:staging,to:final)
+        asset["file"] = final.path
+        asset["sha256"] = writer.hash.finalize().map { String(format:"%02x",$0) }.joined()
+        asset["bytes"] = writer.received
+        asset["mediaType"] = mediaType
+        asset["contentType"] = mediaType
+        asset["name"] = suggestedAssetName(disposition,mediaType:mediaType,suffix:suffix,secret:secret)
+        return asset
+    }
 }
