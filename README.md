@@ -4,9 +4,7 @@
 
 很多人把 API Key 直接粘进聊天，密钥就进了模型上下文。存进 `.env` 再让 Agent 读，密钥也可能跟着工具结果进入上下文。这并不安全，Agent 应当拥有使用密钥的能力，而不是拥有密钥本身。
 
-你需要一个直接由你来管理的 Agent 密钥库凭证代理! 装好 KeyPort 后，你只需在应用里录入一次 API Key，由 macOS 钥匙串加密保存在本机。以后把任务和 `keyport://api/my-service` 这样的链接发给已接入的 Agent。
-
-Agent 会通过 KeyPort CLI 或 MCP 调用接口。本地网关核对授权，在向配置好的 API 发请求时才加入密钥。Agent 拿到调用结果，密钥无需进入对话、工具参数或生成的代码。
+你需要一个直接由你来管理的 Agent 密钥库凭证代理! 装好 KeyPort 后，你只需在应用里录入一次 API Key，由 macOS 钥匙串加密保存在本机。以后把任务和 `keyport://api/my-service` 这样的链接发给已接入的 Agent后，它们会通过 KeyPort CLI 或 MCP 调用接口。本地网关核对授权，在向配置好的 API 发请求时才加入密钥。Agent 会拿到调用结果，而密钥则不会进入对话、工具参数或生成的代码。
 
 KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己订阅的 API、自部署模型和内部服务交给 Codex、Claude Code 或 OpenCode，在不同项目里复用同一条资源链接。
 
