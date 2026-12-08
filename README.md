@@ -14,13 +14,13 @@ KeyPort 是一个免费、开源的本地优先 Mac 应用。你可以把自己�
 
 GitHub 上的开发预览版面向 **Apple Silicon（M 系列）**。装好后，应用可以在启动时检查更新，发现新版后从窗口左下角安装。v0.4.5 起，网关更新会沿用已迁移的凭证和授权。 [升级验收](docs/evidence/build-26-stable-vault-upgrade.json)
 
-**KeyPort 本身完全免费，采用 MIT 许可证，无需注册账号。** 外部 API 可能按用量计费，Agent 客户端的订阅也由各自的提供方管理。[许可证](LICENSE)
+**KeyPort 本身完全免费，采用 MIT 许可证，无需注册账号。** [许可证](LICENSE)
 
-KeyPort 本地优先。API Key 由 macOS 钥匙串加密保存，资源配置、授权和调用记录放在你的 Mac 上。维护者也在自己的 Mac 上使用这款应用，实测过 GitHub 安装、原位更新、关闭窗口后继续调用，以及凭证隔离与响应脱敏。[验收记录](docs/validation.md) · [安全边界](SECURITY.md)
+KeyPort 本地优先。API Key 由 macOS 钥匙串加密保存，资源配置、授权和调用记录放在你的 Mac 上。维护者也在自己的 Mac 上持续维护与使用这款应用，实测过 GitHub 安装、原位更新、关闭窗口后继续调用等等场景闭环。[验收记录](docs/validation.md) · [安全边界](SECURITY.md)
 
 ## 安装与首次打开
 
-GitHub 上的开发预览版使用 ad-hoc 签名，未经 Apple 公证。首次打开时，macOS 可能提示「无法验证开发者」或「Apple 无法检查是否包含恶意软件」。这是这类安装包的预期拦截。确认下载来源并核对文件后，可以在系统设置里单独允许 KeyPort。[Apple 的打开说明](https://support.apple.com/zh-cn/102445)
+GitHub 上的开发预览版使用 ad-hoc 签名，因此首次打开时，macOS 可能提示「无法验证开发者」或「Apple 无法检查是否包含恶意软件」。这是这类安装包的预期拦截。确认下载来源并核对文件后，可以在系统设置里单独允许 KeyPort。[Apple 的打开说明](https://support.apple.com/zh-cn/102445)
 
 ### 核对下载的 DMG
 
