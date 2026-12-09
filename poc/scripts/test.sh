@@ -27,3 +27,7 @@ codesign -f -s - -i org.keyport.test.other "$out/other-identity"
 "$out/boundary" --generation-properties
 python3 ../tests/private_api.py
 python3 ../tests/provisioning.py
+python3 ../tests/manifest_models.py
+python3 ../tests/localization.py
+swiftc -swift-version 5 -parse-as-library KeyPortStrings.swift ../tests/LocalizationLookup.swift -o "$out/localization-lookup"
+"$out/localization-lookup"

@@ -21,14 +21,14 @@ private struct OpenAPIPreview: View {
     @State private var showsSkipped = false
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
-            Text("可导入 \(value.operations.count) 项操作").font(.callout.weight(.medium)).foregroundStyle(.ink)
+            Text(L("可导入 %d 项操作",value.operations.count)).font(.callout.weight(.medium)).foregroundStyle(.ink)
             ForEach(value.operations.indices,id:\.self) { index in
                 let operation = value.operations[index]
                 Text((operation["method"] as? String ?? "") + " " + (operation["path"] as? String ?? ""))
                     .font(.system(.caption,design:.monospaced)).foregroundStyle(.ink)
             }
             if !value.skipped.isEmpty {
-                AdvancedSection("查看跳过的 \(value.skipped.count) 项",expanded:$showsSkipped) {
+                AdvancedSection(L("查看跳过的 %d 项",value.skipped.count),expanded:$showsSkipped) {
                     VStack(alignment:.leading,spacing:3) {
                         ForEach(value.skipped.indices,id:\.self) { index in
                             Text(value.skipped[index]).font(.caption).foregroundStyle(.inkSoft)
@@ -41,8 +41,8 @@ private struct OpenAPIPreview: View {
 }
 
 func operationTitle(_ name: String) -> String {
-    let titles = ["models":"读取模型列表","chat":"文本对话","chatStream":"流式文本对话",
-                  "getVideo":"查询视频任务","renderQR":"生成二维码"]
+    let titles = ["models":L("读取模型列表"),"chat":L("文本对话"),"chatStream":L("流式文本对话"),
+                  "getVideo":L("查询视频任务"),"renderQR":L("生成二维码")]
     return titles[name] ?? name
 }
 
@@ -79,7 +79,7 @@ private struct AdvancedSection<Fields: View>: View {
     let fields: Fields
     @ReducedMotion private var reduceMotion
 
-    init(_ title: String = "高级设置",expanded: Binding<Bool>,@ViewBuilder fields: () -> Fields) {
+    init(_ title: String = L("高级设置"),expanded: Binding<Bool>,@ViewBuilder fields: () -> Fields) {
         self.title = title
         _expanded = expanded
         self.fields = fields()
@@ -97,7 +97,7 @@ private struct AdvancedSection<Fields: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            .accessibilityValue(expanded ? L("已展开") : L("已折叠"))
             if expanded {
                 fields.transition(.reveal(reduced:reduceMotion))
             }
@@ -133,7 +133,7 @@ private struct SearchField: View {
             TextField(title,text:$text).textFieldStyle(.plain).focused($focused)
             if !text.isEmpty {
                 Button { text = "" } label: { ActionIcon("x",fallback:"xmark") }
-                    .buttonStyle(.plain).foregroundStyle(.inkSoft).accessibilityLabel("清空搜索")
+                    .buttonStyle(.plain).foregroundStyle(.inkSoft).accessibilityLabel(L("清空搜索"))
                     .transition(.swap(reduced:reduceMotion))
             }
         }
@@ -162,20 +162,20 @@ private struct SearchField: View {
         var canRemove: Bool { installed || ["configured","disabled"].contains(mcp) }
         var skillLabel: String {
             switch skill {
-            case "synced": return "Skill 已同步"
-            case "outdated": return "Skill 有更新"
-            case "conflict": return "Skill 存在同名冲突或用户改动"
-            default: return "Skill 未同步"
+            case "synced": return L("Skill 已同步")
+            case "outdated": return L("Skill 有更新")
+            case "conflict": return L("Skill 存在同名冲突或用户改动")
+            default: return L("Skill 未同步")
             }
         }
         var mcpLabel: String? {
             switch mcp {
-            case "configured": return "MCP 已配置"
-            case "disabled": return "MCP 已在客户端停用"
-            case "conflict": return "MCP 存在用户的同名配置"
-            case "unavailable": return "无法读取 MCP 配置"
+            case "configured": return L("MCP 已配置")
+            case "disabled": return L("MCP 已在客户端停用")
+            case "conflict": return L("MCP 存在用户的同名配置")
+            case "unavailable": return L("无法读取 MCP 配置")
             case "manual": return nil
-            default: return "MCP 未配置"
+            default: return L("MCP 未配置")
             }
         }
     }
@@ -222,11 +222,11 @@ private struct SearchField: View {
             (failedProbes < 3 || configuringGateway)
     }
     var status: String {
-        if online { return "网关已连接" }
+        if online { return L("网关已连接") }
         switch gatewayRegistration {
         case .requiresApproval: return GatewayRegistration.requiresApproval.summary
         case .notFound: return GatewayRegistration.notFound.summary
-        default: return connectingGateway ? "正在连接网关" : "网关暂未连接"
+        default: return connectingGateway ? L("正在连接网关") : L("网关暂未连接")
         }
     }
     func start() {
@@ -564,13 +564,13 @@ private struct DirectAccessEditor: View {
     private var canSave: Bool {
         let validTokens = tokenLimit.map { (1...1_000_000_000).contains($0) } == true
         return !saving && !selected.isEmpty &&
-            (trimmed(limit).isEmpty || dailyLimit.map { (1...120).contains($0) } == true) &&
+            (trimmed(limit).isEmpty || dailyLimit.map { (1...dailyLimitCeiling).contains($0) } == true) &&
             (pendingID == nil || (metersSelected && validTokens)) &&
             (!metersSelected || trimmed(tokenLimitText).isEmpty || validTokens)
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(replacement != nil ? "保存凭证和授权" : pendingID == nil ? "设置授权范围" : "允许，但规定用量范围")
+            Text(replacement != nil ? L("保存凭证和授权") : pendingID == nil ? L("设置授权范围") : L("允许，但规定用量范围"))
                 .font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
             Text(name).font(.subheadline).foregroundStyle(.inkSoft)
             if replacement != nil {
@@ -578,7 +578,7 @@ private struct DirectAccessEditor: View {
                     .font(.callout).foregroundStyle(.inkSoft)
             }
             Form {
-                Section("允许的操作") {
+                Section(L("允许的操作")) {
                     ForEach(operations,id:\.self) { operation in
                         Toggle(operationTitle(operation),isOn:Binding(
                             get:{ selected.contains(operation) },
@@ -586,25 +586,25 @@ private struct DirectAccessEditor: View {
                     }
                 }
                 Section {
-                    Picker("有效期",selection:$duration) {
+                    Picker(L("有效期"),selection:$duration) {
                         if let currentExpiry {
                             let date = Date(timeIntervalSince1970:TimeInterval(currentExpiry))
-                            Text("保留至 " + date.formatted(date:.abbreviated,time:.shortened)).tag(-1)
+                            Text(L("保留至 %@",date.formatted(date:.abbreviated,time:.shortened))).tag(-1)
                         }
-                        Text("直到撤销").tag(0)
-                        Text("1 小时").tag(3600)
-                        Text("24 小时").tag(86400)
-                        Text("7 天").tag(604800)
-                        Text("30 天").tag(2592000)
+                        Text(L("直到撤销")).tag(0)
+                        Text(L("1 小时")).tag(3600)
+                        Text(L("24 小时")).tag(86400)
+                        Text(L("7 天")).tag(604800)
+                        Text(L("30 天")).tag(2592000)
                     }
-                    TextField("每日总次数",text:$limit,prompt:Text("默认额度"))
-                        .help("每日总次数与各操作的默认上限同时生效。")
+                    TextField(L("每日总次数"),text:$limit,prompt:Text(L("不限")))
+                        .help("留空为不限。填写后，这个资源的所有操作合计每天最多调用这么多次。")
                 } footer: {
                     Text("权限适用于同一登录用户的本机程序。次数按 UTC 日累计。")
                 }
                 if metersSelected {
                     Section {
-                        TextField("累计 Token 上限",text:$tokenLimitText,prompt:Text(pendingID == nil ? "不限" : "例如 10000"))
+                        TextField(L("累计 Token 上限"),text:$tokenLimitText,prompt:Text(pendingID == nil ? L("不限") : L("例如 10000")))
                             .monospacedDigit()
                     } footer: {
                         Text("累计此资源的输入和输出 Token，跨模型和日期。达到上限后拦截下一次请求。最后一笔可能超过阈值，未确认的用量会保留额度。")
@@ -612,14 +612,14 @@ private struct DirectAccessEditor: View {
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).disabled(saving)
             if !problem.isEmpty {
-                KeyPortStatusLine(problem,tone:.failure).font(.callout).transition(.reveal(reduced:reduceMotion))
+                KeyPortStatusLine(L(problem),tone:.failure).font(.callout).transition(.reveal(reduced:reduceMotion))
             }
             HStack {
                 Spacer()
-                Button("取消",role:.cancel,action:finish).buttonStyle(.keyport).keyboardShortcut(.cancelAction).disabled(saving)
+                Button(L("取消"),role:.cancel,action:finish).buttonStyle(.keyport).keyboardShortcut(.cancelAction).disabled(saving)
                 Button(action:save) {
-                    KeyPortWaitingLabel(saving ? "正在保存…" : replacement == nil ? "保存授权" : "保存并授权",waiting:saving,
-                                        reserve:["正在保存…","保存授权","保存并授权"])
+                    KeyPortWaitingLabel(saving ? L("正在保存…") : replacement == nil ? L("保存授权") : L("保存并授权"),waiting:saving,
+                                        reserve:[L("正在保存…"),L("保存授权"),L("保存并授权")])
                 }
                     .buttonStyle(.keyportPrimary).keyboardShortcut(.defaultAction).disabled(!canSave)
                     .keyportShake(shakes)
@@ -663,10 +663,10 @@ private struct DiscoveredModels: View {
         let visible = filter.isEmpty ? models : models.filter { $0.localizedCaseInsensitiveContains(filter) }
         VStack(alignment:.leading,spacing:8) {
             if models.count > 8 {
-                TextField("搜索模型",text:$filter).textFieldStyle(.roundedBorder)
+                TextField(L("搜索模型"),text:$filter).textFieldStyle(.roundedBorder)
             }
             if visible.isEmpty {
-                Text(models.isEmpty ? "服务未返回模型" : "没有匹配的模型")
+                Text(models.isEmpty ? L("服务未返回模型") : L("没有匹配的模型"))
                     .font(.subheadline).foregroundStyle(.inkSoft)
             }
             LazyVStack(alignment:.leading,spacing:0) {
@@ -678,6 +678,311 @@ private struct DiscoveredModels: View {
                 }
             }
             .keyportCard(radius:KeyPortShape.small+1)
+        }
+    }
+}
+
+
+/// 结构展示里用到的格式化：类型、长度和数量范围、枚举值、编码和响应格式的名称。
+private enum StructureFormat {
+    static func integer(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.intValue
+    }
+    static func decimal(_ value: Any?) -> String? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.stringValue
+    }
+    static func type(_ schema: Object) -> String {
+        let type = schema["type"] as? String ?? ""
+        if type == "array", let item = schema["items"] as? Object { return "array<\(item["type"] as? String ?? "")>" }
+        return type
+    }
+    /// 字段的取值范围。数组先写元素数量，再写元素的范围。
+    static func constraints(_ schema: Object) -> String? {
+        var parts: [String] = []
+        switch schema["type"] as? String ?? "" {
+        case "string":
+            let low = integer(schema["minLength"]), high = integer(schema["maxLength"])
+            if let low, let high { parts.append(L("%d–%d 字符",low,high)) }
+            else if let low { parts.append(L("至少 %d 字符",low)) }
+            else if let high { parts.append(L("最多 %d 字符",high)) }
+        case "integer","number":
+            let low = decimal(schema["minimum"]), high = decimal(schema["maximum"])
+            if let low, let high { parts.append(L("%@–%@",low,high)) }
+            else if let low { parts.append(L("最小 %@",low)) }
+            else if let high { parts.append(L("最大 %@",high)) }
+        case "array":
+            let low = integer(schema["minItems"]), high = integer(schema["maxItems"])
+            if let low, let high { parts.append(L("%d–%d 项",low,high)) }
+            else if let low { parts.append(L("至少 %d 项",low)) }
+            else if let high { parts.append(L("最多 %d 项",high)) }
+            if let item = schema["items"] as? Object, let inner = constraints(item) { parts.append(inner) }
+        default: break
+        }
+        return parts.isEmpty ? nil : parts.joined(separator:" · ")
+    }
+    static func choices(_ values: [Any]) -> String {
+        values.map { value in
+            if let text = value as? String { return text }
+            if let number = value as? NSNumber {
+                return CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
+            }
+            return "\(value)"
+        }.joined(separator:", ")
+    }
+    static func encoding(_ value: String) -> String {
+        switch value {
+        case "json": return "JSON"
+        case "form": return L("表单")
+        case "none": return L("无请求体")
+        default: return value
+        }
+    }
+    static func response(_ value: String) -> String {
+        switch value {
+        case "json": return "JSON"
+        case "text": return L("文本")
+        case "empty": return L("无内容")
+        case "file": return L("文件")
+        default: return value
+        }
+    }
+}
+
+/// 一组输入字段。嵌套对象按层缩进，最多展示 6 层。
+private struct StructureFieldList: View {
+    let properties: [String:Object]
+    let required: Set<String>
+    let depth: Int
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:5) {
+            ForEach(properties.keys.sorted(),id:\.self) { name in
+                StructureFieldRow(name:name,schema:properties[name] ?? [:],required:required.contains(name),depth:depth)
+            }
+        }
+    }
+}
+
+private struct StructureFieldRow: View {
+    let name: String
+    let schema: Object
+    let required: Bool
+    let depth: Int
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:2) {
+            HStack(alignment:.firstTextBaseline,spacing:6) {
+                Text(name).font(.system(size:11,design:.monospaced)).foregroundStyle(.ink)
+                Text(StructureFormat.type(schema)).font(.caption).foregroundStyle(.inkSoft)
+                if required { Text(L("必填")).font(.caption2).foregroundStyle(.signalText) }
+            }
+            if let detail = StructureFormat.constraints(schema) {
+                Text(detail).font(.caption2).foregroundStyle(.inkSoft)
+            }
+            if let choices = schema["enum"] as? [Any] {
+                Text(StructureFormat.choices(choices)).font(.system(size:11,design:.monospaced)).foregroundStyle(.inkSoft)
+                    .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            }
+            if depth < 6, schema["type"] as? String == "object", let nested = schema["properties"] as? [String:Object] {
+                StructureFieldList(properties:nested,required:Set(schema["required"] as? [String] ?? []),depth:depth + 1)
+                    .padding(.leading,14)
+            }
+        }
+    }
+}
+
+/// 编辑资源页里的「接口结构」：展示渠道背后 Manifest 声明的服务信息和每项操作，
+/// 同一服务商的不同渠道在能力上的差异可以直接看到。
+private struct ResourceStructureView: View {
+    let resource: Object
+    let described: Object?
+    @State private var expanded = Set<String>()
+    @ReducedMotion private var reduceMotion
+
+    private var operations: [Object] { resource["operations"] as? [Object] ?? [] }
+    private var manifest: Object? { described?["manifest"] as? Object }
+    private var isManifest: Bool { manifest != nil || resource["manifestVersion"] != nil }
+    private var serviceName: String {
+        manifest?["name"] as? String ?? resource["providerName"] as? String ?? resource["displayName"] as? String ?? ""
+    }
+    private var baseURL: String { resource["connectionURL"] as? String ?? resource["origin"] as? String ?? "" }
+    private var docs: String { manifest?["docsURL"] as? String ?? resource["docs"] as? String ?? "" }
+    private var authentication: String {
+        let scope = resource["endpointConfiguration"] as? Object ?? [:]
+        let kind = scope["authKind"] as? String ?? "header"
+        let name = scope["name"] as? String ?? ""
+        if kind == "none" || name.isEmpty { return L("无需鉴权") }
+        if kind == "query" { return L("查询参数 · %@",name) }
+        if (scope["prefix"] as? String ?? "") == "Bearer " { return L("Bearer 令牌 · %@",name) }
+        return L("API Key 请求头 · %@",name)
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack(alignment:.firstTextBaseline) {
+                Text(L("接口结构")).font(.keyportSection).foregroundStyle(.ink)
+                Spacer()
+                Text(isManifest ? "Manifest · v\(StructureFormat.integer(resource["manifestVersion"]) ?? 1)" : L("内置预设"))
+                    .font(.caption).foregroundStyle(.inkSoft)
+            }
+            VStack(alignment:.leading,spacing:6) {
+                if !serviceName.isEmpty { row(L("服务名"),serviceName) }
+                if !baseURL.isEmpty { row("Base URL",baseURL) }
+                if !docs.isEmpty { row(L("文档"),docs) }
+                row(L("鉴权"),authentication)
+                if let revision = described?["manifestRevision"] as? String { row(L("结构版本"),String(revision.prefix(12))) }
+            }
+            Text(L("%d 项操作",operations.count)).font(.caption).foregroundStyle(.inkSoft)
+            VStack(alignment:.leading,spacing:0) {
+                ForEach(Array(operations.enumerated()),id:\.offset) { index, operation in
+                    operationRow(operation)
+                        .overlay(alignment:.top) { if index > 0 { KeyPortDivider() } }
+                }
+            }
+            .keyportCard(radius:KeyPortShape.small + 1)
+        }
+    }
+
+    @ViewBuilder private func row(_ label: String,_ value: String) -> some View {
+        HStack(alignment:.firstTextBaseline,spacing:8) {
+            Text(label).font(.caption).foregroundStyle(.inkSoft).frame(width:64,alignment:.leading)
+            Text(value).font(.caption).foregroundStyle(.ink).textSelection(.enabled)
+                .fixedSize(horizontal:false,vertical:true)
+        }
+    }
+
+    @ViewBuilder private func operationRow(_ operation: Object) -> some View {
+        let name = operation["name"] as? String ?? ""
+        let isExpanded = expanded.contains(name)
+        let title = operationTitle(name)
+        VStack(alignment:.leading,spacing:8) {
+            Button {
+                withKeyPortAnimation(KeyPortMotion.reveal,reduced:reduceMotion) {
+                    if isExpanded { expanded.remove(name) } else { expanded.insert(name) }
+                }
+            } label: {
+                HStack(alignment:.firstTextBaseline,spacing:8) {
+                    DisclosureChevron(expanded:isExpanded,size:9).foregroundStyle(.inkSoft)
+                    Text(operation["method"] as? String ?? "")
+                        .font(.system(size:11,weight:.semibold,design:.monospaced)).foregroundStyle(.signalText)
+                    Text(operation["path"] as? String ?? "")
+                        .font(.system(size:11,design:.monospaced)).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength:0)
+                    Text(title == name ? name : title + " · " + name).font(.caption).foregroundStyle(.inkSoft)
+                        .lineLimit(1).layoutPriority(1)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? L("已展开") : L("已折叠"))
+            if isExpanded { details(operation).transition(.reveal(reduced:reduceMotion)) }
+        }
+        .padding(.horizontal,10).padding(.vertical,8)
+    }
+
+    @ViewBuilder private func details(_ operation: Object) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            if let encoding = operation["requestEncoding"] as? String { row(L("请求编码"),StructureFormat.encoding(encoding)) }
+            if let response = operation["responseFormat"] as? String { row(L("响应格式"),StructureFormat.response(response)) }
+            if let media = operation["mediaType"] as? String { row(L("媒体类型"),media) }
+            if let links = operation["assetLinks"] as? Object, let pointer = links["pointer"] as? String {
+                row(L("文件来源"),L("链接 %@ · %@",pointer,links["mediaType"] as? String ?? ""))
+            }
+            if let embedded = operation["embeddedAssets"] as? Object, let pointer = embedded["pointer"] as? String {
+                row(L("文件来源"),L("内嵌 %@ · %@",pointer,embedded["mediaType"] as? String ?? ""))
+            }
+            if let limit = StructureFormat.integer(operation["maxResponseBytes"]) {
+                row(L("大小上限"),ByteCountFormatter.string(fromByteCount:Int64(limit),countStyle:.file))
+            }
+            if let header = operation["idempotencyHeader"] as? String { row(L("幂等头"),header) }
+            if let task = operation["task"] as? Object, let kind = task["kind"] as? String {
+                if kind == "submit" {
+                    row(L("任务跟踪"),L("提交任务 · 编号取自 %@ · 由 %@ 查询",task["idPointer"] as? String ?? "",
+                                      task["statusOperation"] as? String ?? ""))
+                } else {
+                    let mapping = (task["states"] as? [String:String] ?? [:]).sorted { $0.key < $1.key }
+                        .map { "\($0.key)=\($0.value)" }.joined(separator:", ")
+                    row(L("任务跟踪"),L("查询任务 · 编号 %@ · 状态映射 %@",task["idInput"] as? String ?? "",mapping))
+                    if let state = task["statePointer"] as? String { row(L("状态字段"),state) }
+                    if let progress = task["progressPointer"] as? String { row(L("进度字段"),progress) }
+                }
+            }
+            if let cost = operation["cost"] as? String { row(L("计费"),L(cost)) }
+            input(operation)
+        }
+    }
+
+    @ViewBuilder private func input(_ operation: Object) -> some View {
+        let fields = operation["input"] as? [String:String] ?? [:]
+        let schema = operation["inputSchema"] as? Object
+        let properties = schema?["properties"] as? [String:Object] ?? [:]
+        VStack(alignment:.leading,spacing:6) {
+            if !fields.isEmpty {
+                Text(L("输入")).font(.caption).foregroundStyle(.inkSoft)
+                ForEach(fields.keys.sorted(),id:\.self) { name in
+                    HStack(alignment:.firstTextBaseline,spacing:8) {
+                        Text(name).font(.system(size:11,design:.monospaced)).foregroundStyle(.ink)
+                            .frame(width:64,alignment:.leading)
+                        Text(L(fields[name] ?? "")).font(.caption).foregroundStyle(.inkSoft)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                }
+            } else if !properties.isEmpty {
+                if Set(properties.keys).isSubset(of:["path","query","body"]) {
+                    ForEach(["path","query","body"],id:\.self) { part in
+                        if let section = properties[part] {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(part == "path" ? L("路径参数") : part == "query" ? L("查询参数") : L("请求体"))
+                                    .font(.caption).foregroundStyle(.inkSoft)
+                                StructureFieldList(properties:section["properties"] as? [String:Object] ?? [:],
+                                                   required:Set(section["required"] as? [String] ?? []),depth:0)
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(L("输入")).font(.caption).foregroundStyle(.inkSoft)
+                        StructureFieldList(properties:properties,
+                                           required:Set(schema?["required"] as? [String] ?? []),depth:0)
+                    }
+                }
+            } else {
+                Text(L("此操作无需参数")).font(.caption).foregroundStyle(.inkSoft)
+            }
+        }
+    }
+}
+
+/// 编辑资源页里的模型列表：默认全部勾选，取消勾选的模型保存后立即停用。
+private struct ModelSelectionList: View {
+    let models: [String]
+    @Binding var checked: Set<String>
+    @State private var filter = ""
+
+    var body: some View {
+        let visible = filter.isEmpty ? models : models.filter { $0.localizedCaseInsensitiveContains(filter) }
+        VStack(alignment:.leading,spacing:8) {
+            if models.count > 8 {
+                TextField(L("搜索模型"),text:$filter).textFieldStyle(.roundedBorder)
+            }
+            if visible.isEmpty {
+                Text(models.isEmpty ? L("服务未返回模型") : L("没有匹配的模型"))
+                    .font(.subheadline).foregroundStyle(.inkSoft)
+            }
+            LazyVStack(alignment:.leading,spacing:0) {
+                ForEach(Array(visible.enumerated()),id:\.offset) { index, id in
+                    Toggle(isOn:Binding(get:{ checked.contains(id) },
+                                        set:{ if $0 { checked.insert(id) } else { checked.remove(id) } })) {
+                        Text(id).font(.system(.callout,design:.monospaced)).foregroundStyle(.ink)
+                    }
+                    .toggleStyle(.checkbox)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.horizontal,10).padding(.vertical,5)
+                    .overlay(alignment:.top) { if index > 0 { KeyPortDivider() } }
+                }
+            }
+            .keyportCard(radius:KeyPortShape.small + 1)
         }
     }
 }
@@ -694,6 +999,9 @@ private struct ResourceInspector: View {
     @State private var baseURL: String
     @State private var token = ""
     @State private var models: [String]?
+    @State private var modelChoices: [String:Bool] = [:]
+    @State private var described: Object?
+    @State private var readingStructure = false
     @State private var testing = false
     @State private var saving = false
     @State private var problem = ""
@@ -731,8 +1039,38 @@ private struct ResourceInspector: View {
             !trimmed(token).isEmpty && saved["lockedAuthorizationRevision"] != nil
     }
     private var editableAddress: Bool { resource["allowsAddressEdit"] as? Bool == true }
+    private var modelListOperation: String? { saved["modelListOperation"] as? String }
+    private var savedExclusions: Set<String> { Set(saved["excludedModels"] as? [String] ?? []) }
     private var supportsModels: Bool {
-        (resource["operations"] as? [Object])?.contains { $0["name"] as? String == "models" } == true
+        modelListOperation != nil || (resource["operations"] as? [Object])?.contains { $0["name"] as? String == "models" } == true
+    }
+    /// 只要有已停用的模型就显示模型区：即使模型列表读不到或已被移除，停用的模型也必须能重新勾选。
+    private var showsModels: Bool { supportsModels || !savedExclusions.isEmpty || !modelChoices.isEmpty }
+    private var connectionEdited: Bool { addressChanged || !trimmed(token).isEmpty }
+    /// Manifest 渠道的模型列表只读取已保存的资源和凭证，连接有未保存改动时不请求。
+    private var modelListBlocked: Bool { modelListOperation != nil && connectionEdited }
+    /// 保存时提交的排除名单：已保存名单加上用户明确取消的，减去明确重新勾选的。
+    /// 只看用户的切换，不依赖模型列表是否已读到，所以改连接或读取失败都不会悄悄恢复已停用的模型。
+    private var pendingExclusions: [String] {
+        var result = savedExclusions
+        for (name, allowed) in modelChoices { if allowed { result.remove(name) } else { result.insert(name) } }
+        return result.sorted()
+    }
+    private var exclusionsChanged: Bool { Set(pendingExclusions) != savedExclusions }
+    /// 列表里没有、但已停用或本次被取消勾选的模型也列出来。
+    private var shownModels: [String] {
+        var extra = savedExclusions
+        for (name, allowed) in modelChoices where !allowed { extra.insert(name) }
+        let extras = extra.sorted()
+        guard let models else { return extras }
+        return models + extras.filter { !models.contains($0) }
+    }
+    /// 默认全部勾选；已保存名单里的模型保持取消，除非用户明确切换过。
+    private func allows(_ name: String) -> Bool { modelChoices[name] ?? !savedExclusions.contains(name) }
+    private var allowedModels: Binding<Set<String>> {
+        Binding(get: { Set(shownModels.filter(allows)) }, set: { value in
+            for name in shownModels where allows(name) != value.contains(name) { modelChoices[name] = value.contains(name) }
+        })
     }
     private var hasChanges: Bool {
         addressChanged || !trimmed(token).isEmpty || trimmed(name) != (resource["displayName"] as? String ?? "") ||
@@ -766,7 +1104,7 @@ private struct ResourceInspector: View {
         VStack(alignment:.leading,spacing:0) {
             HStack(alignment:.top) {
                 VStack(alignment:.leading,spacing:4) {
-                    Text("编辑资源").font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+                    Text(L("编辑资源")).font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
                     // 正在编辑的资源：引用被门缝光照亮。
                     Text(uri).font(.keyportMono).foregroundStyle(.signalText)
                         .textSelection(.enabled)
@@ -774,29 +1112,29 @@ private struct ResourceInspector: View {
                 Spacer()
                 Button { close(false) } label: { ActionIcon("x",fallback:"xmark") }
                     .buttonStyle(.keyportQuiet)
-                    .help("取消编辑").accessibilityLabel("关闭编辑栏").disabled(saving)
+                    .help(L("取消编辑")).accessibilityLabel(L("关闭编辑栏")).disabled(saving)
             }.padding(22)
             KeyPortDivider()
             ScrollView {
                 VStack(alignment:.leading,spacing:22) {
                     VStack(alignment:.leading,spacing:11) {
-                        Text("连接").font(.keyportSection).foregroundStyle(.ink)
-                        entry("显示名称") { TextField("显示名称",text:$name,prompt:Text(slug)).labelsHidden() }
+                        Text(L("连接")).font(.keyportSection).foregroundStyle(.ink)
+                        entry(L("显示名称")) { TextField(L("显示名称"),text:$name,prompt:Text(slug)).labelsHidden() }
                         entry("Base URL") {
                             TextField("Base URL",text:$baseURL).labelsHidden().disabled(!editableAddress)
                         }
                         if hasCredential || requiresCredential || acceptsOptionalKey {
                             entry("API Token") {
-                                SecureField(addressChanged && hasCredential ? "填入新地址的 Token" :
-                                                hasCredential ? "留空保留已保存的 Token" :
-                                                requiresCredential ? "填入此设备使用的 API Key" : "填入 API Key（可选）",text:$token)
+                                SecureField(addressChanged && hasCredential ? L("填入新地址的 Token") :
+                                                hasCredential ? L("留空保留已保存的 Token") :
+                                                requiresCredential ? L("填入此设备使用的 API Key") : L("填入 API Key（可选）"),text:$token)
                                     .accessibilityLabel("API Token")
                                     .focused($credentialFocused)
                             }
                         }
                         if replacesAuthority || importedOpenAPI?.operations.isEmpty == false {
                             if (importedOpenAPI?.operations ?? (saved["operations"] as? [Object] ?? [])).isEmpty == false {
-                                Toggle("保存并授权此 Mac 当前账户",isOn:$authorizeReplacement).foregroundStyle(.ink)
+                                Toggle(L("保存并授权此 Mac 当前账户"),isOn:$authorizeReplacement).foregroundStyle(.ink)
                                 Text((importedOpenAPI?.operations ?? (saved["operations"] as? [Object] ?? [])).compactMap { ($0["name"] as? String).map(operationTitle) }.joined(separator:"、"))
                                     .font(.caption).foregroundStyle(.inkSoft)
                             }
@@ -804,28 +1142,45 @@ private struct ResourceInspector: View {
                     }.textFieldStyle(.roundedBorder).disabled(saving)
                     .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:replacesAuthority)
                     if resource["provider"] as? String == "custom" {
-                        Button("导入 OpenAPI") { importingOpenAPI = true }.buttonStyle(.keyport).disabled(!validConnection)
+                        Button(L("导入 OpenAPI")) { importingOpenAPI = true }.buttonStyle(.keyport).disabled(!validConnection)
                         if let importedOpenAPI { OpenAPIPreview(value:importedOpenAPI).transition(.reveal(reduced:reduceMotion)) }
                     }
-                    if supportsModels {
+                    KeyPortDivider()
+                    if readingStructure && described == nil {
+                        KeyPortWaitingLabel(L("正在读取接口结构…")).font(.callout).foregroundStyle(.inkSoft)
+                    } else {
+                        ResourceStructureView(resource:saved,described:described)
+                    }
+                    if showsModels {
                         KeyPortDivider()
                         VStack(alignment:.leading,spacing:9) {
                             HStack {
-                                Text("模型列表").font(.keyportSection).foregroundStyle(.ink)
+                                Text(L("模型列表")).font(.keyportSection).foregroundStyle(.ink)
                                 if let models {
-                                    HStack(spacing:0) { RollingNumber(models.count); Text(" 个") }
+                                    HStack(spacing:0) { RollingNumber(models.count); Text(L("个模型")) }
                                         .font(.caption).foregroundStyle(.inkSoft)
                                         .transition(.opacity)
                                 }
                                 Spacer()
-                                Button(action:fetchModels) {
-                                    KeyPortWaitingLabel(testing ? "正在获取模型…" : "获取模型列表",waiting:testing,
-                                                        reserve:["正在获取模型…","获取模型列表"])
+                                if supportsModels {
+                                    Button(action:fetchModels) {
+                                        KeyPortWaitingLabel(testing ? L("正在获取模型…") : L("获取模型列表"),waiting:testing,
+                                                            reserve:[L("正在获取模型…"),L("获取模型列表")])
+                                    }
+                                        .buttonStyle(.keyport)
+                                        .help(modelListBlocked ? L("保存连接改动后才能获取模型列表") : L("获取模型列表"))
+                                        .disabled(testing || saving || !validConnection || !model.online || modelListBlocked)
                                 }
-                                    .buttonStyle(.keyport)
-                                    .disabled(testing || saving || !validConnection || !model.online)
                             }
-                            if let models { DiscoveredModels(models:models).transition(.reveal(reduced:reduceMotion)) }
+                            if models == nil, !testing, !shownModels.isEmpty {
+                                Text(L("未读取模型列表，仅显示已取消勾选的模型")).font(.caption).foregroundStyle(.inkSoft)
+                            }
+                            if !shownModels.isEmpty {
+                                ModelSelectionList(models:shownModels,checked:allowedModels).transition(.reveal(reduced:reduceMotion))
+                                if !pendingExclusions.isEmpty {
+                                    Text(L("已排除 %d 个模型",pendingExclusions.count)).font(.caption).foregroundStyle(.inkSoft)
+                                }
+                            }
                         }
                         .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:models)
                     }
@@ -837,19 +1192,19 @@ private struct ResourceInspector: View {
             KeyPortDivider()
             VStack(alignment:.leading,spacing:8) {
                 if !problem.isEmpty {
-                    KeyPortStatusLine(problem,tone:.failure)
+                    KeyPortStatusLine(L(problem),tone:.failure)
                         .font(.callout)
                         .transition(.reveal(reduced:reduceMotion))
                 }
                 HStack {
                     Spacer()
-                    Button("取消") { close(false) }.buttonStyle(.keyport).keyboardShortcut(.cancelAction).disabled(saving)
+                    Button(L("取消")) { close(false) }.buttonStyle(.keyport).keyboardShortcut(.cancelAction).disabled(saving)
                     Button(action:save) {
-                        KeyPortWaitingLabel(saving ? "正在保存…" : needsReplacementAuthorization ? "继续" : "保存",waiting:saving,
-                                            reserve:["正在保存…","继续","保存"])
+                        KeyPortWaitingLabel(saving ? L("正在保存…") : needsReplacementAuthorization ? L("继续") : L("保存"),waiting:saving,
+                                            reserve:[L("正在保存…"),L("继续"),L("保存")])
                     }
                         .buttonStyle(.keyportPrimary)
-                        .disabled(saving || testing || !validConnection || !hasChanges || !model.online)
+                        .disabled(saving || testing || !validConnection || (!hasChanges && !exclusionsChanged) || !model.online)
                         .keyportShake(saveShakes)
                 }
             }.padding(.horizontal,22).padding(.vertical,14)
@@ -861,8 +1216,9 @@ private struct ResourceInspector: View {
         }
         .onChange(of:baseURL) { _ in importedOpenAPI = nil; connectionChanged() }
         .onChange(of:token) { _ in connectionChanged() }
+        .task { loadStructure() }
         .task(id:connectionEpoch) {
-            guard supportsModels,validConnection,model.online else { return }
+            guard supportsModels,modelListOperation == nil,validConnection,model.online else { return }
             if connectionEpoch != 0 { try? await Task.sleep(nanoseconds:750_000_000) }
             if !Task.isCancelled { fetchModels() }
         }
@@ -871,9 +1227,9 @@ private struct ResourceInspector: View {
         let authorized = saved["access"] as? String == "localAgents"
         let needsRecovery = saved["accessNeedsRecovery"] as? Bool == true
         let unavailable = saved["access"] as? String == "unavailable"
-        let state = needsRecovery ? "凭证暂不可用" : unavailable ? "暂不可用" : requiresCredential ? "待保存 API Key" : authorized ? "本机 Agent 已授权" : "未开启直接调用"
+        let state = needsRecovery ? L("凭证暂不可用") : unavailable ? L("暂不可用") : requiresCredential ? L("待保存 API Key") : authorized ? L("本机 Agent 已授权") : L("未开启直接调用")
         return VStack(alignment:.leading,spacing:10) {
-            Text("授权").font(.keyportSection).foregroundStyle(.ink)
+            Text(L("授权")).font(.keyportSection).foregroundStyle(.ink)
             HStack {
                 Label(state,systemImage:needsRecovery ? "key" : authorized ? "checkmark.shield" : "lock.shield")
                     .font(.callout)
@@ -881,28 +1237,33 @@ private struct ResourceInspector: View {
                     .contentTransition(.opacity)
                 Spacer()
                 if authorized || needsRecovery {
-                    Button("撤销授权") {
+                    Button(L("撤销授权")) {
                         model.send(["action":"access","uri":uri,"enabled":false])
                     }.buttonStyle(.keyportDanger)
                     .transition(.swap(reduced:reduceMotion,scale:0.9))
                 }
                 let canAuthorizeWithoutKey = !hasCredential && !requiresCredential && saved["lockedAuthorizationRevision"] != nil
-                Button("设置授权范围") {
+                Button(L("设置授权范围")) {
                     withKeyPortAnimation(KeyPortMotion.page,reduced:reduceMotion) { editingAccess = true }
                 }
                     .buttonStyle(.keyport)
                     .disabled((unavailable && !canAuthorizeWithoutKey) || requiresCredential || hasChanges)
             }
             if let limit = (saved["localAccessSettings"] as? Object)?["tokenLimit"] as? Int {
-                Text("累计上限 \(limit.formatted()) Token").font(.caption).foregroundStyle(.inkSoft).monospacedDigit()
+                Text(L("累计上限 %@ Token",limit.formatted())).font(.caption).foregroundStyle(.inkSoft).monospacedDigit()
+            }
+            if authorized {
+                let daily = (saved["localAccessSettings"] as? Object)?["dailyLimit"] as? Int
+                Text(daily.map { L("每日上限 %@ 次",$0.formatted()) } ?? L("每日次数不限"))
+                    .font(.caption).foregroundStyle(.inkSoft).monospacedDigit()
             }
             HStack {
                 if hasCredential && resource["provider"] as? String != "vidu" {
-                    Button("复用凭证",action:share).buttonStyle(.keyport).disabled(hasChanges)
+                    Button(L("复用凭证"),action:share).buttonStyle(.keyport).disabled(hasChanges)
                 }
-                Button("导出配置…",action:export).buttonStyle(.keyport).disabled(hasChanges || !model.online)
+                Button(L("导出配置…"),action:export).buttonStyle(.keyport).disabled(hasChanges || !model.online)
                 if let docs = resource["docs"] as? String, let url = URL(string:docs), url.scheme == "https" {
-                    Link("接口文档",destination:url).foregroundStyle(.signalText)
+                    Link(L("接口文档"),destination:url).foregroundStyle(.signalText)
                 }
             }
         }.disabled(saving)
@@ -928,17 +1289,30 @@ private struct ResourceInspector: View {
         message["configurationRevision"] = resource["configurationRevision"]
         return message
     }
+    private func loadStructure() {
+        guard described == nil, !readingStructure else { return }
+        readingStructure = true
+        model.request(["action":"describe","uri":uri]) { result in
+            readingStructure = false
+            if case .success(let answer) = result { described = answer }
+            // Manifest 渠道的模型列表由它声明的只读操作读取；打开编辑栏时读一次。
+            if modelListOperation != nil, models == nil { fetchModels() }
+        }
+    }
     private func fetchModels() {
-        guard !testing, !saving, validConnection else { return }
+        guard !testing, !saving, validConnection, !modelListBlocked else { return }
         let id = UUID()
         probeID = id
         testing = true
         problem = ""
-        model.request(connectionMessage("testConnection")) { result in
+        // Manifest 渠道读取它声明的只读模型列表操作；内置渠道随连接测试一起返回。
+        let message: Object = modelListOperation != nil ? ["action":"modelList","uri":uri] : connectionMessage("testConnection")
+        model.request(message) { result in
             guard probeID == id else { return }
             testing = false
             switch result {
-            case .success(let answer): models = answer["models"] as? [String]
+            case .success(let answer):
+                models = answer["models"] as? [String]
             case .failure(let error):
                 problem = failure(error)["error"] as? String ?? "无法读取模型列表"
                 if (error as? Failure)?.code == "upstream_auth" { credentialFocused = true }
@@ -955,19 +1329,40 @@ private struct ResourceInspector: View {
         return message
     }
     private func save() {
-        var message = credentialEditMessage()
         if needsReplacementAuthorization {
             withKeyPortAnimation(KeyPortMotion.page,reduced:reduceMotion) { replacingCredential = true }
             return
         }
+        var message = credentialEditMessage()
         message.removeValue(forKey:"lockedAuthorizationRevision")
         saving = true
         problem = ""
-        model.send(message) { ok in
+        let finished: (Bool) -> Void = { ok in
             saving = false
             if ok { close(true) }
             else { problem = model.note; saveShakes += 1 }
         }
+        // 取消勾选的模型单独保存；名单独立于资源记录，不影响凭证和授权。
+        let applyExclusions: () -> Void = {
+            model.request(["action":"modelExclusions","uri":uri,"models":self.pendingExclusions]) { result in
+                switch result {
+                case .success(let answer):
+                    // 目录里的名单立即更新，重新打开编辑页时保持取消勾选。
+                    if let index = model.catalog.firstIndex(where: { $0["uri"] as? String == uri }) {
+                        model.catalog[index]["excludedModels"] = answer["excludedModels"] as? [String] ?? []
+                    }
+                    model.refresh()
+                    finished(true)
+                case .failure(let error):
+                    saving = false
+                    problem = failure(error)["error"] as? String ?? "保存失败"
+                    saveShakes += 1
+                }
+            }
+        }
+        if !exclusionsChanged { model.send(message,done:finished); return }
+        if !hasChanges { applyExclusions(); return }
+        model.send(message) { ok in if ok { applyExclusions() } else { finished(false) } }
     }
 }
 
@@ -995,6 +1390,7 @@ private struct ResourceImportPreview: Identifiable {
     @ObservedObject var model: Model
     @ObservedObject private var settings = DesktopSettings.shared
     @ObservedObject private var updates = KeyPortUpdates.shared
+    @ObservedObject private var locale = KeyPortLocale.shared
     @AppStorage("keyportPage") private var tab = "资源"
     @AppStorage("keyportSelectedResource") private var selectedResource = ""
     @State var provider = "custom"
@@ -1080,10 +1476,10 @@ private struct ResourceImportPreview: Identifiable {
                     ScrollView {
                         VStack(alignment:.leading,spacing:16) {
                             if !model.note.isEmpty {
-                                feedback(model.note,success:nil).transition(.drop(reduced:reduceMotion))
+                                feedback(L(model.note),success:nil).transition(.drop(reduced:reduceMotion))
                             }
                             if let resourceTransferStatus {
-                                KeyPortWaitingLabel(resourceTransferStatus).font(.callout).foregroundStyle(.inkSoft)
+                                KeyPortWaitingLabel(L(resourceTransferStatus)).font(.callout).foregroundStyle(.inkSoft)
                                     .transition(.drop(reduced:reduceMotion))
                             }
                             // 两页叠放，切换瞬间不会上下堆叠把页面撑高。
@@ -1143,7 +1539,7 @@ private struct ResourceImportPreview: Identifiable {
                         } export: {
                             exportResourceArchive(uris:[item.uri])
                         }
-                        .id(item.uri)
+                        .id(item.uri + "/" + roomID)
                         .frame(width:editorWidth)
                         .frame(maxHeight:.infinity)
                         .keyportRaised(radius:0)
@@ -1154,11 +1550,12 @@ private struct ResourceImportPreview: Identifiable {
                         .allowsHitTesting(resourceEditorVisible)
                         .accessibilityHidden(!resourceEditorVisible)
                         .accessibilityElement(children:.contain)
-                        .accessibilityLabel("编辑资源")
+                        .accessibilityLabel(L("编辑资源"))
                         .transition(reduceMotion ? .opacity : .offset(x:editorWidth + 40))
                     }
                     if creatingResource {
                         createPanel
+                            .id(roomID)
                             .frame(width:createWidth)
                             .keyportRaised(radius:0)
                             .frame(maxWidth:.infinity,alignment:.trailing)
@@ -1211,9 +1608,9 @@ private struct ResourceImportPreview: Identifiable {
         .sheet(item:$resourceImportPreview) { preview in
             resourceArchiveSheet(preview)
         }
-        .confirmationDialog("删除资源",isPresented:$retireVisible,titleVisibility:.visible) {
-            Button("删除",role:.destructive,action:removeResource)
-            Button("取消",role:.cancel) {}
+        .confirmationDialog(L("删除资源"),isPresented:$retireVisible,titleVisibility:.visible) {
+            Button(L("删除"),role:.destructive,action:removeResource)
+            Button(L("取消"),role:.cancel) {}
         } message: {
             Text("删除后，引用此资源的 Agent 将无法继续调用。")
         }
@@ -1236,7 +1633,7 @@ private struct ResourceImportPreview: Identifiable {
     private var panelOpen: Bool { resourceEditorVisible || creatingResource }
     /// 浅色房间的编号。SwiftUI 只在明暗变化时重新解析动态颜色，同为浅色的两间房互换时不会重画，
     /// 所以界面按这个编号重建。Content 自己的状态在重建范围之外，不会丢。
-    private var roomID: String { settings.lightTheme.rawValue }
+    private var roomID: String { settings.lightTheme.rawValue + "/" + locale.language.rawValue }
     /// 当前是第几间房，按侧栏的页面顺序。
     private var roomIndex: Int {
         (libraryPages + managementPages).firstIndex { $0.0 == tab } ?? 0
@@ -1306,7 +1703,7 @@ private struct ResourceImportPreview: Identifiable {
                 VStack(alignment:.leading,spacing:5) {
                     HStack(spacing:6) {
                         GatewayLamp(phase:model.connectingGateway ? .connecting : model.online ? .online : .offline)
-                        Text(model.status).font(.caption).foregroundStyle(.inkSoft)
+                        Text(L(model.status)).font(.caption).foregroundStyle(.inkSoft)
                             .contentTransition(.opacity)
                             .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:model.status)
                     }
@@ -1314,14 +1711,14 @@ private struct ResourceImportPreview: Identifiable {
                         .padding(.leading,20)
                 }
                 if !model.online && model.gatewayRegistration == .requiresApproval {
-                    Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
+                    Button(L("打开登录项设置")) { SMAppService.openSystemSettingsLoginItems() }
                         .buttonStyle(KeyPortButtonStyle(compact:true)).font(.caption)
                         .transition(.reveal(reduced:reduceMotion))
                 }
                 if tab != "设置" && (updates.availableVersion != nil || updates.installing || updates.showDownloadFeedback) {
                     HStack(spacing:0) {
                         if updates.showDownloadFeedback && !updates.installing {
-                            Text(updates.message).font(.caption).foregroundStyle(.inkSoft)
+                            Text(L(updates.message)).font(.caption).foregroundStyle(.inkSoft)
                                 .transition(.opacity)
                         }
                         Spacer(minLength:0)
@@ -1358,7 +1755,7 @@ private struct ResourceImportPreview: Identifiable {
                                 .foregroundStyle(selected ? Color.signalText : Color.inkSoft)
                                 .frame(width:18)
                                 .accessibilityHidden(true)
-                            Text(name)
+                            Text(L(name))
                                 .font(.system(size:13,weight:.medium))
                                 .foregroundStyle(selected ? Color.ink : Color.inkSoft)
                         }
@@ -1367,7 +1764,7 @@ private struct ResourceImportPreview: Identifiable {
                     }
                     .buttonStyle(KeyPortNavigationStyle(selected:selected))
                     .keyportSelectionFrame(name,in:space)
-                    .accessibilityLabel(name)
+                    .accessibilityLabel(L(name))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -1375,7 +1772,7 @@ private struct ResourceImportPreview: Identifiable {
         .frame(maxWidth:.infinity,alignment:.leading)
     }
 
-    private var pageTitle: String { tab == "资源" ? "API 资源" : tab }
+    private var pageTitle: String { tab == "资源" ? L("API 资源") : L(tab) }
 
     var pageHeader: some View {
         HStack(alignment:.center,spacing:14) {
@@ -1408,16 +1805,16 @@ private struct ResourceImportPreview: Identifiable {
         if tab == "资源" {
             HStack(spacing:10) {
                 Menu {
-                    Button("导入配置…") { importingResourceArchive = true }
-                    Button("导出全部资源…") { exportResourceArchive() }
+                    Button(L("导入配置…")) { importingResourceArchive = true }
+                    Button(L("导出全部资源…")) { exportResourceArchive() }
                 } label: {
-                    Label("配置",systemImage:"arrow.up.arrow.down")
+                    Label(L("配置"),systemImage:"arrow.up.arrow.down")
                 }
                 .menuStyle(.button).buttonStyle(KeyPortButtonStyle()).fixedSize()
                 .disabled(!model.online || resourceTransferStatus != nil)
                 Button { showCreate(true) } label: {
-                    HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text("新建资源") }
-                }.buttonStyle(.keyportPrimary).accessibilityLabel("新建 API 资源")
+                    HStack(spacing:6) { ActionIcon("plus",fallback:"plus"); Text(L("新建资源")) }
+                }.buttonStyle(.keyportPrimary).accessibilityLabel(L("新建 API 资源"))
                     .disabled(!model.online)
             }
         } else if tab == "生成状态与资产" {
@@ -1430,11 +1827,11 @@ private struct ResourceImportPreview: Identifiable {
                         HStack(spacing:6) {
                             SwapIcon(name:archived ? "chevron.left" : "archivebox").frame(width:14)
                                 .accessibilityHidden(true)
-                            ReservedText(archived ? "返回记录" : "已归档",reserve:["返回记录","已归档"])
+                            ReservedText(archived ? L("返回记录") : L("已归档"),reserve:[L("返回记录"),L("已归档")])
                         }
                     }
                     .buttonStyle(KeyPortButtonStyle())
-                    .accessibilityLabel(archived ? "返回记录" : "已归档")
+                    .accessibilityLabel(archived ? L("返回记录") : L("已归档"))
                     .transition(.swap(reduced:reduceMotion,scale:0.9))
                 }
                 let feedback = model.generationManualRefresh
@@ -1451,16 +1848,16 @@ private struct ResourceImportPreview: Identifiable {
                                     .transition(.swap(reduced:reduceMotion,scale:0.5))
                             }
                         }.frame(width:14,height:14).accessibilityHidden(true)
-                        ReservedText(feedback.rawValue,reserve:["刷新","刷新中","已刷新"])
+                        ReservedText(L(feedback.rawValue),reserve:[L("刷新"),L("刷新中"),L("已刷新")])
                     }
                     .animation(KeyPortMotion.resolve(feedback == .refreshed ? KeyPortMotion.settle : KeyPortMotion.swap,
                                                      reduced:reduceMotion),value:feedback)
                 }
                 .buttonStyle(KeyPortButtonStyle())
                 .keyboardShortcut("r",modifiers:.command)
-                .accessibilityLabel("刷新调用记录")
-                .accessibilityValue(feedback == .idle ? "" : feedback.rawValue)
-                .help("立即刷新调用记录（⌘R）")
+                .accessibilityLabel(L("刷新调用记录"))
+                .accessibilityValue(feedback == .idle ? "" : L(feedback.rawValue))
+                .help(L("立即刷新调用记录（⌘R）"))
                 .disabled(feedback == .refreshing)
             }
             .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:model.hasArchivedGenerationCalls)
@@ -1538,7 +1935,7 @@ private struct ResourceImportPreview: Identifiable {
 
     private func resourceArchiveSheet(_ preview: ResourceImportPreview) -> some View {
         VStack(alignment:.leading,spacing:14) {
-            Text("导入资源配置").font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+            Text(L("导入资源配置")).font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
             Text("将保留文件中的资源链接。需要凭证的资源可在导入后填写本机 API Key。")
                 .font(.callout).foregroundStyle(.inkSoft)
             ScrollView {
@@ -1549,11 +1946,11 @@ private struct ResourceImportPreview: Identifiable {
                             let uri = row["uri"] as? String ?? ""
                             let name = row["name"] as? String ?? ""
                             HStack {
-                                Text(!name.isEmpty ? name : uri.isEmpty ? "第 \(index + 1) 项" : uri).foregroundStyle(.ink)
+                                Text(!name.isEmpty ? name : uri.isEmpty ? L("第 %d 项",index + 1) : uri).foregroundStyle(.ink)
                                 Spacer()
-                                if row["status"] as? String == "existing" { Text("标识已使用，跳过").foregroundStyle(.inkSoft) }
+                                if row["status"] as? String == "existing" { Text(L("标识已使用，跳过")).foregroundStyle(.inkSoft) }
                                 else if let problem = row["reason"] as? String { Text(problem).foregroundStyle(.inkSoft) }
-                                else if row["requiresKey"] as? Bool == true { Text("待保存 API Key").foregroundStyle(.inkSoft) }
+                                else if row["requiresKey"] as? Bool == true { Text(L("待保存 API Key")).foregroundStyle(.inkSoft) }
                             }.font(.callout).padding(.horizontal,12).padding(.vertical,9)
                                 .overlay(alignment:.top) { if index > 0 { KeyPortDivider(inset:12) } }
                         }
@@ -1562,8 +1959,8 @@ private struct ResourceImportPreview: Identifiable {
             }
             HStack {
                 Spacer()
-                Button("取消",role:.cancel) { resourceImportPreview = nil }.buttonStyle(.keyport).keyboardShortcut(.cancelAction)
-                Button("导入 \(preview.ready) 条资源") {
+                Button(L("取消"),role:.cancel) { resourceImportPreview = nil }.buttonStyle(.keyport).keyboardShortcut(.cancelAction)
+                Button(L("导入 %d 条资源",preview.ready)) {
                     resourceImportPreview = nil
                     resourceTransferStatus = "正在导入资源…"
                     model.request(["action":"importResourceArchive","archive":preview.archive]) { result in
@@ -1599,7 +1996,7 @@ private struct ResourceImportPreview: Identifiable {
                     if model.online || model.connectingGateway {
                         KeyPortDotSpinner(size:20)
                     }
-                    Text(model.online ? "正在读取资源…" : model.status).foregroundStyle(.inkSoft)
+                    Text(model.online ? L("正在读取资源…") : L(model.status)).foregroundStyle(.inkSoft)
                         .contentTransition(.opacity)
                 }.padding(.vertical,12)
                 .transition(.opacity)
@@ -1612,16 +2009,16 @@ private struct ResourceImportPreview: Identifiable {
                                  inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { value in
                     resourceAccess = value
                 } content: { value, _ in
-                    Text(value).font(.system(size:12,weight:.medium))
+                    Text(L(value)).font(.system(size:12,weight:.medium))
                 }
                 .keyportTrack()
                 .accessibilityElement(children:.contain)
-                .accessibilityLabel("授权筛选")
+                .accessibilityLabel(L("授权筛选"))
                 Spacer()
-                SearchField(title:"搜索资源、地址或操作",text:$query).frame(maxWidth:235)
+                SearchField(title:L("搜索资源、地址或操作"),text:$query).frame(maxWidth:235)
             }
             if rows.isEmpty {
-                emptyState(filter.isEmpty ? "暂无资源" : "没有匹配的资源",
+                emptyState(filter.isEmpty ? L("暂无资源") : L("没有匹配的资源"),
                            filter.isEmpty ? "添加一个服务后，即可复制它的资源链接。" : "试试资源标识或服务域名。")
                     .transition(.opacity)
             } else {
@@ -1649,8 +2046,8 @@ private struct ResourceImportPreview: Identifiable {
 
     /// 撤销删除横幅：底边一道细光燃尽，到期自动收起。
     private func undoBanner(_ removal: (uri:String, since:Date, until:Date)) -> some View {
-        KeyPortBanner("已删除资源",tone:.success) {
-            Button("撤销") {
+        KeyPortBanner(L("已删除资源"),tone:.success) {
+            Button(L("撤销")) {
                 model.send(["action":"restoreRetiredResource","uri":removal.uri]) { ok in
                     guard ok else { return }
                     withKeyPortAnimation(KeyPortMotion.reveal,reduced:reduceMotion) { self.undoRemoval = nil }
@@ -1684,9 +2081,9 @@ private struct ResourceImportPreview: Identifiable {
         }
         return VStack(alignment:.leading,spacing:15) {
             agentImportEntry
-            SearchField(title:"搜索品牌或 API 域名",text:$catalogQuery)
-            providerChoice("自定义 API",icon:nil,id:"custom")
-            if visible.isEmpty { Text("暂无匹配服务商").foregroundStyle(.inkSoft).font(.callout) }
+            SearchField(title:L("搜索品牌或 API 域名"),text:$catalogQuery)
+            providerChoice(L("自定义 API"),icon:nil,id:"custom")
+            if visible.isEmpty { Text(L("暂无匹配服务商")).foregroundStyle(.inkSoft).font(.callout) }
             LazyVGrid(columns:[GridItem(.adaptive(minimum:160),spacing:8)],spacing:8) {
                 ForEach(visible) { preset in
                     providerChoice(preset.name,icon:preset.icon,id:preset.id)
@@ -1707,7 +2104,7 @@ private struct ResourceImportPreview: Identifiable {
                     .keyportWell(radius:KeyPortShape.medium-1,fill:KeyPortColor.wash)
                     .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:4) {
-                    Text("让 Agent 接入").font(.callout.weight(.semibold)).foregroundStyle(.ink)
+                    Text(L("让 Agent 接入")).font(.callout.weight(.semibold)).foregroundStyle(.ink)
                     Text("给一个文档链接或服务商名称，Agent 会把接口配置好。")
                         .font(.caption).foregroundStyle(.inkSoft).fixedSize(horizontal:false,vertical:true)
                 }
@@ -1717,8 +2114,8 @@ private struct ResourceImportPreview: Identifiable {
             }.padding(.vertical,5).frame(maxWidth:.infinity,alignment:.leading)
         }
         .buttonStyle(KeyPortButtonStyle(selected:true))
-        .accessibilityLabel("让 Agent 接入")
-        .accessibilityHint("打开窗口并生成可复制的接入提示词")
+        .accessibilityLabel(L("让 Agent 接入"))
+        .accessibilityHint(L("打开窗口并生成可复制的接入提示词"))
     }
 
     private func providerChoice(_ name: String,icon: String?,id: String) -> some View {
@@ -1757,21 +2154,21 @@ private struct ResourceImportPreview: Identifiable {
                         clearTest()
                     } label: { Image(systemName:"chevron.left").font(.system(size:12,weight:.semibold)) }
                         .buttonStyle(KeyPortButtonStyle(kind:.quiet))
-                        .accessibilityLabel("选择服务商")
+                        .accessibilityLabel(L("选择服务商"))
                         .transition(.swap(reduced:reduceMotion,scale:0.8))
                 }
-                Text("新建资源").font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+                Text(L("新建资源")).font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { showCreate(false) } label: { ActionIcon("x",fallback:"xmark") }
                     .buttonStyle(KeyPortButtonStyle(kind:.quiet))
                     .keyboardShortcut(.cancelAction)
-                    .accessibilityLabel("关闭新建资源").disabled(saving)
+                    .accessibilityLabel(L("关闭新建资源")).disabled(saving)
             }.padding(.horizontal,22).padding(.vertical,17)
             KeyPortDivider()
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     if copiedResourcePrompt {
-                        KeyPortBanner("已复制提示词，粘贴到你的 Agent 对话。",tone:.success)
+                        KeyPortBanner(L("已复制提示词，粘贴到你的 Agent 对话。"),tone:.success)
                             .transition(.drop(reduced:reduceMotion))
                     }
                     // 两层叠放：服务商列表在左，表单在右，换层时横向推入。
@@ -1789,19 +2186,19 @@ private struct ResourceImportPreview: Identifiable {
                 VStack(spacing:0) {
                     KeyPortDivider()
                     HStack(spacing:9) {
-                        Button("取消") { showCreate(false) }.buttonStyle(.keyport).disabled(saving)
+                        Button(L("取消")) { showCreate(false) }.buttonStyle(.keyport).disabled(saving)
                         Spacer(minLength:4)
                         if offersTest {
                             Button(action:testResource) {
-                                KeyPortWaitingLabel(testing ? "测试中…" : "测试连接",waiting:testing,reserve:["测试中…","测试连接"])
+                                KeyPortWaitingLabel(testing ? L("测试中…") : L("测试连接"),waiting:testing,reserve:[L("测试中…"),L("测试连接")])
                             }
                                 .buttonStyle(.keyport)
                                 .disabled(!canSave || testing)
                                 .keyportShake(testShakes)
                         }
                         Button(action:saveResource) {
-                            KeyPortWaitingLabel(saving ? "正在保存…" : (localAccess ? "保存并授权" : "保存资源"),waiting:saving,
-                                                reserve:["正在保存…","保存并授权","保存资源"])
+                            KeyPortWaitingLabel(saving ? L("正在保存…") : (localAccess ? L("保存并授权") : L("保存资源")),waiting:saving,
+                                                reserve:[L("正在保存…"),L("保存并授权"),L("保存资源")])
                         }
                             .buttonStyle(.keyportPrimary).disabled(!canSave)
                             .keyportShake(saveShakes)
@@ -1866,7 +2263,7 @@ private struct ResourceImportPreview: Identifiable {
                     .lineLimit(1).textSelection(.enabled)
                 Text(address).font(.caption).foregroundStyle(.inkSoft).lineLimit(1).truncationMode(.middle)
                 if let result = rowTest[uri] {
-                    KeyPortStatusLine(result.text,tone:result.tone,waiting:testingRows.contains(uri))
+                    KeyPortStatusLine(L(result.text),tone:result.tone,waiting:testingRows.contains(uri))
                         .font(.caption)
                         .keyportShake(result.shakes)
                         .transition(.reveal(reduced:reduceMotion))
@@ -1874,7 +2271,7 @@ private struct ResourceImportPreview: Identifiable {
             }
             Spacer(minLength:8)
             if uri == demoURI || needsRecovery || unavailable || access {
-                resourceBadge(uri == demoURI ? "演示资源" : needsRecovery ? "凭证暂不可用" : unavailable ? "暂不可用" : "已授权",
+                resourceBadge(uri == demoURI ? L("演示资源") : needsRecovery ? L("凭证暂不可用") : unavailable ? L("暂不可用") : L("已授权"),
                               symbol:needsRecovery ? "key" : unavailable ? "exclamationmark.circle" : "checkmark.shield",
                               tone:access ? nil : needsRecovery || unavailable ? .pending : .info)
                     .transition(.swap(reduced:reduceMotion,scale:0.9))
@@ -1887,23 +2284,23 @@ private struct ResourceImportPreview: Identifiable {
                 ViewThatFits(in:.horizontal) {
                     HStack(spacing:5) {
                         copyIcon(copied)
-                        ReservedText(copied ? "已复制" : "复制引用",reserve:["复制引用","已复制"])
+                        ReservedText(copied ? L("已复制") : L("复制引用"),reserve:[L("复制引用"),L("已复制")])
                             .font(.caption.weight(.medium))
                     }
                     copyIcon(copied)
                 }
             }.buttonStyle(KeyPortButtonStyle(selected:copied))
-                .help(copied ? "已复制" : "复制资源引用").accessibilityLabel("复制资源引用")
+                .help(copied ? L("已复制") : L("复制资源引用")).accessibilityLabel(L("复制资源引用"))
             if uri != demoURI {
                 Button { setResourceEditor(CatalogEntry(uri:uri,value:resource)) } label: {
                     ActionIcon("pencil",fallback:"pencil")
                 }.buttonStyle(KeyPortButtonStyle(kind:.quiet,selected:selected && resourceEditorVisible))
-                    .help("编辑资源").accessibilityLabel("编辑 " + name)
+                    .help(L("编辑资源")).accessibilityLabel(L("编辑 %@",name))
             }
             Button { actionMenuURI = uri } label: {
                     ActionIcon("ellipsis",fallback:"ellipsis.circle")
                 }.buttonStyle(KeyPortButtonStyle(kind:.quiet,selected:actionMenuURI == uri))
-                    .help("更多操作").accessibilityLabel("资源选项 " + name)
+                    .help(L("更多操作")).accessibilityLabel(L("资源选项 %@",name))
                     .popover(isPresented:Binding(get:{ actionMenuURI == uri },set:{ if !$0 { actionMenuURI = "" } }),
                              arrowEdge:.bottom) {
                         resourceActions(uri)
@@ -1981,7 +2378,7 @@ private struct ResourceImportPreview: Identifiable {
     }
     func resourceActions(_ uri: String) -> some View {
         VStack(alignment:.leading,spacing:1) {
-            if uri != demoURI { quickAction("测试连接",symbol:"bolt.horizontal.circle") {
+            if uri != demoURI { quickAction(L("测试连接"),symbol:"bolt.horizontal.circle") {
                 guard testingRows.insert(uri).inserted else { return }
                 let shakes = rowTest[uri]?.shakes ?? 0
                 rowTest[uri] = RowTest(text:"正在测试连接…",shakes:shakes)
@@ -1997,9 +2394,9 @@ private struct ResourceImportPreview: Identifiable {
                 }
             }.disabled(testingRows.contains(uri))
             }
-            quickAction("查询用量",symbol:"chart.bar") { showUsage(uri) }
+            quickAction(L("查询用量"),symbol:"chart.bar") { showUsage(uri) }
             KeyPortDivider().padding(.vertical,3)
-            quickAction("删除",symbol:"trash",color:KeyPortColor.cinnabar) { retiringURI = uri; retireVisible = true }
+            quickAction(L("删除"),symbol:"trash",color:KeyPortColor.cinnabar) { retiringURI = uri; retireVisible = true }
         }.padding(6).frame(width:164)
     }
     func quickAction(_ label: String, symbol: String, color: Color = KeyPortColor.ink, action: @escaping () -> Void) -> some View {
@@ -2053,7 +2450,7 @@ private struct ResourceImportPreview: Identifiable {
                     } else {
                         if let preset = ProviderCatalog.provider(provider) {
                             if preset.endpoints.count > 1 {
-                                formField("服务区域") {
+                                formField(L("服务区域")) {
                                     KeyPortChoiceRow(values:preset.endpoints.map(\.id),selection:endpointID,spacing:6) { id in
                                         endpointID = id
                                         secret = ""
@@ -2071,7 +2468,7 @@ private struct ResourceImportPreview: Identifiable {
                                     Spacer(minLength:0)
                                     if let url = URL(string:endpoint.documentation) {
                                         Link(destination:url) { ActionIcon("book-open",fallback:"book") }
-                                            .help("打开 API 文档").accessibilityLabel("打开 API 文档")
+                                            .help(L("打开 API 文档")).accessibilityLabel(L("打开 API 文档"))
                                     }
                                 }
                             }
@@ -2081,7 +2478,7 @@ private struct ResourceImportPreview: Identifiable {
                         }
                         if provider != "quickchart" {
                             AdvancedSection(expanded:$advanced) {
-                                TextField("资源标识",text:$slug).textFieldStyle(.roundedBorder)
+                                TextField(L("资源标识"),text:$slug).textFieldStyle(.roundedBorder)
                             }
                         }
                     }
@@ -2089,22 +2486,22 @@ private struct ResourceImportPreview: Identifiable {
             }
             panel {
                 VStack(alignment:.leading,spacing:5) {
-                    Toggle("允许此 Mac 当前账户的 Agent 直接调用",isOn:$localAccess)
+                    Toggle(L("允许此 Mac 当前账户的 Agent 直接调用"),isOn:$localAccess)
                         .font(.system(size:13,weight:.semibold)).foregroundStyle(.ink)
                     Text(importScope).font(.caption).foregroundStyle(.inkSoft).fixedSize(horizontal:false,vertical:true)
                         .contentTransition(.opacity)
                         .animation(KeyPortMotion.resolve(KeyPortMotion.swap,reduced:reduceMotion),value:importScope)
                     if provider == "vidu" && localAccess {
-                        Toggle("已核价，允许提交一次不超过 1 美元的视频",isOn:$importQuote)
+                        Toggle(L("已核价，允许提交一次不超过 1 美元的视频"),isOn:$importQuote)
                     }
                 }
             }
             if let testFeedback {
-                KeyPortBanner(testFeedback.text,tone:testFeedback.tone).transition(.reveal(reduced:reduceMotion))
+                KeyPortBanner(L(testFeedback.text),tone:testFeedback.tone).transition(.reveal(reduced:reduceMotion))
             }
             if let testModels {
                 VStack(alignment:.leading,spacing:8) {
-                    Text("模型列表 · \(testModels.count) 个").font(.keyportHeadline).foregroundStyle(.ink)
+                    Text(L("模型列表 · %d 个",testModels.count)).font(.keyportHeadline).foregroundStyle(.ink)
                     DiscoveredModels(models:testModels)
                 }.transition(.reveal(reduced:reduceMotion))
             }
@@ -2213,16 +2610,16 @@ private struct ResourceImportPreview: Identifiable {
 
     var approvals: some View {
         VStack(alignment:.leading,spacing:12) {
-            if model.pending.isEmpty && model.grants.isEmpty { emptyState("暂无待批请求","按请求授权的调用会出现在这里。") }
+            if model.pending.isEmpty && model.grants.isEmpty { emptyState(L("暂无待批请求"),"按请求授权的调用会出现在这里。") }
             ForEach(model.pending.indices,id:\.self) { index in
                 let request = model.pending[index], id = request["id"] as? String ?? ""
                 let running = grantOperations.contains(id)
                 panel {
                     VStack(alignment:.leading,spacing:9) {
-                        Text("等待批准").font(.caption).foregroundStyle(.inkSoft)
+                        Text(L("等待批准")).font(.caption).foregroundStyle(.inkSoft)
                         grantInfo(request)
                         if request["operation"] as? String == "createVideo" {
-                            Toggle("本次生成预计不超过 1 美元",isOn:$quote)
+                            Toggle(L("本次生成预计不超过 1 美元"),isOn:$quote)
                             Text("Vidu Q1 · 5 秒 · 1080p · 唯一一次提交").font(.caption).foregroundStyle(.inkSoft)
                         }
                         HStack {
@@ -2230,20 +2627,20 @@ private struct ResourceImportPreview: Identifiable {
                                 performGrantAction("approve",id:id,quoteConfirmed:quote)
                                 quote = false
                             } label: {
-                                KeyPortWaitingLabel(running ? "正在处理…" : "批准此请求",waiting:running)
+                                KeyPortWaitingLabel(running ? L("正在处理…") : L("批准此请求"),waiting:running)
                             }.buttonStyle(.keyportPrimary)
                             if request["kind"] as? String == "invoke",
                                ["chat","chatStream"].contains(request["operation"] as? String ?? ""),
                                let uri = request["uri"] as? String,
                                let resource = model.catalog.first(where:{ $0["uri"] as? String == uri }) {
-                                Button("允许，但规定用量范围") {
+                                Button(L("允许，但规定用量范围")) {
                                     var value = resource
                                     value["pendingID"] = id
                                     value["requestedOperation"] = request["operation"]
                                     limitedApproval = CatalogEntry(uri:uri,value:value)
                                 }
                             }
-                            Button("拒绝") { model.send(["action":"reject","id":id]) }
+                            Button(L("拒绝")) { model.send(["action":"reject","id":id]) }
                         }.disabled(running)
                     }
                 }
@@ -2254,17 +2651,17 @@ private struct ResourceImportPreview: Identifiable {
                 let recovery = grant["operation"] as? String == "createVideo"
                 panel {
                     VStack(alignment:.leading,spacing:9) {
-                        Text("固定版本授权").font(.caption).foregroundStyle(.inkSoft)
+                        Text(L("固定版本授权")).font(.caption).foregroundStyle(.inkSoft)
                         grantInfo(grant)
                         if let outcome = grant["outcome"] as? Object { videoOutcome(outcome) }
                         HStack {
                             Button {
                                 performGrantAction(recovery ? "recover" : "run",id:id)
                             } label: {
-                                KeyPortWaitingLabel(running ? "正在处理…" : (recovery ? "仅查询原任务" : "执行此版本"),
+                                KeyPortWaitingLabel(running ? L("正在处理…") : (recovery ? L("仅查询原任务") : L("执行此版本")),
                                                    waiting:running)
                             }.disabled(running)
-                            Button("撤销授权") { model.send(["action":"revoke","id":id]) }
+                            Button(L("撤销授权")) { model.send(["action":"revoke","id":id]) }
                         }
                     }
                 }
@@ -2282,27 +2679,27 @@ private struct ResourceImportPreview: Identifiable {
     var history: some View {
         CallUsageDashboard(model:model,selectedURI:$usageURI,accent:accent,operationName:operationTitle,statusName:callStatus) { entry in
             AnyView(Menu {
-                Button("复制诊断") { copyDiagnostics(entry) }
+                Button(L("复制诊断")) { copyDiagnostics(entry) }
                 if let file = entry["file"] as? String {
-                    Button("打开产物") { NSWorkspace.shared.open(URL(fileURLWithPath:file)) }
+                    Button(L("打开产物")) { NSWorkspace.shared.open(URL(fileURLWithPath:file)) }
                 }
                 if let id = originalGrant(for:entry) {
-                    Button("查询原任务") { performGrantAction("recover",id:id) }.disabled(grantOperations.contains(id))
+                    Button(L("查询原任务")) { performGrantAction("recover",id:id) }.disabled(grantOperations.contains(id))
                 }
             } label: {
                 if let id = originalGrant(for:entry), grantOperations.contains(id) { KeyPortDotSpinner(size:14) }
                 else { Image(systemName:"ellipsis") }
-            }.menuIndicator(.hidden).fixedSize().accessibilityLabel("调用详情菜单"))
+            }.menuIndicator(.hidden).fixedSize().accessibilityLabel(L("调用详情菜单")))
         }
     }
 
     private func callStatus(_ entry: Object) -> String {
         switch entry["taskState"] as? String {
-        case "submitted": return "已提交"
-        case "created","queueing","processing": return "处理中"
-        case "success": return "已完成"
-        case "failed": return "失败"
-        default: return entry["status"] as? String ?? ""
+        case "submitted": return L("已提交")
+        case "created","queueing","processing": return L("处理中")
+        case "success": return L("已完成")
+        case "failed": return L("失败")
+        default: return L(entry["status"] as? String ?? "")
         }
     }
 
@@ -2327,21 +2724,21 @@ private struct ResourceImportPreview: Identifiable {
         }
         return VStack(alignment:.leading,spacing:14) {
             HStack {
-                Text("本机 Agent").font(.keyportSection).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+                Text(L("本机 Agent")).font(.keyportSection).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
                     model.detectAgents()
                 } label: {
                     ActionIcon("refresh-cw",fallback:"arrow.clockwise")
                 }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
-                    .accessibilityLabel("重新检测 Agent").help("重新检测 Agent")
+                    .accessibilityLabel(L("重新检测 Agent")).help(L("重新检测 Agent"))
                     .disabled(!model.syncing.isEmpty)
             }
             if detected.isEmpty {
                 if model.syncing.isEmpty {
-                    emptyState("暂未检测到可直接同步的 Agent","也可以将 KeyPort 的安装提示词发给你的 Agent。")
+                    emptyState(L("暂未检测到可直接同步的 Agent"),"也可以将 KeyPort 的安装提示词发给你的 Agent。")
                 } else {
-                    KeyPortWaitingLabel("正在检测本机 Agent…").font(.callout).foregroundStyle(.inkSoft)
+                    KeyPortWaitingLabel(L("正在检测本机 Agent…")).font(.callout).foregroundStyle(.inkSoft)
                 }
             }
             ForEach(detected,id:\.0) { agent, name in
@@ -2351,9 +2748,9 @@ private struct ResourceImportPreview: Identifiable {
                 HStack(spacing:12) {
                     Image(systemName:"terminal").font(.system(size:17)).foregroundStyle(accent)
                         .accessibilityHidden(true)
-                    Text("没找到你想接入的 Agent？").font(.subheadline.weight(.medium))
+                    Text(L("没找到你想接入的 Agent？")).font(.subheadline.weight(.medium))
                     Spacer()
-                    Button("安装提示词") {
+                    Button(L("安装提示词")) {
                         copiedAgentPrompt = false
                         showingAgentPrompt = true
                     }.buttonStyle(KeyPortButtonStyle())
@@ -2375,14 +2772,14 @@ private struct ResourceImportPreview: Identifiable {
                 VStack(alignment:.leading,spacing:4) {
                     Text(name).font(.headline)
                     if busy {
-                        Text("正在检查或同步…").font(.caption).foregroundStyle(.inkSoft)
+                        Text(L("正在检查或同步…")).font(.caption).foregroundStyle(.inkSoft)
                     } else if let status {
-                        if !status.detected { Text("客户端已移除").font(.caption).foregroundStyle(.inkSoft) }
+                        if !status.detected { Text(L("客户端已移除")).font(.caption).foregroundStyle(.inkSoft) }
                         Text([status.skillLabel,status.mcpLabel].compactMap { $0 }.joined(separator:" · "))
                             .font(.caption).foregroundStyle(.inkSoft)
                     }
                     if let note = model.agentNotes[agent] {
-                        Text(note).font(.caption).foregroundStyle(.inkSoft)
+                        Text(L(note)).font(.caption).foregroundStyle(.inkSoft)
                     }
                 }
                 Spacer()
@@ -2390,15 +2787,15 @@ private struct ResourceImportPreview: Identifiable {
                 if let status,
                    let path = status.skill == "conflict" ? status.target :
                     ["conflict","unavailable","disabled"].contains(status.mcp) ? status.configPath : nil {
-                    Button("查看配置") { revealAgentConfig(path) }.disabled(busy)
+                    Button(L("查看配置")) { revealAgentConfig(path) }.disabled(busy)
                 }
                 if canSync {
-                    Button(status?.skill == "outdated" ? "更新" : "同步") {
+                    Button(status?.skill == "outdated" ? L("更新") : L("同步")) {
                         model.integration("install",agent,mcpCanSync)
                     }.buttonStyle(KeyPortButtonStyle(selected:true)).disabled(busy)
                 }
                 if status?.canRemove == true {
-                    Button("卸载") { model.integration("remove",agent,true) }.disabled(busy)
+                    Button(L("卸载")) { model.integration("remove",agent,true) }.disabled(busy)
                 }
             }
         }
@@ -2407,20 +2804,20 @@ private struct ResourceImportPreview: Identifiable {
     private var agentPromptSheet: some View {
         let prompt = manualAgentPrompt
         return VStack(alignment:.leading,spacing:16) {
-            Text("接入其他 Agent").font(.title2.weight(.semibold))
+            Text(L("接入其他 Agent")).font(.title2.weight(.semibold))
             Text("把这段提示词发给同一台 Mac 上的 Agent。").foregroundStyle(.inkSoft)
             ScrollView {
                 Text(prompt).font(.callout).textSelection(.enabled)
                     .frame(maxWidth:.infinity,alignment:.leading).padding(14)
             }.keyportWell(radius:KeyPortShape.medium)
             HStack {
-                Button("关闭") { showingAgentPrompt = false }.keyboardShortcut(.cancelAction)
+                Button(L("关闭")) { showingAgentPrompt = false }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
                     copiedAgentPrompt = NSPasteboard.general.setString(prompt,forType:.string)
                 } label: {
-                    Label(copiedAgentPrompt ? "已复制提示词" : "复制安装提示词",
+                    Label(copiedAgentPrompt ? L("已复制提示词") : L("复制安装提示词"),
                           systemImage:copiedAgentPrompt ? "checkmark" : "doc.on.doc")
                 }.buttonStyle(.keyportPrimary)
             }
@@ -2506,28 +2903,28 @@ private struct ResourceImportPreview: Identifiable {
             credentialField
             AdvancedSection(expanded:$advanced) {
                 VStack(alignment:.leading,spacing:10) {
-                    TextField("显示名称（可选）",text:$displayName,prompt:Text((try? CustomEndpoint(origin).host) ?? "按域名生成"))
-                    TextField("资源标识（留空自动生成）",text:$slug)
+                    TextField(L("显示名称（可选）"),text:$displayName,prompt:Text((try? CustomEndpoint(origin).host) ?? L("按域名生成")))
+                    TextField(L("资源标识（留空自动生成）"),text:$slug)
                     if provider == "custom" {
-                        TextField("附加路径（可选）",text:$path)
-                        Button("导入 OpenAPI") { importingOpenAPI = true }
+                        TextField(L("附加路径（可选）"),text:$path)
+                        Button(L("导入 OpenAPI")) { importingOpenAPI = true }
                             .buttonStyle(.keyport)
                             .disabled((try? CustomEndpoint(origin)) == nil || !path.isEmpty)
                         if let openAPIPreview { OpenAPIPreview(value:openAPIPreview) }
-                        formField("操作定义（可选 JSON）") {
+                        formField(L("操作定义（可选 JSON）")) {
                             TextEditor(text:$customOperations).font(.system(.caption,design:.monospaced))
-                                .frame(minHeight:52).accessibilityLabel("操作定义 JSON")
+                                .frame(minHeight:52).accessibilityLabel(L("操作定义 JSON"))
                         }
                     }
-                    TextField("API 文档链接（可选）",text:$docs)
-                    let modes = [("bearer","Bearer Token"),("header","自定义请求头"),("query","查询参数")]
+                    TextField(L("API 文档链接（可选）"),text:$docs)
+                    let modes = [("bearer","Bearer Token"),("header",L("自定义请求头")),("query",L("查询参数"))]
                     KeyPortChoiceRow(values:modes.map(\.0),selection:authMode,spacing:6) { mode in
                         withKeyPortAnimation(KeyPortMotion.reveal,reduced:reduceMotion) { authMode = mode }
                     } content: { mode, _ in
                         Text(modes.first { $0.0 == mode }?.1 ?? mode)
                     }
                     if authMode != "bearer" {
-                        TextField(authMode == "query" ? "参数名称" : "请求头名称",text:$header,
+                        TextField(authMode == "query" ? L("参数名称") : L("请求头名称"),text:$header,
                                   prompt:Text(authMode == "query" ? "api_key" : "X-Api-Key"))
                             .transition(.reveal(reduced:reduceMotion))
                     }
@@ -2538,16 +2935,16 @@ private struct ResourceImportPreview: Identifiable {
     var credentialField: some View {
         Group {
             if sharesCredentialFrom.isEmpty {
-                formField(usesCustomURL(provider) ? "API Key（可选）" : "API Key") {
-                    SecureField("粘贴 API Key",text:$secret).textFieldStyle(.roundedBorder)
+                formField(usesCustomURL(provider) ? L("API Key（可选）") : "API Key") {
+                    SecureField(L("粘贴 API Key"),text:$secret).textFieldStyle(.roundedBorder)
                         .focused($connectionFocus,equals:.key)
                 }
             } else {
-                formField("凭证来源") {
+                formField(L("凭证来源")) {
                     HStack {
                         Text(sharesCredentialFrom).font(.keyportMono).foregroundStyle(.ink).textSelection(.enabled)
                         Spacer()
-                        Button("改用新 Token") { sharesCredentialFrom = "" }
+                        Button(L("改用新 Token")) { sharesCredentialFrom = "" }
                             .buttonStyle(KeyPortButtonStyle(compact:true))
                     }
                 }
@@ -2561,18 +2958,18 @@ private struct ResourceImportPreview: Identifiable {
         }
         if provider == "custom" {
             if let openAPIPreview, !openAPIPreview.operations.isEmpty {
-                return openAPIPreview.operations.compactMap { $0["name"] as? String }.joined(separator:"、") + " · 每天最多 120 次"
+                return L("%@ · 不限次数",openAPIPreview.operations.compactMap { $0["name"] as? String }.joined(separator:"、"))
             }
             if !trimmed(customOperations).isEmpty,
                let definitions = (try? JSONSerialization.jsonObject(with:Data(customOperations.utf8))) as? [Object] {
-                return definitions.compactMap { $0["name"] as? String }.joined(separator:"、") + " · 每天最多 120 次"
+                return L("%@ · 不限次数",definitions.compactMap { $0["name"] as? String }.joined(separator:"、"))
             }
-            return "允许读取模型列表。识别为兼容端点后，允许文本对话和流式输出，每天最多 30 次。"
+            return "允许读取模型列表。识别为兼容端点后，允许文本对话和流式输出，不限次数。"
         }
         if provider == modelProvider || selectedEndpoint.map({ ModelWire(rawValue:$0.wireProtocol) != nil }) == true {
-            return "允许调用文本对话，每天最多 30 次。可随时撤销。"
+            return "允许调用文本对话，不限次数。可随时撤销。"
         }
-        return "允许调用预设操作，每天最多 120 次。可随时撤销。"
+        return "允许调用预设操作，不限次数。可随时撤销。"
     }
     func navigate(_ page: String) {
         usageURI = ""
@@ -2584,9 +2981,9 @@ private struct ResourceImportPreview: Identifiable {
             Text(reason).font(.caption)
         } else if let video = outcome["result"] as? Object, let state = video["state"] as? String {
             if state == "success", let file = video["file"] as? String {
-                Button("在 Finder 中查看视频") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:file)]) }
+                Button(L("在 Finder 中查看视频")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:file)]) }
             } else {
-                let labels = ["submitted":"已提交，将自动查询","created":"已创建，将自动查询","queueing":"排队中，将自动查询","processing":"生成中，将自动查询","failed":"上游生成失败"]
+                let labels = ["submitted":L("已提交，将自动查询"),"created":L("已创建，将自动查询"),"queueing":L("排队中，将自动查询"),"processing":L("生成中，将自动查询"),"failed":L("上游生成失败")]
                 Text(labels[state] ?? state).font(.caption)
             }
         }
@@ -2597,7 +2994,7 @@ private struct ResourceImportPreview: Identifiable {
         if let source = p["source"] as? String {
             Text("有效期 24 小时 · 批准后 8 秒执行").font(.caption)
             Text((p["operation"] as? String == "getVideo") ? "已有任务每 30 秒查询一次，上限 120 次。" : (p["operation"] as? String == "inspect" || p["operation"] as? String == "models") ? "此版本最多调用 30 次。" : "此授权最多调用一次。").font(.caption)
-            DisclosureGroup("审阅固定程序与版本") {
+            DisclosureGroup(L("审阅固定程序与版本")) {
                 Text(p["sha256"] as? String ?? "").font(.caption.monospaced())
                 Text(source).font(.body.monospaced()).textSelection(.enabled)
             }
@@ -2674,6 +3071,7 @@ private struct CatalogWindowReader: NSViewRepresentable {
 @main struct KeyPortApp: App {
     @NSApplicationDelegateAdaptor(KeyPortLifecycle.self) private var lifecycle
     @ObservedObject private var settings = DesktopSettings.shared
+    @ObservedObject private var locale = KeyPortLocale.shared
     private var menuLogo: Image {
         guard let image = NSImage(contentsOf:assets.appendingPathComponent("AppIcon.icns")) else { return Image(systemName:"key") }
         image.size = NSSize(width:19,height:19)
@@ -2688,7 +3086,7 @@ private struct CatalogWindowReader: NSViewRepresentable {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width:990,height:625)
-        MenuBarExtra { Tray(model:lifecycle.model,showProvisioning:lifecycle.provisioning.showPending) } label: { menuLogo.accessibilityLabel("KeyPort") }
+        MenuBarExtra { Tray(model:lifecycle.model,showProvisioning:lifecycle.provisioning.showPending).id(locale.language) } label: { menuLogo.accessibilityLabel("KeyPort") }
     }
 }
 struct Tray: View {
@@ -2696,13 +3094,13 @@ struct Tray: View {
     let showProvisioning: () -> Void
     @Environment(\.openWindow) var openWindow
     var body: some View {
-        Text(model.status).onAppear { model.refresh() }
-        Button("打开资源面板") {
+        Text(L(model.status)).onAppear { model.refresh() }
+        Button(L("打开资源面板")) {
             NSApp.setActivationPolicy(.regular)
             openWindow(id:"catalog")
             NSApp.activate(ignoringOtherApps:true)
         }
-        Button("查看资源申请",action:showProvisioning)
-        Button("退出前台") { NSApplication.shared.terminate(nil) }
+        Button(L("查看资源申请"),action:showProvisioning)
+        Button(L("退出前台")) { NSApplication.shared.terminate(nil) }
     }
 }

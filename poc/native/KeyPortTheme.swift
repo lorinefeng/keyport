@@ -132,18 +132,18 @@ enum KeyPortLightTheme: String, CaseIterable, Identifiable {
     }
     var title: String {
         switch self {
-        case .tide: return "海盐"
-        case .grove: return "森雾"
-        case .rose: return "雾玫"
-        case .sky: return "晴空"
+        case .tide: return L("海盐")
+        case .grove: return L("森雾")
+        case .rose: return L("雾玫")
+        case .sky: return L("晴空")
         }
     }
     var mood: String {
         switch self {
-        case .tide: return "清透 · 安静 · 舒适"
-        case .grove: return "自然 · 松弛 · 高级"
-        case .rose: return "温柔 · 舒缓 · 治愈"
-        case .sky: return "明朗 · 放松 · 舒心"
+        case .tide: return L("清透 · 安静 · 舒适")
+        case .grove: return L("自然 · 松弛 · 高级")
+        case .rose: return L("温柔 · 舒缓 · 治愈")
+        case .sky: return L("明朗 · 放松 · 舒心")
         }
     }
 }

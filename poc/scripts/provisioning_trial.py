@@ -75,7 +75,7 @@ def bundle(directory, client, credential_reuse):
                              "Engine", "Grants", "GatewayDispatch", "Daemon"], network),
         "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard",
                             "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion", "KeyPortStyle", "KeyPortTheme",
-                            "KeyPortShine"] +
+                            "KeyPortShine", "KeyPortStrings"] +
                            sorted(str(path.relative_to(SOURCE).with_suffix("")) for path in (SOURCE / "Pow").glob("*.swift")),
                            ["-D", "KEYPORT_DESKTOP_RECOVERY", *network]),
         "keyport-cli": (["CLI"], []),

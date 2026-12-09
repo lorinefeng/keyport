@@ -119,6 +119,19 @@ private func manifestAssetTarget(_ raw: String,links: ManifestAssetLinks,endpoin
     return nil
 }
 
+/// 从上游模型列表响应提取模型 ID：兼容 {data:[{id}]} 与 {models:[{name}]} 两种结构。
+func manifestModelIDs(_ value: Any?) -> [String] {
+    guard let object = value as? Object else { return [] }
+    let rows = (object["data"] as? [Any]) ?? (object["models"] as? [Any]) ?? []
+    var seen = Set<String>(), result = [String]()
+    for row in rows.prefix(2048) {
+        guard let row = row as? Object, let id = (row["id"] as? String ?? row["name"] as? String),
+              !id.isEmpty, id.utf8.count <= 256, seen.insert(id).inserted else { continue }
+        result.append(id)
+    }
+    return result
+}
+
 func inspectManifestResponse(_ value: Any, secret: String) throws {
     guard !secret.isEmpty else { return }
     let raw = Data(secret.utf8)

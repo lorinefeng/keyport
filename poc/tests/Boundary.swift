@@ -84,6 +84,14 @@ func denied(_ body: () throws -> Void) throws {
             try privateAPI(args[2])
             return
         }
+        if args.count == 3 && args[1] == "--manifest-probe" {
+            try manifestProbe(args[2])
+            return
+        }
+        if args.count == 3 && args[1] == "--model-access" {
+            try modelAccess(args[2])
+            return
+        }
         if args.count == 4 && args[1] == "probe" {
             let result = Result { try Vault(service:args[2]).read(args[3]) }
             guard case .failure(let error) = result, (error as? Failure)?.code == "keychain_access_denied" else {
@@ -246,11 +254,14 @@ func denied(_ body: () throws -> Void) throws {
         let authorizedResource = try next.resource(freeURI)
         try denied { try next.changeResource(authorizedResource,policy:next.localAccessPolicy(authorizedResource)) { throw Failure("中断事务") } }
         try require(try next.preauthorized(authorizedResource,"read") != nil,"失败的资源事务破坏旧授权")
+        // 不设每日总次数就是不限：已经记了 120 次的调用记录不再被拦截。
         try next.db.put("direct-usage",freeURI+"/read",["day":now()/86400,"used":120])
         let auditedCount = try next.db.all("audit").count
-        try denied { _ = try next.handle(invoke,admin:false) }
-        try require(try next.db.all("audit").count == auditedCount,"达到额度后仍执行上游请求")
-        _ = try next.handle(["action":"access","enabled":true,"uri":freeURI],admin:true)
+        try require(try next.handle(invoke,admin:false)["data"] as? String == "ready","未设上限时仍被写死的每日上限拦截")
+        try require(try next.db.all("audit").count == auditedCount + 1,"不限次数的调用未记录")
+        // 用户自己填的每日总次数照常生效，并计入此前已发生的调用；重新授权不能清零。
+        _ = try next.handle(["action":"access","enabled":true,"uri":freeURI,
+                             "options":["operations":["read"],"dailyLimit":121]],admin:true)
         try denied { _ = try next.handle(invoke,admin:false) }
         try denied { _ = try next.handle(["action":"access","enabled":true,"uri":freeURI],admin:false) }
         _ = try next.handle(["action":"access","enabled":false,"uri":freeURI],admin:true)
@@ -279,7 +290,7 @@ func denied(_ body: () throws -> Void) throws {
         try denied { _ = try vault.read(ownReference) }
         try denied { _ = try next.handle(config,admin:true) }
         print("PASS 同端点共享凭证、跨主机阻断和最后一个引用退役清理")
-        print("PASS 名称可改、旧 URI 不可复用、日额度不可通过重新授权重置、中断事务保留旧授权")
+        print("PASS 名称可改、旧 URI 不可复用、用户设定的每日总次数不可通过重新授权重置、中断事务保留旧授权")
         print("PASS 导入时一次授权、普通调用直接返回、重启可用、响应投影与桌面撤销")
         let invalid = try Engine(root:root,service:service) { _,_,_,_,_,_ in throw Failure("上游 HTTP 401") }
         try denied { _ = try invalid.handle(["action":"add","provider":"vidu","slug":"invalid","secret":secret,"localAccess":true],admin:true) }
@@ -777,7 +788,8 @@ func denied(_ body: () throws -> Void) throws {
         let options: Object = ["operations":["chat"],"dailyLimit":2,"expiresAt":expiry]
         for invalid: Object in [
             ["operations":["chat","chat"]], ["operations":["createVideo"]],
-            ["operations":["chat"],"dailyLimit":true], ["operations":["chat"],"dailyLimit":121],
+            ["operations":["chat"],"dailyLimit":true], ["operations":["chat"],"dailyLimit":0],
+            ["operations":["chat"],"dailyLimit":dailyLimitCeiling + 1],
             ["operations":["chat"],"expiresAt":now() - 1],
         ] { try denied { _ = try engine.handle(edit(invalid),admin:true) } }
         try denied { _ = try engine.handle(edit(options),admin:false) }
@@ -812,7 +824,13 @@ func denied(_ body: () throws -> Void) throws {
                     "过期授权仍可直接调用")
         try require(try restarted.handle(["action":"describe","uri":uri],admin:false)["access"] as? String == "approval" &&
                     outbounds.count == 2,"过期授权仍显示生效或到达上游")
-        print("PASS 直接授权范围、有效期、含历史调用的每日总额度、重启和轮换保留约束、回滚拒绝默认放行")
+        // 不填每日总次数就是不限：连续调用超过旧的写死上限也不再拦截。
+        _ = try restarted.handle(edit(["operations":["chat"]]),admin:true)
+        for _ in 0..<31 {
+            try require(try restarted.handle(chat,admin:false)["text"] as? String == "范围检查成功","未设上限的调用被拦截")
+        }
+        try require(outbounds.count == 2 + 31,"不限次数的调用未到达上游")
+        print("PASS 直接授权范围、有效期、含历史调用的每日总额度、默认不限次数、重启和轮换保留约束、回滚拒绝默认放行")
     }
 
     static func privateAPI(_ url: String) throws {
@@ -1197,5 +1215,237 @@ extension Boundary {
         _ = try restart.handle(["action":"restoreRetiredResource","uri":demoURI],admin:true)
         try require(try restart.handle(["action":"describe","uri":demoURI],admin:false)["uri"] as? String == demoURI,"演示资源撤销失败")
         print("PASS 渠道、日期和模型用量归组、缓存和定价、Token 超额跨重启拦截、未确认用量阻断及演示删除撤销")
+    }
+}
+
+extension Boundary {
+    /// 取得一个随即关闭的回环端口，用来验证「连不上才算失败」。
+    static func closedLoopbackPort() throws -> UInt16 {
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        try require(listener >= 0,"无法创建探测端口")
+        defer { close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to:&address) { UnsafeRawPointer($0).assumingMemoryBound(to:sockaddr.self) }
+        try require(bind(listener,bound,socklen_t(MemoryLayout<sockaddr_in>.size)) == 0,"无法绑定探测端口")
+        var assigned = sockaddr_in()
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to:&assigned) { UnsafeMutableRawPointer($0).assumingMemoryBound(to:sockaddr.self) }
+        try require(getsockname(listener,named,&size) == 0,"无法读取探测端口")
+        return UInt16(bigEndian:assigned.sin_port)
+    }
+
+    /// Manifest 渠道的连接测试固定探测 Base URL，与 Manifest 声明了哪些操作无关。真实回环 HTTP。
+    static func manifestProbe(_ port: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keyport-probe-" + UUID().uuidString)
+        let service = "org.keyport.test.probe." + UUID().uuidString
+        let engine = try Engine(root:root,service:service)
+        let key = "keyport-probe-fixture-secret", origin = "http://127.0.0.1:" + port
+        var cleanup = [String]()
+        defer {
+            cleanup.forEach(engine.vault.remove)
+            try? FileManager.default.removeItem(at:root)
+        }
+        let createItem: Object = ["name":"createItem","method":"POST","path":"/items","requestEncoding":"json","responseFormat":"json",
+                                  "inputSchema":schema(["body":schema(["title":["type":"string"]])])]
+        func definition(_ base: String,_ authentication: Object,_ operations: [Object],host: String? = nil) -> Object {
+            ["version":1,"name":"探测服务","baseURL":(host ?? origin) + base,"docsURL":"https://example.org/probe",
+             "authentication":authentication,"operations":operations]
+        }
+        func track(_ uri: String) throws {
+            if let reference = try engine.resource(uri)["credentialRef"] as? String, !cleanup.contains(reference) { cleanup.append(reference) }
+            if let seal = try engine.db.get("access",uri)?["seal"] as? String, !cleanup.contains(seal) { cleanup.append(seal) }
+        }
+        func create(_ manifest: Object,_ secret: String?) throws -> String {
+            let request = try engine.handle(["action":"provisionSubmit","manifest":manifest,"requestID":UUID().uuidString],admin:false)
+            let draft = try engine.nextProvision()["draft"] as? Object ?? [:]
+            var approval: Object = ["ticket":try field(request,"ticket"),"revision":try field(draft,"hash"),"operations":["createItem"]]
+            if let secret { approval["secret"] = secret }
+            let uri = try field(try engine.handle(approval.merging(["action":"provisionApprove"]) { _, right in right },admin:true),"uri")
+            try track(uri)
+            return uri
+        }
+        let apiKey: Object = ["type":"apiKeyHeader","name":"X-Api-Key"]
+        func test(_ uri: String) -> Object { ["action":"testConnection","uri":uri] }
+        func rejected(_ uri: String,_ code: String) throws {
+            do {
+                _ = try engine.handle(test(uri),admin:true)
+                throw Failure("预期拒绝（\(code)），实际放行")
+            } catch let error as Failure where error.code == code {}
+        }
+
+        // 没有任何只读操作的 Manifest：连接测试仍然只探测 Base URL，且只返回状态结论。
+        let ok = try create(definition("/probe-ok/",apiKey,[createItem]),key)
+        try denied { _ = try engine.handle(test(ok),admin:false) }
+        let answered = try engine.handle(test(ok),admin:true)
+        try require(answered.count == 1 && answered["message"] as? String == "连接成功","连接测试没有固定探测 Base URL 或带回了响应体")
+
+        // 200、401、403、404 都算地址可达；只有 401、403 和其他状态标明凭证或路径未确认。
+        for (path,status,verified) in [("/probe-401/",401,false),("/probe-403/",403,false),("/probe-404/",404,true),
+                                       ("/probe-500/",500,false),("/probe-redirect/",307,true),("/probe-large/",200,true),
+                                       ("/probe-echo/",200,true)] {
+            let uri = try create(definition(path,apiKey,[createItem]),key)
+            let answer = try engine.handle(test(uri),admin:true)
+            let message = answer["message"] as? String ?? ""
+            try require(answer["verified"] as? Bool == (verified ? nil : false) && message.contains("HTTP \(status)") == (status >= 300),
+                        "HTTP \(status) 的探测结论不符：\(message)")
+            try require(try bytes(answer).range(of:Data(key.utf8)) == nil,"探测结论包含凭证或响应体")
+        }
+
+        // 无鉴权的 Manifest 不发送任何鉴权头。
+        let open = try create(definition("/probe-none/",["type":"none"],[createItem]),nil)
+        try require(try engine.handle(test(open),admin:true)["message"] as? String == "连接成功","无鉴权渠道的连接测试失败")
+
+        // 只有连接或 TLS 失败才算失败。
+        let closed = try closedLoopbackPort()
+        let unreachable = try create(definition("/v1",apiKey,[createItem],host:"http://127.0.0.1:\(closed)"),key)
+        try rejected(unreachable,"upstream_transport")
+
+        // 需要凭证但尚未保存：给出明确提示，不去请求上游。
+        let bare = try ResourceManifest(definition("/probe-ok/",apiKey,[createItem]))
+        var record = bare.resourceFields
+        record["uri"] = "keyport://api/no-credential"
+        try engine.db.put("resource","keyport://api/no-credential",["uri":"keyport://api/no-credential","retired":true],insertOnly:true)
+        try engine.db.put(manifestResourceKind,"keyport://api/no-credential",record,insertOnly:true)
+        try rejected("keyport://api/no-credential","credential_required")
+
+        // Agent 修订 Manifest、把只读操作换成写操作之后，连接测试依旧只探测 Base URL。
+        let described = try engine.handle(["action":"describe","uri":ok],admin:false)
+        var revised = described["manifest"] as? Object ?? [:]
+        revised["operations"] = [createItem,["name":"searchItems","method":"POST","path":"/items/search","requestEncoding":"json",
+                                             "responseFormat":"json","inputSchema":schema(["body":schema(["q":["type":"string"]])])]]
+        let revision = try engine.handle(["action":"provisionRevise","uri":ok,"revision":try field(described,"manifestRevision"),
+                                          "manifest":revised,"requestID":UUID().uuidString],admin:false)
+        try require(revision["state"] as? String == "ready","同端点的 Manifest 修订被拒绝")
+        try track(ok)
+        let after = try engine.handle(["action":"describe","uri":ok],admin:false)
+        try require(after["modelListOperation"] == nil && (after["operations"] as? [Object])?.count == 2,"修订后的操作结构不符")
+        try require(try engine.handle(test(ok),admin:true)["message"] as? String == "连接成功","修订 Manifest 后连接测试不再探测 Base URL")
+        print("PASS Manifest 连接测试固定探测 Base URL，与声明的操作无关；401、403、404 视为可达，只有连接失败算失败")
+    }
+
+    /// 模型列表读取与排除名单：取消勾选的模型下一次调用即被拦截。真实回环 HTTP。
+    static func modelAccess(_ port: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keyport-models-" + UUID().uuidString)
+        let service = "org.keyport.test.models." + UUID().uuidString
+        let engine = try Engine(root:root,service:service)
+        let key = "keyport-model-fixture-secret", origin = "http://127.0.0.1:" + port + "/v1"
+        var cleanup = [String]()
+        defer {
+            cleanup.forEach(engine.vault.remove)
+            try? FileManager.default.removeItem(at:root)
+        }
+        func track(_ uri: String) throws {
+            if let reference = try engine.resource(uri)["credentialRef"] as? String, !cleanup.contains(reference) { cleanup.append(reference) }
+            if let seal = try engine.db.get("access",uri)?["seal"] as? String, !cleanup.contains(seal) { cleanup.append(seal) }
+        }
+        func create(_ operations: [Object],_ approved: [String]) throws -> String {
+            let manifest: Object = ["version":1,"name":"模型服务","baseURL":origin + "/","docsURL":"https://example.org/models",
+                                    "authentication":["type":"bearer"],"operations":operations]
+            let request = try engine.handle(["action":"provisionSubmit","manifest":manifest,"requestID":UUID().uuidString],admin:false)
+            let draft = try engine.nextProvision()["draft"] as? Object ?? [:]
+            let approval: Object = ["action":"provisionApprove","ticket":try field(request,"ticket"),
+                                    "revision":try field(draft,"hash"),"operations":approved,"secret":key]
+            let uri = try field(try engine.handle(approval,admin:true),"uri")
+            try track(uri)
+            return uri
+        }
+        let listModels: Object = ["name":"listModels","method":"GET","path":"/models","requestEncoding":"none","responseFormat":"json",
+                                  "inputSchema":schema([:])]
+        let chatCompletion: Object = ["name":"chatCompletion","method":"POST","path":"/chat/completions","requestEncoding":"json",
+                                      "responseFormat":"json","inputSchema":schema(["body":schema(["model":["type":"string"],"prompt":["type":"string"]])])]
+        let routeModel: Object = ["name":"routeModel","method":"GET","path":"/models/{model}","requestEncoding":"none","responseFormat":"json",
+                                  "inputSchema":schema(["path":schema(["model":["type":"string"]])])]
+        let readOnly: Object = ["name":"readStatus","method":"GET","path":"/status","requestEncoding":"none","responseFormat":"json",
+                                "inputSchema":schema([:])]
+        func save(_ uri: String,_ models: [String]) throws -> Object {
+            try engine.handle(["action":"modelExclusions","uri":uri,"models":models],admin:true)
+        }
+        func blocked(_ message: Object) throws {
+            do {
+                _ = try engine.handle(message,admin:false)
+                throw Failure("被排除的模型仍然放行")
+            } catch let error as Failure where error.code == "model_excluded" {}
+        }
+        func chat(_ uri: String,_ model: String) -> Object {
+            ["action":"invoke","uri":uri,"operation":"chatCompletion","input":["body":["model":model,"prompt":"测试"]]]
+        }
+
+        let uri = try create([listModels,chatCompletion,routeModel],["listModels","chatCompletion","routeModel"])
+        let before = try bytes(engine.resource(uri))
+        let described = try engine.handle(["action":"describe","uri":uri],admin:false)
+        try require(described["modelListOperation"] as? String == "listModels" && described["excludedModels"] == nil,
+                    "没有识别出只读模型列表操作")
+        try denied { _ = try engine.handle(["action":"modelList","uri":uri],admin:false) }
+        try denied { _ = try engine.handle(["action":"modelExclusions","uri":uri,"models":["model-b"]],admin:false) }
+        let listed = try engine.handle(["action":"modelList","uri":uri],admin:true)
+        try require(listed["models"] as? [String] == ["model-a","model-b"] && listed["operation"] as? String == "listModels",
+                    "模型列表读取失败或未去重")
+        try require(try engine.db.get("direct-usage",uri + "/listModels") == nil,"读取模型列表占用了调用额度")
+        for invalid: Any in ["model-b",[1],[""],Array(repeating:"x",count:2049)] {
+            try denied { _ = try engine.handle(["action":"modelExclusions","uri":uri,"models":invalid],admin:true) }
+        }
+        _ = try save(uri,["model-b","model-b"])
+        // 名单独立保存：资源记录、凭证绑定和授权都不变。
+        let unchanged = try bytes(engine.resource(uri)) == before
+        let sameSecret = try engine.credential(engine.resource(uri)).secret == key
+        let stillAuthorized = try engine.accessPolicy(engine.resource(uri)) != nil
+        try require(unchanged && sameSecret && stillAuthorized,"保存排除名单影响了凭证或授权绑定")
+        try require(try engine.handle(["action":"describe","uri":uri],admin:false)["excludedModels"] as? [String] == ["model-b"],
+                    "排除名单未回显")
+        try blocked(chat(uri,"model-b"))
+        try blocked(["action":"propose","uri":uri,"operation":"chatCompletion","input":["body":["model":"model-b","prompt":"测试"]],
+                     "source":"console.log(1)"])
+        try blocked(["action":"invoke","uri":uri,"operation":"routeModel","input":["path":["model":"model-b"]]])
+        try require(try engine.handle(chat(uri,"model-a"),admin:false)["data"] != nil,"未排除的模型被拦截")
+        try require(try engine.handle(["action":"invoke","uri":uri,"operation":"routeModel","input":["path":["model":"model-a"]]],admin:false)["data"] != nil,
+                    "未排除的模型被拦截")
+        try require(try engine.handle(["action":"invoke","uri":uri,"operation":"listModels"],admin:false)["data"] != nil,"读取模型列表被拦截")
+
+        // 排除名单在保存之前已提交的待批请求，批准时同样拦截。
+        let pending = try create([listModels,chatCompletion],["listModels"])
+        let ticket = try field(try engine.handle(chat(pending,"model-b"),admin:false),"ticket")
+        _ = try save(pending,["model-b"])
+        try denied { _ = try engine.handle(["action":"approve","id":ticket],admin:true) }
+        try require(try engine.handle(["action":"result","ticket":ticket],admin:false)["state"] as? String == "failed","被拦截的待批请求没有留下失败结果")
+
+        // 重启后名单仍在；清空后恢复放行。
+        let restarted = try Engine(root:root,service:service)
+        try require(try restarted.handle(["action":"describe","uri":uri],admin:false)["excludedModels"] as? [String] == ["model-b"],
+                    "重启后排除名单丢失")
+        try blocked(chat(uri,"model-b"))
+        let cleared = try restarted.saveModelExclusions(["uri":uri,"models":[]])
+        try require(cleared["excludedModels"] as? [String] == [] &&
+                    restarted.handle(["action":"describe","uri":uri],admin:false)["excludedModels"] == nil,"清空后名单未回显为空")
+        try require(try restarted.handle(chat(uri,"model-b"),admin:false)["data"] != nil,"清空名单后模型仍被拦截")
+
+        // 没有声明只读模型列表操作的 Manifest 不提供模型勾选。
+        let plain = try create([readOnly,chatCompletion],["readStatus","chatCompletion"])
+        try require(try restarted.handle(["action":"describe","uri":plain],admin:false)["modelListOperation"] == nil,"普通只读操作被识别为模型列表")
+        try denied { _ = try restarted.handle(["action":"modelList","uri":plain],admin:true) }
+        _ = try restarted.saveModelExclusions(["uri":plain,"models":["model-b"]])
+        try blocked(chat(plain,"model-b"))
+
+        // 内置模型渠道同样生效：只拦带模型的调用，模型列表照常读取。
+        let builtin = try field(try restarted.handle(["action":"add","provider":modelProvider,"slug":"builtin","origin":origin,
+                                                     "secret":key,"localAccess":true],admin:true),"uri")
+        try track(builtin)
+        try require(try restarted.handle(["action":"testConnection","uri":builtin],admin:true)["models"] as? [String] == ["model-a","model-b"],
+                    "内置渠道的模型列表读取失败")
+        _ = try restarted.saveModelExclusions(["uri":builtin,"models":["model-b"]])
+        let builtinChat: Object = ["action":"invoke","uri":builtin,"operation":"chat","input":["model":"model-b","prompt":"测试"]]
+        try blocked(builtinChat)
+        try blocked(builtinChat.merging(["operation":"chatStream"]) { _, right in right })
+        try require(try restarted.handle(builtinChat.merging(["input":["model":"model-a","prompt":"测试"]]) { _, right in right },admin:false)["text"] as? String == "ok",
+                    "内置渠道未排除的模型被拦截")
+        try require(try restarted.handle(["action":"invoke","uri":builtin,"operation":"models"],admin:false)["models"] as? [String] == ["model-a","model-b"],
+                    "内置渠道的模型列表被拦截")
+
+        // 删除资源时一并清除名单。
+        _ = try restarted.handle(["action":"retire","uri":builtin],admin:true)
+        try require(try restarted.db.get("model-exclusions",builtin) == nil,"删除资源后排除名单仍在")
+        print("PASS 模型列表读取、排除名单保存与即时拦截、待批请求与重启后持续生效、清空恢复、删除清理")
     }
 }

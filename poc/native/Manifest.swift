@@ -541,6 +541,21 @@ struct ResourceManifest {
         value = canonical
     }
 
+    /// 唯一的只读模型列表操作：无必填输入的 GET，路径末段为 models，JSON 响应。桌面据此提供模型勾选。
+    var modelListOperation: ManifestOperation? {
+        let candidates = operations.filter { Self.isModelList($0.descriptor) }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+    static func isModelList(_ operation: Object) -> Bool {
+        operation["method"] as? String == "GET" && operation["responseFormat"] as? String == "json" &&
+            (operation["path"] as? String)?.split(separator:"/").last == "models" &&
+            ((operation["inputSchema"] as? Object)?["required"] as? [String] ?? []).isEmpty
+    }
+    static func modelListName(_ operations: [Object]) -> String? {
+        let names = operations.filter(isModelList).compactMap { $0["name"] as? String }
+        return names.count == 1 ? names[0] : nil
+    }
+
     var resourceFields: Object {
         ["provider":manifestProvider,"origin":endpoint.origin,
          "path":endpoint.path == "/" ? "" : endpoint.path.trimmingCharacters(in:CharacterSet(charactersIn:"/")).withLeadingSlash,
@@ -624,7 +639,9 @@ struct ResourceManifest {
                          "直接返回 MP3 的语音合成使用 responseFormat=file、mediaType=audio/mpeg。结果 data 含 file、bytes、sha256 和 contentType。",
                          "JSON 内嵌图片使用 embeddedAssets（例如 pointer=/data/*/b64_json、mediaType=image/png）。原字段由网关解码并落盘，从 assets[].file 读取文件。",
                          "异步任务可声明 task.kind=submit，使用 idPointer 提取任务编号，并引用 task.kind=status 的 GET。",
-                         "查询操作使用 idInput 指定 /path/id 或 /query/id 一类字符串输入，states 把上游状态映射为 submitted、running、succeeded 或 failed。"]]
+                         "查询操作使用 idInput 指定 /path/id 或 /query/id 一类字符串输入，states 把上游状态映射为 submitted、running、succeeded 或 failed。",
+                         "连接测试由 KeyPort 固定探测 Base URL，不需要也不应为此声明或修改任何操作。",
+                         "上游提供模型列表时，请声明为无必填输入的 GET、路径末段为 models、responseFormat=json 的操作，KeyPort 据此提供模型勾选。"]]
     }
 }
 

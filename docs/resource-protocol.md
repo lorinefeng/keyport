@@ -22,7 +22,7 @@
 
 连接失败仍使用 `gateway_unavailable`。CLI 和 MCP 附带 `registration`，值为 `not_registered`、`approval_required`、`registered`、`not_discovered`、`component_missing` 或 `unknown`。其中 `registered` 表示系统已登记后台服务，连接是否成功由本次 XPC 请求判定。`not_discovered` 表示组件已随应用打包，系统当前没有识别该服务。桌面使用同样的注册状态选择恢复入口。
 
-预授权的文本对话每个资源每天 30 次，`chat` 与 `chatStream` 共用。其余直接操作默认每天每项 120 次。单次付费视频保留独立阶段上限。上游由服务商计费，普通请求次数与 Token 限制提供本机使用边界。撤销时，同一资源的排队请求返回 `authorization_revoked`，且不会占用额度。重新发起的调用按当前权限进入审批。已开始出站的请求可能已到达上游。
+直接授权默认不限次数。用户可在桌面为单个资源设置每日总次数（该资源所有操作合计，`chat` 与 `chatStream` 共用同一计数），不填则不限；已授权但超出这个数值时返回 `quota_exceeded`。单次付费视频保留独立阶段上限。上游由服务商计费，普通请求次数与 Token 限制提供本机使用边界。撤销时，同一资源的排队请求返回 `authorization_revoked`，且不会占用额度。重新发起的调用按当前权限进入审批。已开始出站的请求可能已到达上游。
 
 [Node 调用示例](../poc/examples/query-model.mjs)通过资源 URI 查询模型文本。程序可用 `KEYPORT_CLI` 指定应用内 CLI 路径。业务程序从普通终端运行时，经当地网关访问已授权资源。
 

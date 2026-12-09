@@ -8,11 +8,11 @@ enum GenerationFilter: String, Hashable, CaseIterable {
 
     var title: String {
         switch self {
-        case .all: return "全部"
-        case .active: return "进行中"
-        case .failed: return "失败"
-        case .assets: return "有产物"
-        case .archived: return "已归档"
+        case .all: return L("全部")
+        case .active: return L("进行中")
+        case .failed: return L("失败")
+        case .assets: return L("有产物")
+        case .archived: return L("已归档")
         }
     }
 }
@@ -76,7 +76,7 @@ enum GenerationFilter: String, Hashable, CaseIterable {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             if model.generationFilter == .archived {
-                Text("已归档的记录").font(.headline)
+                Text(L("已归档的记录")).font(.headline)
             } else {
                 KeyPortChoiceRow(values:GenerationFilter.allCases.filter { $0 != .archived },selection:model.generationFilter,
                                  spacing:2,inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { filter in
@@ -85,12 +85,12 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                     Text(filter.title).font(.system(size:12,weight:.medium))
                 }
                 .keyportTrack()
-                .accessibilityElement(children:.contain).accessibilityLabel("筛选调用记录")
+                .accessibilityElement(children:.contain).accessibilityLabel(L("筛选调用记录"))
             }
             if let archiveFeedback {
-                KeyPortBanner(archiveFeedback,tone:.success) {
+                KeyPortBanner(L(archiveFeedback),tone:.success) {
                     if let undoArchive {
-                        Button("撤销归档") {
+                        Button(L("撤销归档")) {
                             changeArchive(uri:undoArchive.uri,restore:true,batch:undoArchive.batch)
                         }.buttonStyle(KeyPortButtonStyle(compact:true)).disabled(managingArchive || !model.online)
                     }
@@ -102,11 +102,11 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                     .transition(.drop(reduced:reduceMotion))
             }
             if !taskError.isEmpty {
-                KeyPortBanner(taskError,tone:.failure).transition(.drop(reduced:reduceMotion))
+                KeyPortBanner(L(taskError),tone:.failure).transition(.drop(reduced:reduceMotion))
             }
             if model.generationCalls == nil {
                 if !model.generationRefreshFailed {
-                    KeyPortWaitingLabel("正在读取调用状态…").font(.callout).foregroundStyle(.inkSoft)
+                    KeyPortWaitingLabel(L("正在读取调用状态…")).font(.callout).foregroundStyle(.inkSoft)
                 }
             } else if channels.isEmpty {
                 Text(emptyLabel).font(.headline).padding(.vertical,12)
@@ -129,24 +129,24 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                                 }
                                 Spacer()
                                 if channel.inProgress > 0 {
-                                    Text("\(channel.inProgress) 项进行中").font(.callout).foregroundStyle(accent)
+                                    Text(L("%d 项进行中",channel.inProgress)).font(.callout).foregroundStyle(accent)
                                 }
-                                Text("\(channel.calls.count) 条记录").font(.caption).foregroundStyle(.inkSoft)
+                                Text(L("%d 条记录",channel.calls.count)).font(.caption).foregroundStyle(.inkSoft)
                             }.padding(14).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                         if model.generationFilter == .archived || channel.calls.contains(where:{ $0["canArchive"] as? Bool == true }) {
                             Menu {
                                 if model.generationFilter == .archived {
-                                    Button("恢复该渠道记录") { changeArchive(uri:channel.id,restore:true) }
+                                    Button(L("恢复该渠道记录")) { changeArchive(uri:channel.id,restore:true) }
                                 } else {
-                                    Button("归档已结束的记录") { changeArchive(uri:channel.id) }
+                                    Button(L("归档已结束的记录")) { changeArchive(uri:channel.id) }
                                 }
                             } label: {
                                 Image(systemName:"ellipsis").frame(width:24,height:24)
                             }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                             .padding(.trailing,12)
-                            .accessibilityLabel(channel.name + " 渠道记录选项")
+                            .accessibilityLabel(L("%@ 渠道记录选项",channel.name))
                             .disabled(managingArchive || !model.online)
                         }
                     }
@@ -189,11 +189,11 @@ enum GenerationFilter: String, Hashable, CaseIterable {
 
     private var emptyLabel: String {
         switch model.generationFilter {
-        case .all: return "暂无调用和产物"
-        case .active: return "暂无进行中的任务"
-        case .failed: return "暂无失败或待确认的调用"
-        case .assets: return "暂无带产物的记录"
-        case .archived: return "暂无已归档记录"
+        case .all: return L("暂无调用和产物")
+        case .active: return L("暂无进行中的任务")
+        case .failed: return L("暂无失败或待确认的调用")
+        case .assets: return L("暂无带产物的记录")
+        case .archived: return L("暂无已归档记录")
         }
     }
 
@@ -245,7 +245,7 @@ enum GenerationFilter: String, Hashable, CaseIterable {
         return VStack(alignment:.leading,spacing:7) {
             HStack {
                 Text(operationTitle(call["operation"] as? String ?? "")).font(.callout.weight(.medium))
-                Text(call["client"] as? String ?? "本机调用").font(.caption).foregroundStyle(.inkSoft)
+                Text(call["client"] as? String ?? L("本机调用")).font(.caption).foregroundStyle(.inkSoft)
             }
             HStack {
                 if ["sending","running"].contains(state), call["progressPercent"] == nil { KeyPortDotSpinner(size:14) }
@@ -267,17 +267,17 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                         }
                     } label: {
                         let waiting = refreshingTasks.contains(id)
-                        KeyPortWaitingLabel(waiting ? "正在查询…" : "查询原任务",waiting:waiting)
+                        KeyPortWaitingLabel(waiting ? L("正在查询…") : L("查询原任务"),waiting:waiting)
                     }.disabled(refreshingTasks.contains(id) || !model.online)
                 }
                 if model.generationFilter == .archived {
-                    Button("恢复") {
+                    Button(L("恢复")) {
                         if let uri = call["uri"] as? String { changeArchive(uri:uri,restore:true,receipt:id) }
                     }.buttonStyle(.borderless).disabled(managingArchive || !model.online)
                 }
             }
             if ["failed","not_sent","outcome_unknown"].contains(state) {
-                Button(showingFailure == id ? "收起原因" : "查看原因") {
+                Button(showingFailure == id ? L("收起原因") : L("查看原因")) {
                     showingFailure = showingFailure == id ? nil : id
                 }.buttonStyle(.borderless).font(.caption)
                 if showingFailure == id {
@@ -286,13 +286,13 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                 }
             }
             if let task = call["upstreamTask"] as? String {
-                Text("上游任务 " + task).font(.system(.caption,design:.monospaced))
+                Text(L("上游任务 %@",task)).font(.system(.caption,design:.monospaced))
                     .foregroundStyle(.inkSoft).textSelection(.enabled)
             }
             if let percent = call["progressPercent"] as? Double, ["submitted","running"].contains(state) {
                 VStack(alignment:.leading,spacing:4) {
                     HStack {
-                        Text("上游进度")
+                        Text(L("上游进度"))
                         Spacer()
                         KeyPortProgressPercent(fraction:percent/100)
                     }
@@ -300,11 +300,11 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                 }.font(.caption).foregroundStyle(.inkSoft)
             }
             if ["sending","submitted","running"].contains(state), let received = call["bytesReceived"] as? Int {
-                Text("已接收 " + ByteCountFormatter.string(fromByteCount:Int64(received),countStyle:.file))
+                Text(L("已接收 %@",ByteCountFormatter.string(fromByteCount:Int64(received),countStyle:.file)))
                     .font(.caption).foregroundStyle(.inkSoft)
             }
             if let errors = call["assetErrors"] as? [String], !errors.isEmpty {
-                Text("\(errors.count) 个媒体文件未能保存").font(.caption).foregroundStyle(.inkSoft)
+                Text(L("%d 个媒体文件未能保存",errors.count)).font(.caption).foregroundStyle(.inkSoft)
                 if errors.contains("asset_link_forbidden") {
                     Text("服务商拒绝下载该文件。先核对原结果，避免重复提交。")
                         .font(.caption).foregroundStyle(.inkSoft)
@@ -357,16 +357,16 @@ enum GenerationFilter: String, Hashable, CaseIterable {
 
     private func label(_ state: String) -> String {
         switch state {
-        case "queued": return "等待出站"
-        case "sending": return "调用中"
-        case "submitted": return "上游已接收"
-        case "running": return "上游生成中"
-        case "awaiting_approval": return "等待授权"
-        case "succeeded": return "已完成"
-        case "not_sent": return "未出站"
-        case "failed": return "失败"
-        case "outcome_unknown": return "结果待确认"
-        default: return "状态未知"
+        case "queued": return L("等待出站")
+        case "sending": return L("调用中")
+        case "submitted": return L("上游已接收")
+        case "running": return L("上游生成中")
+        case "awaiting_approval": return L("等待授权")
+        case "succeeded": return L("已完成")
+        case "not_sent": return L("未出站")
+        case "failed": return L("失败")
+        case "outcome_unknown": return L("结果待确认")
+        default: return L("状态未知")
         }
     }
 
@@ -398,10 +398,10 @@ private struct GenerationAsset: Identifiable {
 
         var title: String {
             switch self {
-            case .image: return "图片"
-            case .video: return "视频"
-            case .audio: return "音频"
-            case .file: return "文件"
+            case .image: return L("图片")
+            case .video: return L("视频")
+            case .audio: return L("音频")
+            case .file: return L("文件")
             }
         }
     }
@@ -510,7 +510,7 @@ private struct GenerationAssetView: View {
                             Image(systemName:"play.fill").font(.system(size:14,weight:.semibold))
                                 .foregroundStyle(.white).padding(11).background(.black.opacity(0.65),in:Circle())
                         }
-                    }.buttonStyle(.plain).accessibilityLabel("播放视频").accessibilityHint("当前画面为视频首帧")
+                    }.buttonStyle(.plain).accessibilityLabel(L("播放视频")).accessibilityHint(L("当前画面为视频首帧"))
                         .onDrag(fileProvider)
                 } else if available {
                     poster.onDrag(fileProvider)
@@ -521,27 +521,27 @@ private struct GenerationAssetView: View {
             HStack(spacing:6) {
                 if asset.kind == .audio && available && !isPlaying {
                     Button { playingFile = asset.file } label: { Image(systemName:"play.circle") }
-                        .buttonStyle(.borderless).accessibilityLabel("播放音频")
+                        .buttonStyle(.borderless).accessibilityLabel(L("播放音频"))
                 }
                 if available { fileLabel.onDrag(fileProvider) }
                 else { fileLabel }
                 Spacer(minLength:3)
                 if available && isPlaying {
                     Button { playingFile = nil } label: { Image(systemName:"xmark") }
-                        .buttonStyle(.borderless).accessibilityLabel("关闭播放器").help("关闭播放器")
+                        .buttonStyle(.borderless).accessibilityLabel(L("关闭播放器")).help(L("关闭播放器"))
                 }
                 if available {
                     Button(action:saveCopy) { Image(systemName:"square.and.arrow.down") }
-                        .buttonStyle(.borderless).accessibilityLabel("另存产物").help("另存为…")
+                        .buttonStyle(.borderless).accessibilityLabel(L("另存产物")).help(L("另存为…"))
                     Menu {
-                        Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([asset.file]) }
+                        Button(L("在访达显示")) { NSWorkspace.shared.activateFileViewerSelecting([asset.file]) }
                         if canTrash {
                             Divider()
-                            Button("移到废纸篓",role:.destructive) { confirmingTrash = true }
+                            Button(L("移到废纸篓"),role:.destructive) { confirmingTrash = true }
                         }
                     } label: { Image(systemName:"ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("产物选项 " + displayName)
+                    .accessibilityLabel(L("产物选项 %@",displayName))
                 }
             }
         }
@@ -556,9 +556,9 @@ private struct GenerationAssetView: View {
             }
         }
         .onDisappear { if isPlaying { playingFile = nil } }
-        .confirmationDialog("将「\(displayName)」移到废纸篓？",isPresented:$confirmingTrash,titleVisibility:.visible) {
-            Button("移到废纸篓",role:.destructive,action:moveToTrash)
-            Button("取消",role:.cancel) {}
+        .confirmationDialog(L("将「%@」移到废纸篓？",displayName),isPresented:$confirmingTrash,titleVisibility:.visible) {
+            Button(L("移到废纸篓"),role:.destructive,action:moveToTrash)
+            Button(L("取消"),role:.cancel) {}
         } message: {
             Text("调用记录和用量会保留。文件可从访达的废纸篓恢复。")
         }
@@ -568,7 +568,7 @@ private struct GenerationAssetView: View {
         VStack(alignment:.leading,spacing:2) {
             Text(displayName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
             if loaded && !available {
-                Text("文件已移走").font(.caption2).foregroundStyle(.inkSoft)
+                Text(L("文件已移走")).font(.caption2).foregroundStyle(.inkSoft)
             } else {
                 let details = [duration.map { String(format:"%d:%02d",$0/60,$0%60) },
                                asset.size.map { ByteCountFormatter.string(fromByteCount:$0,countStyle:.file) }]
@@ -615,14 +615,14 @@ private struct GenerationAssetView: View {
         ZStack {
             RoundedRectangle(cornerRadius:8).fill(.primary.opacity(0.055))
             if let frame, available {
-                Image(frame,scale:1,label:Text(asset.kind == .video ? "视频首帧" : "生成图片"))
+                Image(frame,scale:1,label:Text(asset.kind == .video ? L("视频首帧") : L("生成图片")))
                     .resizable().scaledToFit()
             } else if !loaded {
-                KeyPortDotSpinner(size:28,label:"正在载入画面")
+                KeyPortDotSpinner(size:28,label:L("正在载入画面"))
             } else {
                 Image(systemName:available ? "photo" : "questionmark.folder")
                     .foregroundStyle(.inkSoft)
-                    .accessibilityLabel(available ? "无法显示画面" : "文件已移走")
+                    .accessibilityLabel(available ? L("无法显示画面") : L("文件已移走"))
             }
         }
         .frame(height:126)
@@ -646,16 +646,16 @@ private struct GenerationInlinePlayer: View {
             if showsPicture {
                 GenerationVideoSurface(player:player)
                     .clipShape(RoundedRectangle(cornerRadius:8))
-                    .accessibilityLabel("视频画面")
+                    .accessibilityLabel(L("视频画面"))
             }
             HStack(spacing:8) {
                 Button(action:togglePlayback) {
                     Image(systemName:isPlaying ? "pause.fill" : "play.fill")
                         .frame(width:18,height:20)
                 }.buttonStyle(.borderless).disabled(player == nil)
-                    .accessibilityLabel(isPlaying ? "暂停" : "继续播放")
+                    .accessibilityLabel(isPlaying ? L("暂停") : L("继续播放"))
                 Slider(value:Binding(get:{ position },set:seek),in:0...max(duration,1))
-                    .controlSize(.small).disabled(duration <= 0).accessibilityLabel("播放进度")
+                    .controlSize(.small).disabled(duration <= 0).accessibilityLabel(L("播放进度"))
             }
         }
         .task {

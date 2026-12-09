@@ -102,6 +102,10 @@ static size_t media_header(char *line, size_t size, size_t count, void *ctx) {
     return n;
 }
 
+static size_t discard(void *src, size_t size, size_t count, void *ctx) {
+    (void)src; (void)ctx;
+    return size * count;
+}
 static size_t append(void *src, size_t size, size_t count, void *ctx) {
     struct buffer *b = ctx;
     size_t n = size * count;
@@ -138,7 +142,8 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
 static int transfer(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                     const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status,
                     void *context, kp_stream_receiver receiver, const char *method, size_t body_length,
-                    const char *content_type, kp_response_metadata *metadata, const char *media_type, long timeout) {
+                    const char *content_type, kp_response_metadata *metadata, const char *media_type, long timeout,
+                    int discard_body) {
     if (metadata) {
         *metadata = (kp_response_metadata){.declared_bytes = -1};
     }
@@ -217,8 +222,12 @@ static int transfer(const char *url, const char *header, const char *body, const
         if (!strcmp(method, "HEAD")) curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
         curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method);
     }
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, append);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &buf);
+    if (discard_body) {
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, discard);
+    } else {
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, append);
+        curl_easy_setopt(c, CURLOPT_WRITEDATA, &buf);
+    }
     CURLcode rc = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, status);
     if (metadata) {
@@ -241,23 +250,27 @@ static int transfer(const char *url, const char *header, const char *body, const
 int kp_request(const char *url, const char *header, const char *body, const char *fixture_socket, size_t limit,
                const char *bound_ip, unsigned short bound_port, unsigned char **out, size_t *length, long *status) {
     return transfer(url, header, body, fixture_socket, limit, bound_ip, bound_port, out, length, status,
-                    NULL, NULL, NULL, body ? strlen(body) : 0, NULL, NULL, NULL, 35L);
+                    NULL, NULL, NULL, body ? strlen(body) : 0, NULL, NULL, NULL, 35L, 0);
 }
 int kp_http_request(const char *url, const char *header, const char *method, const unsigned char *body, size_t body_length,
                     const char *content_type, const char *bound_ip, unsigned short port, size_t limit,
                     unsigned char **out, size_t *length, long *status, kp_response_metadata *metadata) {
     return transfer(url, header, (const char *)body, NULL, limit, bound_ip, port, out, length, status,
-                    NULL, NULL, method, body_length, content_type, metadata, NULL, 35L);
+                    NULL, NULL, method, body_length, content_type, metadata, NULL, 35L, 0);
+}
+int kp_probe(const char *url, const char *header, const char *bound_ip, unsigned short bound_port, long *status) {
+    return transfer(url, header, NULL, NULL, 0, bound_ip, bound_port, NULL, NULL, status,
+                    NULL, NULL, "GET", 0, NULL, NULL, NULL, 20L, 1);
 }
 int kp_stream(const char *url, const char *header, const char *body, size_t limit, const char *bound_ip, unsigned short port,
               void *context, kp_stream_receiver receiver, long *status) {
     return transfer(url, header, body, NULL, limit, bound_ip, port, NULL, NULL, status, context, receiver,
-                    NULL, body ? strlen(body) : 0, NULL, NULL, NULL, 35L);
+                    NULL, body ? strlen(body) : 0, NULL, NULL, NULL, 35L, 0);
 }
 int kp_media_request(const char *url, const char *header, const char *method, const unsigned char *body,
                      size_t body_length, const char *content_type, const char *bound_ip, unsigned short port,
                      size_t limit, const char *media_type, long timeout, void *context, kp_stream_receiver receiver, long *status,
                      kp_response_metadata *metadata) {
     return transfer(url, header, (const char *)body, NULL, limit, bound_ip, port, NULL, NULL, status,
-                    context, receiver, method, body_length, content_type, metadata, media_type, timeout);
+                    context, receiver, method, body_length, content_type, metadata, media_type, timeout, 0);
 }

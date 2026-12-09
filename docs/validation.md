@@ -1,5 +1,27 @@
 # KeyPort 本机验收
 
+## v0.5.3 界面语言、接口结构与模型勾选
+
+| 验收项 | 通过条件 | 本轮结果 |
+|---|---|---|
+| 旧功能 | 资源、授权与额度、Agent 同步、任务回执和产物链路无回归 | `verify.sh` 53 项全部通过，0 项失败。 |
+| 界面语言 | 简体中文、繁體中文、English 三种语言各自完整、互不混用，切换后立即生效 | 词条 466 条、英文单数 19 条，全部由 DeepSeek Flash 翻译。`localization.py` 核对每个词条都有两种译文、繁體译文无简体字、占位符一致、界面里没有未归类的中文文案；变异测试确认它能抓到词条表和单数表的 5 种错误。`LocalizationLookup` 核对三种语言下的查询结果。隔离应用在三种语言下各截图一次。 |
+| 接口结构 | 同一服务商的不同渠道，能力差异能从编辑页看到 | 隔离网关接入同一服务商的文本、图像两个 Manifest 渠道和一个内置渠道。编辑页显示服务名、Base URL、文档、鉴权、结构版本和每项操作；图片操作显示文件来源 `内嵌 /data/*/b64_json · image/png`、大小上限和枚举字段。 |
+| 模型勾选 | 默认全选；取消勾选并保存后下一次调用即被拦截；重新勾选后恢复 | 界面取消两个模型并保存后，对话调用返回 `model_excluded`，未取消的模型照常调用，图片操作里被停用的模型同样被拦截。重新打开保持取消；重新勾选一个并保存后立即可用，另一个继续被拦截。 |
+| 恢复通道 | 模型列表读不到时，已停用的模型仍能重新勾选 | 上游模型列表返回 503 时，编辑页只列出已停用的模型并说明原因，勾选框可用。 |
+| 测试连接 | 行内「测试连接」固定探测 Base URL，与 Manifest 结构无关 | Agent 修订 Manifest（把模型列表操作改成写操作、新增一项探测操作）后，行内测试仍显示「连接成功」，上游只收到一次对 Base URL 的 GET。凭证错误时显示「地址可达，凭证未确认（HTTP 401）」。 |
+
+实机试验用独立的 bundle id、launchd 作业和数据目录，界面操作由试验包内的辅助功能树完成（与用户点击走同一条路径），不读取也不改动已安装的 KeyPort。试验结束后没有遗留进程、作业或钥匙串条目。证据在 `docs/evidence/build-43-structure-models.json` 和同名的五张截图。
+
+复验命令如下。
+
+```sh
+KEYPORT_STABLE_VAULT=1 KEYPORT_VAULT_BINARY="$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-vault" KEYPORT_LAUNCHER_BINARY="$HOME/Applications/KeyPort.app/Contents/MacOS/keyport-launcher" bash poc/scripts/verify.sh
+python3 poc/tests/structure_trial.py
+```
+
+实机试验脚本是 `poc/tests/structure_trial.py`，驱动是 `poc/tests/StructureTrialDriver.swift`；证据和截图输出到 `.build/structure-trial/evidence/`。正式安装包的原位升级、DMG 复制启动和付费出图仍需在发版时复验。
+
 ## v0.5.2 凭证复用与产物落盘候选
 
 | 验收项 | 通过条件 | 本轮结果 |

@@ -79,14 +79,14 @@ private struct UsageGroup: Identifiable {
             filters
             if !filtered.isEmpty { overview }
             if let error {
-                Label(error,systemImage:"exclamationmark.circle").foregroundStyle(.inkSoft)
+                Label(L(error),systemImage:"exclamationmark.circle").foregroundStyle(.inkSoft)
             } else if loaded && filtered.isEmpty {
                 VStack(alignment:.leading,spacing:5) {
-                    Text("这段时间没有调用").font(.headline)
+                    Text(L("这段时间没有调用")).font(.headline)
                     Text("可以换个日期，或查看全部渠道。").foregroundStyle(.inkSoft)
                 }.padding(.vertical,10)
             } else if !loaded {
-                KeyPortWaitingLabel("正在读取用量…").foregroundStyle(.inkSoft).padding(.vertical,10)
+                KeyPortWaitingLabel(L("正在读取用量…")).foregroundStyle(.inkSoft).padding(.vertical,10)
             }
             let grouped = Dictionary(grouping:filtered,by:{ $0.id.uri })
             ForEach(Set(filtered.map { $0.id.uri }).sorted {
@@ -121,7 +121,7 @@ private struct UsageGroup: Identifiable {
                                  inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { choice in
                     period = choice
                 } content: { choice, _ in
-                    Text(choice.rawValue).font(.system(size:12,weight:.medium))
+                    Text(L(choice.rawValue)).font(.system(size:12,weight:.medium))
                 }
                 .keyportTrack()
                 Spacer(minLength:0)
@@ -131,36 +131,36 @@ private struct UsageGroup: Identifiable {
                     if loading && loaded { KeyPortDotSpinner(size:14) }
                     else { Image(systemName:"arrow.clockwise") }
                 }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
-                    .disabled(loading).help("刷新用量").accessibilityLabel("刷新用量")
+                    .disabled(loading).help(L("刷新用量")).accessibilityLabel(L("刷新用量"))
             }
             HStack(spacing:8) {
                 Menu {
-                    Button("全部渠道") { selectedURI = ""; providerFilter = ""; modelFilter = "" }
+                    Button(L("全部渠道")) { selectedURI = ""; providerFilter = ""; modelFilter = "" }
                     if providers.count > 1 {
-                        Section("服务商") {
+                        Section(L("服务商")) {
                             ForEach(providers,id:\.self) { id in
                                 Button(providerName(id)) { selectedURI = ""; providerFilter = id; modelFilter = "" }
                             }
                         }
                     }
-                    Section("资源") {
+                    Section(L("资源")) {
                         ForEach(resources,id:\.self) { uri in Button(name(uri)) { selectedURI = uri } }
                     }
                 } label: {
-                    Text(!selectedURI.isEmpty ? name(selectedURI) : providerFilter.isEmpty ? "全部渠道" : providerName(providerFilter))
+                    Text(!selectedURI.isEmpty ? name(selectedURI) : providerFilter.isEmpty ? L("全部渠道") : providerName(providerFilter))
                         .lineLimit(1)
                 }
                     .fixedSize()
                 if !models.isEmpty || !modelFilter.isEmpty {
                     Menu {
-                        Button("全部模型") { modelFilter = "" }
+                        Button(L("全部模型")) { modelFilter = "" }
                         Divider()
                         ForEach(models,id:\.self) { item in Button(item) { modelFilter = item } }
-                    } label: { Text(modelFilter.isEmpty ? "全部模型" : modelFilter).lineLimit(1) }
+                    } label: { Text(modelFilter.isEmpty ? L("全部模型") : modelFilter).lineLimit(1) }
                         .fixedSize()
                 }
                 if period == .date {
-                    DatePicker("用量日期",selection:$day,in:...Date(),displayedComponents:.date)
+                    DatePicker(L("用量日期"),selection:$day,in:...Date(),displayedComponents:.date)
                         .labelsHidden()
                 }
                 Spacer(minLength:0)
@@ -178,12 +178,12 @@ private struct UsageGroup: Identifiable {
         let input = sum("inputTokens",filtered), output = sum("outputTokens",filtered)
         return VStack(alignment:.leading,spacing:7) {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:0),spacing:8),count:4),spacing:8) {
-                metric("调用记录",number(calls),"包含成功、失败和拦截")
-                metric("已计量 Token",measured > 0 ? number(input+output) : "—",
-                       measured > 0 ? "输入 \(number(input)) · 输出 \(number(output))" : "等待上游回报")
-                metric("输入缓存命中",meter,cacheInput > 0 ? "\(number(cached)) Token 命中" : "等待上游回报")
-                metric("已定价用量 · 估算",priced > 0 ? cost(filtered.reduce(0) { $0 + ($1.data["estimatedUSD"] as? Double ?? 0) }) : "—",
-                       priced > 0 ? "\(priced) 笔已计价 · USD" : "暂无匹配公开单价")
+                metric(L("调用记录"),number(calls),L("包含成功、失败和拦截"))
+                metric(L("已计量 Token"),measured > 0 ? number(input+output) : "—",
+                       measured > 0 ? L("输入 %@ · 输出 %@",number(input),number(output)) : L("等待上游回报"))
+                metric(L("输入缓存命中"),meter,cacheInput > 0 ? L("%@ Token 命中",number(cached)) : L("等待上游回报"))
+                metric(L("已定价用量 · 估算"),priced > 0 ? cost(filtered.reduce(0) { $0 + ($1.data["estimatedUSD"] as? Double ?? 0) }) : "—",
+                       priced > 0 ? L("%d 笔已计价 · USD",priced) : L("暂无匹配公开单价"))
             }
             if priced > 0 {
                 Text("按官方公开峰值单价估算，实际扣费以服务商账单为准。")
@@ -217,10 +217,10 @@ private struct UsageGroup: Identifiable {
                     Spacer()
                     let tokens = sum("inputTokens",entries) + sum("outputTokens",entries)
                     if tokens > 0 { Text("\(number(tokens)) Token").foregroundStyle(.inkSoft) }
-                    Text("\(sum("count",entries)) 次").monospacedDigit()
+                    Text(L("%@ 次",sum("count",entries).formatted())).monospacedDigit()
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
-                .accessibilityLabel("\(open ? "折叠" : "展开") " + name(uri))
+                .accessibilityLabel(L(open ? "折叠 %@" : "展开 %@",name(uri)))
             if open {
                 ForEach(entries) { entry in
                     Divider().padding(.horizontal,12)
@@ -249,26 +249,26 @@ private struct UsageGroup: Identifiable {
                         Text(key.model ?? operationName(key.operation)).font(.callout.weight(.medium)).lineLimit(1)
                         if key.model != nil { Text(operationName(key.operation)).font(.caption).foregroundStyle(.inkSoft) }
                         if let first = group.data["firstTokenMS"] as? Double {
-                            Text("平均首字 " + seconds(first)).font(.caption).foregroundStyle(.inkSoft)
+                            Text(L("平均首字 %@",seconds(first))).font(.caption).foregroundStyle(.inkSoft)
                         }
                     }
                     Spacer()
                     if let speed = group.data["tokensPerSecond"] as? Double {
                         Text(speed.formatted(.number.precision(.fractionLength(1))) + " tok/s").foregroundStyle(.inkSoft)
                     }
-                    Text("\(group.data["count"] as? Int ?? 0) 次")
+                    Text(L("%@ 次",(group.data["count"] as? Int ?? 0).formatted()))
                 }.padding(.leading,16).padding(.trailing,9).padding(.vertical,5).contentShape(Rectangle())
             }.buttonStyle(KeyPortButtonStyle(kind:.quiet))
-                .accessibilityLabel("\(open ? "折叠" : "展开") " +
-                    [key.model,operationName(key.operation)].compactMap { $0 }.joined(separator:" "))
+                .accessibilityLabel(L(open ? "折叠 %@" : "展开 %@",
+                    [key.model,operationName(key.operation)].compactMap { $0 }.joined(separator:" ")))
             if open {
                 if detailsLoading.contains(key) && callPages[key] == nil {
-                    KeyPortDotSpinner(size:18,label:"正在读取调用明细").padding(12)
+                    KeyPortDotSpinner(size:18,label:L("正在读取调用明细")).padding(12)
                 }
                 ForEach(callPages[key] ?? [],id:\.auditID) { call in requestRow(call) }
                 if more.contains(key) {
                     Button { fetchCalls(key,append:true) } label: {
-                        KeyPortWaitingLabel(detailsLoading.contains(key) ? "正在读取…" : "更多调用",
+                        KeyPortWaitingLabel(detailsLoading.contains(key) ? L("正在读取…") : L("更多调用"),
                                            waiting:detailsLoading.contains(key))
                     }.padding(10).disabled(detailsLoading.contains(key))
                 }
@@ -286,7 +286,7 @@ private struct UsageGroup: Identifiable {
                 }
                 Text(statusName(call)).foregroundStyle(.inkSoft)
                 Spacer()
-                if let amount = call["estimatedUSD"] as? Double { Text(cost(amount) + " 估算") }
+                if let amount = call["estimatedUSD"] as? Double { Text(L("%@ 估算",cost(amount))) }
                 actions(call)
             }.font(.caption)
             let values = metrics(call)
@@ -297,15 +297,15 @@ private struct UsageGroup: Identifiable {
 
     private func metrics(_ call: Object) -> [String] {
         var values = [String]()
-        if let input = call["inputTokens"] as? Int { values.append("输入 \(number(input))") }
-        if let output = call["outputTokens"] as? Int { values.append("输出 \(number(output))") }
-        if let reserved = call["tokenReservation"] as? Int { values.append("待确认额度 \(number(reserved)) Token") }
-        if let cache = call["cacheReadTokens"] as? Int { values.append("缓存命中 \(number(cache))") }
-        if let cache = call["cacheWriteTokens"] as? Int, cache > 0 { values.append("缓存写入 \(number(cache))") }
-        if let credits = call["credits"] as? Int { values.append("\(credits) 积分") }
-        if let first = call["firstTokenMS"] as? Double { values.append("首字 " + seconds(first)) }
+        if let input = call["inputTokens"] as? Int { values.append(L("输入 %@",number(input))) }
+        if let output = call["outputTokens"] as? Int { values.append(L("输出 %@",number(output))) }
+        if let reserved = call["tokenReservation"] as? Int { values.append(L("待确认额度 %@ Token",number(reserved))) }
+        if let cache = call["cacheReadTokens"] as? Int { values.append(L("缓存命中 %@",number(cache))) }
+        if let cache = call["cacheWriteTokens"] as? Int, cache > 0 { values.append(L("缓存写入 %@",number(cache))) }
+        if let credits = call["credits"] as? Int { values.append(L("%d 积分",credits)) }
+        if let first = call["firstTokenMS"] as? Double { values.append(L("首字 %@",seconds(first))) }
         if let speed = call["tokensPerSecond"] as? Double { values.append(speed.formatted(.number.precision(.fractionLength(1))) + " tok/s") }
-        if let duration = call["latencyMS"] as? Double { values.append("总耗时 " + seconds(duration)) }
+        if let duration = call["latencyMS"] as? Double { values.append(L("总耗时 %@",seconds(duration))) }
         return values
     }
 
@@ -323,9 +323,9 @@ private struct UsageGroup: Identifiable {
     }
     private func providerName(_ provider: String) -> String {
         switch provider {
-        case "custom", "openai-compatible": return "自定义 API"
-        case "fixture": return "演示资源"
-        case "": return "API 资源"
+        case "custom", "openai-compatible": return L("自定义 API")
+        case "fixture": return L("演示资源")
+        case "": return L("API 资源")
         default: return ProviderCatalog.provider(provider)?.name ?? provider
         }
     }

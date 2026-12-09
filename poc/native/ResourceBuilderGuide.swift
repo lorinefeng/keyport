@@ -37,7 +37,7 @@ struct ResourceImportPrompt {
         请帮我在这台 Mac 上把 API 接入 KeyPort。
 
         官方文档或服务商
-        \(target.isEmpty ? "（填入官方文档链接或服务商名称）" : target)
+        \(target.isEmpty ? L("（填入官方文档链接或服务商名称）") : target)
 
         我想做的事
         \(requested)
@@ -74,25 +74,25 @@ struct ResourceBuilderGuide: View {
         let prompt = ResourceImportPrompt(source:source,goal:goal,cliPath:cliPath)
         VStack(alignment:.leading,spacing:16) {
             VStack(alignment:.leading,spacing:5) {
-                Text("让 Agent 接入").font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+                Text(L("让 Agent 接入")).font(.keyportPanelTitle).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
                 Text("Agent 会查文档并优先使用已有资源。已保存的 API Key 可在验证身份后复用。")
                     .font(.callout).foregroundStyle(.inkSoft).fixedSize(horizontal:false,vertical:true)
             }
             VStack(alignment:.leading,spacing:6) {
-                Text("官方文档链接或服务商").font(.subheadline.weight(.medium))
-                TextField("官方文档链接或服务商",text:$source,prompt:Text("例如火山引擎，或粘贴文档链接"))
+                Text(L("官方文档链接或服务商")).font(.subheadline.weight(.medium))
+                TextField(L("官方文档链接或服务商"),text:$source,prompt:Text(L("例如火山引擎，或粘贴文档链接")))
                     .labelsHidden().focused($focused,equals:.source)
                 if let error = prompt.sourceError {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    Text(L(error)).font(.caption).foregroundStyle(.red)
                 }
             }
             VStack(alignment:.leading,spacing:6) {
-                Text("想做什么（可选）").font(.subheadline.weight(.medium))
-                TextField("想做什么（可选）",text:$goal,prompt:Text("例如用这个接口将一段文字转成向量"))
+                Text(L("想做什么（可选）")).font(.subheadline.weight(.medium))
+                TextField(L("想做什么（可选）"),text:$goal,prompt:Text(L("例如用这个接口将一段文字转成向量")))
                     .labelsHidden().focused($focused,equals:.goal)
             }
             VStack(alignment:.leading,spacing:6) {
-                Text("提示词预览").font(.subheadline.weight(.medium))
+                Text(L("提示词预览")).font(.subheadline.weight(.medium))
                 ScrollView {
                     Text(prompt.text).font(.callout).textSelection(.enabled)
                         .frame(maxWidth:.infinity,alignment:.leading).padding(12)
@@ -104,14 +104,14 @@ struct ResourceBuilderGuide: View {
                     .font(.caption).foregroundStyle(.inkSoft)
             }
             HStack {
-                Button("取消",action:close).keyboardShortcut(.cancelAction)
+                Button(L("取消"),action:close).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
                     if NSPasteboard.general.setString(prompt.text,forType:.string) { copied() }
                     else { copyFailed = true }
                 } label: {
-                    Label("复制提示词",systemImage:"doc.on.doc")
+                    Label(L("复制提示词"),systemImage:"doc.on.doc")
                 }.buttonStyle(.keyportPrimary).disabled(!prompt.canCopy)
             }
         }.padding(22).frame(width:530)

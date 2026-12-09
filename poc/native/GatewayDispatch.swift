@@ -90,13 +90,13 @@ final class GatewayDispatch {
                 return
             }
             #endif
-            if admin && action == "testConnection" {
+            if admin && (action == "testConnection" || action == "modelList") {
                 guard activeConnectionTests < 4 else {
                     reply(.failure(Failure("连接测试较多，请稍后再试",code:"gateway_busy")))
                     return
                 }
                 do {
-                    let test = try engine.prepareConnectionTest(message)
+                    let test = action == "testConnection" ? try engine.prepareConnectionTest(message) : try engine.prepareModelList(message)
                     activeConnectionTests += 1
                     network.async { [self] in
                         let result = Result { try test() }

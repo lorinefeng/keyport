@@ -165,7 +165,7 @@ extension Engine {
             .compactMap { $0["name"] as? String }.filter { $0 != "createVideo" }
         try require(Set(names).isSubset(of:operations),"授权包含未定义的操作")
         var suggestions: Object = ["operations":names]
-        for (field, maximum) in [("dailyLimit",120),("tokenLimit",1_000_000_000),("expiresAt",Int.max)] {
+        for (field, maximum) in [("dailyLimit",dailyLimitCeiling),("tokenLimit",1_000_000_000),("expiresAt",Int.max)] {
             if let raw = options[field] {
                 guard let number = archiveInteger(raw), (1...maximum).contains(number) else { throw Failure("授权数值无效") }
                 suggestions[field] = number

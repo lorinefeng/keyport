@@ -5,6 +5,8 @@ import Darwin
 let demoURI = "keyport://api/studio-demo"
 let modelProvider = "openai-compatible"
 let modelOutputLimit = 512
+/// 用户为单个资源设置的每日总次数的上限。只是数值校验的边界，不设默认值：没有填写就不限次数。
+let dailyLimitCeiling = 1_000_000_000
 func usesCustomURL(_ provider: String) -> Bool { provider == "custom" || provider == modelProvider }
 func requiresStoredCredential(_ resource: Object) -> Bool {
     !["fixture","quickchart"].contains(resource["provider"] as? String ?? "") &&
@@ -243,6 +245,16 @@ func request(_ url: String, header: String? = nil, body: Object? = nil, socket: 
     guard rc == 0 else { throw Failure("上游传输失败，请检查地址或网络后重试",code:"upstream_transport") }
     guard (200..<300).contains(status) else { throw upstreamHTTPFailure(status) }
     return ptr.map { Data(bytes:$0,count:length) } ?? Data()
+}
+/// 连接探测：只读状态行并丢弃响应体，返回上游的 HTTP 状态码。连不上或 TLS 失败时抛出传输错误。
+func probeStatus(_ url: String, header: String? = nil, endpoint: CustomEndpoint? = nil) throws -> Int {
+    if let endpoint {
+        try require(url == endpoint.origin + endpoint.path,"请求与登记的端点不匹配")
+    }
+    var status: Int = 0
+    let rc = kp_probe(url, header, endpoint?.literalIP, endpoint?.port ?? 0, &status)
+    guard rc == 0, status > 0 else { throw Failure("上游传输失败，请检查地址或网络后重试",code:"upstream_transport") }
+    return status
 }
 func checkedHeader(_ name: String,_ value: String) throws -> String {
     guard !name.utf8.contains(0), !value.utf8.contains(0), let result = kp_format_header(name,value) else {

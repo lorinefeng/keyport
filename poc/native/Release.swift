@@ -69,7 +69,7 @@ enum GatewayLaunchRepair {
         if GatewayRegistration.usesStableJob, GatewayRegistration.legacyService.status == .enabled {
             if let (code, output) = launchctl(["print",target(label)]), code == 0,
                output.split(separator:"\n").contains(where:{ $0.hasPrefix("\tpid = ") }) {
-                throw Failure("旧网关仍在运行，等待原有调用完成")
+                throw Failure(L("旧网关仍在运行，等待原有调用完成"))
             }
             try GatewayRegistration.legacyService.unregister()
         }
@@ -89,9 +89,9 @@ enum DesktopAppearance: String, CaseIterable {
     case system, light, dark
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L("跟随系统")
+        case .light: return L("浅色")
+        case .dark: return L("深色")
         }
     }
     var colorScheme: ColorScheme? { self == .system ? nil : self == .dark ? .dark : .light }
@@ -526,7 +526,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
         Button(action:updates.install) {
             HStack(spacing:5) {
                 Image(systemName:"arrow.down.to.line").font(.system(size:12,weight:.semibold))
-                if !compact { Text("更新至 " + (updates.availableVersion ?? "")).lineLimit(1) }
+                if !compact { Text(L("更新至 %@",updates.availableVersion ?? "")).lineLimit(1) }
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(fillColor,in:Capsule())
@@ -535,8 +535,8 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
         }
         .buttonStyle(CapsulePressStyle())
         .disabled(updates.checking || updates.installing)
-        .accessibilityLabel("下载并安装更新")
-        .help("下载并安装 " + (updates.availableVersion ?? "更新"))
+        .accessibilityLabel(L("下载并安装更新"))
+        .help(L("下载并安装 %@",updates.availableVersion ?? L("更新")))
     }
 
     private var cancelSlot: some View {
@@ -554,8 +554,8 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
         .clipped()
         .allowsHitTesting(cancelVisible)
         .accessibilityHidden(!cancelVisible)
-        .accessibilityLabel("取消下载更新")
-        .help("取消下载")
+        .accessibilityLabel(L("取消下载更新"))
+        .help(L("取消下载"))
     }
 
     private var downloadFace: some View {
@@ -577,14 +577,14 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                 }
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
                 .foregroundStyle(onAccent).background(fillColor,in:Capsule())
-                .accessibilityLabel(updates.message)
-                .help(updates.message)
+                .accessibilityLabel(L(updates.message))
+                .help(L(updates.message))
                 .transition(.opacity)
             } else if updates.downloadFraction != nil {
                 downloadMeter
                     .transition(.opacity)
             } else {
-                KeyPortWaitingLabel("准备下载")
+                KeyPortWaitingLabel(L("准备下载"))
                     .foregroundStyle(.inkSoft)
                     .transition(.opacity)
             }
@@ -594,10 +594,10 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
 
     private var completionLabel: String {
         switch updates.message {
-        case "更新已下载，调用完成后重启": return "等待调用完成"
-        case "更新已下载，编辑结束后重启": return "等待编辑结束"
-        case "正在重新启动": return "正在重启"
-        default: return "正在验证"
+        case "更新已下载，调用完成后重启": return L("等待调用完成")
+        case "更新已下载，编辑结束后重启": return L("等待编辑结束")
+        case "正在重新启动": return L("正在重启")
+        default: return L("正在验证")
         }
     }
 
@@ -630,7 +630,7 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
             .frame(maxWidth:.infinity,maxHeight:.infinity)
         }
         .accessibilityRepresentation {
-            ProgressView("下载进度",value:fraction)
+            ProgressView(L("下载进度"),value:fraction)
                 .accessibilityIdentifier("keyport.update.progress")
         }
         .task(id:downloaded || reduceMotion) {
@@ -680,11 +680,12 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
     let accent: Color
     let exportDiagnostics: () -> Void
     @ReducedMotion private var reduceMotion
+    @ObservedObject private var locale = KeyPortLocale.shared
 
     var body: some View {
         VStack(alignment:.leading,spacing:24) {
             VStack(alignment:.leading,spacing:10) {
-                Text("外观").font(.keyportSection).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
+                Text(L("外观")).font(.keyportSection).foregroundStyle(.ink).accessibilityAddTraits(.isHeader)
                 // 配色样张直接摆在桌面上：每间房三块瓷片，选中的那块被拿起来。
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:118),spacing:12)],spacing:14) {
                     ForEach(KeyPortLightTheme.allCases) { room in
@@ -692,17 +693,17 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                                  selected:!preferences.showsDarkRoom && preferences.lightTheme == room) {
                             preferences.enter(room)
                         }
-                        .accessibilityLabel(room.title + " 配色")
+                        .accessibilityLabel(L("%@ 配色",room.title))
                     }
-                    RoomTile(spec:.machine,title:"机械",mood:"精密 · 克制 · 锋利",
+                    RoomTile(spec:.machine,title:L("机械"),mood:L("精密 · 克制 · 锋利"),
                              selected:preferences.showsDarkRoom) {
                         preferences.enter(nil)
                     }
-                    .accessibilityLabel("机械 配色")
+                    .accessibilityLabel(L("机械 配色"))
                 }
                 HStack(spacing:16) {
                     VStack(alignment:.leading,spacing:4) {
-                        Text("外观模式").font(.subheadline).foregroundStyle(.ink)
+                        Text(L("外观模式")).font(.subheadline).foregroundStyle(.ink)
                         Text("深色外观固定使用机械配色。").font(.caption).foregroundStyle(.inkSoft)
                     }
                     Spacer()
@@ -713,50 +714,62 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                         Text(appearance.title).font(.system(size:12,weight:.medium))
                     }
                     .keyportTrack()
-                    .accessibilityElement(children:.contain).accessibilityLabel("应用主题")
+                    .accessibilityElement(children:.contain).accessibilityLabel(L("应用主题"))
                 }.padding(.horizontal,14).padding(.vertical,12)
                     .keyportCard()
             }
-            group("窗口与启动") {
-                row("登录时启动",detail:"打开 KeyPort 窗口。后台网关由独立的登录项管理。") {
-                    Toggle("登录时启动",isOn:Binding(get:{ preferences.startsAtLogin },set:preferences.setStartsAtLogin))
+            group(L("界面语言")) {
+                row(L("界面语言")) {
+                    KeyPortChoiceRow(values:KeyPortLanguage.allCases,selection:locale.language,
+                                     spacing:2,inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { language in
+                        locale.select(language)
+                    } content: { language, _ in
+                        Text(language.title).font(.system(size:12,weight:.medium))
+                    }
+                    .keyportTrack()
+                    .accessibilityElement(children:.contain).accessibilityLabel(L("界面语言"))
+                }
+            }
+            group(L("窗口与启动")) {
+                row(L("登录时启动"),detail:"打开 KeyPort 窗口。后台网关由独立的登录项管理。") {
+                    Toggle(L("登录时启动"),isOn:Binding(get:{ preferences.startsAtLogin },set:preferences.setStartsAtLogin))
                         .labelsHidden().toggleStyle(.switch)
                 }
                 KeyPortDivider(inset:14)
-                row("关闭窗口时最小化到菜单栏") {
-                    Toggle("关闭窗口时最小化到菜单栏",isOn:$preferences.closeToMenuBar)
+                row(L("关闭窗口时最小化到菜单栏")) {
+                    Toggle(L("关闭窗口时最小化到菜单栏"),isOn:$preferences.closeToMenuBar)
                         .labelsHidden().toggleStyle(.switch)
                 }
                 if preferences.loginStatus == .requiresApproval {
                     KeyPortDivider(inset:14)
-                    row("等待系统允许") {
-                        Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
+                    row(L("等待系统允许")) {
+                        Button(L("打开登录项设置")) { SMAppService.openSystemSettingsLoginItems() }
                             .buttonStyle(KeyPortButtonStyle())
                     }.transition(.reveal(reduced:reduceMotion))
                 }
                 if !preferences.loginMessage.isEmpty {
                     KeyPortDivider(inset:14)
-                    row(preferences.loginMessage) { EmptyView() }.transition(.reveal(reduced:reduceMotion))
+                    row(L(preferences.loginMessage)) { EmptyView() }.transition(.reveal(reduced:reduceMotion))
                 }
             }
             .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:preferences.loginStatus)
             .animation(KeyPortMotion.resolve(KeyPortMotion.reveal,reduced:reduceMotion),value:preferences.loginMessage)
-            group("软件更新") {
-                row("启动时自动检查更新",detail:"发现新版本后，可在窗口左下角下载并重启应用。") {
-                    Toggle("启动时自动检查更新",
+            group(L("软件更新")) {
+                row(L("启动时自动检查更新"),detail:"发现新版本后，可在窗口左下角下载并重启应用。") {
+                    Toggle(L("启动时自动检查更新"),
                            isOn:Binding(get:{ updates.automaticChecks },set:updates.setAutomaticChecks))
                         .labelsHidden().toggleStyle(.switch).disabled(!updates.enabled)
                 }
                 KeyPortDivider(inset:14)
-                row(updates.installing ? "应用更新" : updates.message.isEmpty ? "检查版本" : updates.message) {
+                row(updates.installing ? L("应用更新") : updates.message.isEmpty ? L("检查版本") : L(updates.message)) {
                     ZStack(alignment:.trailing) {
                         if updates.installing || updates.availableVersion != nil {
                             UpdateDownloadControl(updates:updates,accent:accent)
                                 .transition(.swap(reduced:reduceMotion,scale:0.9))
                         } else {
                             Button(action:updates.check) {
-                                KeyPortWaitingLabel(updates.checking ? "检查中…" : "检查更新",waiting:updates.checking,
-                                                    reserve:["检查中…","检查更新"])
+                                KeyPortWaitingLabel(updates.checking ? L("检查中…") : L("检查更新"),waiting:updates.checking,
+                                                    reserve:[L("检查中…"),L("检查更新")])
                             }
                             .buttonStyle(KeyPortButtonStyle())
                             .disabled(!updates.enabled || updates.checking)
@@ -766,25 +779,25 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                     .animation(KeyPortMotion.resolve(KeyPortMotion.panel,reduced:reduceMotion),value:updates.availableVersion)
                 }
             }
-            group("关于") {
-                row("KeyPort",detail:"版本 \(ReleaseInfo.version) · 构建 \(ReleaseInfo.build)") {
-                    Link("GitHub 仓库",destination:ReleaseInfo.repository).foregroundStyle(.signalText)
+            group(L("关于")) {
+                row("KeyPort",detail:L("版本 %@ · 构建 %@",ReleaseInfo.version,ReleaseInfo.build)) {
+                    Link(L("GitHub 仓库"),destination:ReleaseInfo.repository).foregroundStyle(.signalText)
                 }
                 KeyPortDivider(inset:14)
-                row("更新日志") {
-                    Link("查看更新日志",destination:ReleaseInfo.changelog).foregroundStyle(.signalText)
+                row(L("更新日志")) {
+                    Link(L("查看更新日志"),destination:ReleaseInfo.changelog).foregroundStyle(.signalText)
                 }
                 KeyPortDivider(inset:14)
-                row("连接与调用故障",detail:"包含版本、出错环节和脱敏回执。") {
-                    Button("导出诊断…",action:exportDiagnostics).buttonStyle(KeyPortButtonStyle())
+                row(L("连接与调用故障"),detail:"包含版本、出错环节和脱敏回执。") {
+                    Button(L("导出诊断…"),action:exportDiagnostics).buttonStyle(KeyPortButtonStyle())
                 }
             }
-            group("本机历史") {
-                row("调用明细保留 \(detailedHistoryDays) 天",detail:"到期后保留额度汇总与调用去重记录。待确认请求可继续核对。") {
+            group(L("本机历史")) {
+                row(L("调用明细保留 %d 天",detailedHistoryDays),detail:"到期后保留额度汇总与调用去重记录。待确认请求可继续核对。") {
                     EmptyView()
                 }
                 KeyPortDivider(inset:14)
-                row("审批有效期",detail:"资源接入申请 15 分钟，单次调用申请 24 小时。") {
+                row(L("审批有效期"),detail:"资源接入申请 15 分钟，单次调用申请 24 小时。") {
                     EmptyView()
                 }
             }

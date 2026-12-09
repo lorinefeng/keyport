@@ -68,7 +68,7 @@ import LocalAuthentication
         let panel = NSPanel(contentRect:NSRect(x:0,y:0,width:490,height:height),
                             styleMask:[.titled,.closable,.nonactivatingPanel,.fullSizeContentView],
                             backing:.buffered,defer:false)
-        panel.title = "接入 API 资源"
+        panel.title = L("接入 API 资源")
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isFloatingPanel = true
@@ -118,7 +118,7 @@ import LocalAuthentication
             defer { context.invalidate() }
             do {
                 let verified = try await context.evaluatePolicy(.deviceOwnerAuthentication,
-                    localizedReason:"验证身份，允许 KeyPort 为此资源复用已保存的 API Key")
+                    localizedReason:L("验证身份，允许 KeyPort 为此资源复用已保存的 API Key"))
                 guard verified else {
                     saving = false
                     problem = "身份验证未完成，可再次确认。"
@@ -172,6 +172,7 @@ private struct ProvisioningForm: View {
     @State private var sourceURI: String?
     @State private var useNewKey: Bool
     @ObservedObject private var settings = DesktopSettings.shared
+    @ObservedObject private var locale = KeyPortLocale.shared
 
     init(coordinator: ProvisioningPanelCoordinator,manifest: Object,revision: String,ticket: String,height: CGFloat) {
         self.coordinator = coordinator
@@ -197,7 +198,7 @@ private struct ProvisioningForm: View {
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
             VStack(alignment:.leading,spacing:5) {
-                Text("接入 API 资源").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(L("接入 API 资源")).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text(manifest["name"] as? String ?? "").font(.headline)
                 Text(baseURL).font(.system(.callout,design:.monospaced)).foregroundStyle(.inkSoft).textSelection(.enabled)
                 if baseURL.hasPrefix("http://") {
@@ -207,7 +208,7 @@ private struct ProvisioningForm: View {
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
-                    Text("Agent 发现的操作").font(.headline)
+                    Text(L("Agent 发现的操作")).font(.headline)
                     ForEach(operations.indices,id:\.self) { index in
                         let operation = operations[index]
                         let name = operation["name"] as? String ?? ""
@@ -226,42 +227,42 @@ private struct ProvisioningForm: View {
             VStack(alignment:.leading,spacing:9) {
                 if needsKey && !sources.isEmpty {
                     if useNewKey {
-                        Button("改用已保存的凭证") { useNewKey = false; secret = "" }
+                        Button(L("改用已保存的凭证")) { useNewKey = false; secret = "" }
                             .buttonStyle(.plain).disabled(coordinator.saving)
                     } else {
                         if sources.count == 1, let name = selectedSource?["name"] as? String {
-                            Label("复用「\(name)」的 API Key",systemImage:"key")
+                            Label(L("复用「%@」的 API Key",name),systemImage:"key")
                                 .font(.callout)
                         } else {
-                            Picker("复用已保存的凭证",selection:$sourceURI) {
-                                Text("请选择来源").tag(nil as String?)
+                            Picker(L("复用已保存的凭证"),selection:$sourceURI) {
+                                Text(L("请选择来源")).tag(nil as String?)
                                 ForEach(sources.indices,id:\.self) { index in
                                     let source = sources[index]
                                     Text(source["name"] as? String ?? "").tag(source["uri"] as? String)
                                 }
                             }.disabled(coordinator.saving)
                         }
-                        Button("使用另一个 API Key") { useNewKey = true }
+                        Button(L("使用另一个 API Key")) { useNewKey = true }
                             .buttonStyle(.plain).disabled(coordinator.saving)
                     }
                 }
                 if needsKey && enteringKey {
-                    SecureField("填入 API Key",text:$secret).textFieldStyle(.roundedBorder)
+                    SecureField(L("填入 API Key"),text:$secret).textFieldStyle(.roundedBorder)
                         .accessibilityLabel("API Key").disabled(coordinator.saving)
                     Text("API Key 仅保存在本机钥匙串。").font(.caption).foregroundStyle(.inkSoft)
                 }
                 if !coordinator.problem.isEmpty {
-                    Label(coordinator.problem,systemImage:"exclamationmark.circle").font(.callout).foregroundStyle(.red)
+                    Label(L(coordinator.problem),systemImage:"exclamationmark.circle").font(.callout).foregroundStyle(.red)
                 }
                 HStack {
                     Spacer()
-                    Button("取消申请") { coordinator.cancel(ticket) }.keyboardShortcut(.cancelAction).disabled(coordinator.saving)
+                    Button(L("取消申请")) { coordinator.cancel(ticket) }.keyboardShortcut(.cancelAction).disabled(coordinator.saving)
                     Button {
                         coordinator.approve(ticket,revision:revision,operations:operations.compactMap { $0["name"] as? String },
                                             secret:secret,source:selectedSource)
                         secret = ""
                     } label: {
-                        KeyPortWaitingLabel(coordinator.saving ? "正在确认…" : selectedSource == nil ? "连接并授权" : "验证身份并授权",
+                        KeyPortWaitingLabel(coordinator.saving ? L("正在确认…") : selectedSource == nil ? L("连接并授权") : L("验证身份并授权"),
                                             waiting:coordinator.saving)
                     }.buttonStyle(.keyportPrimary)
                         .keyboardShortcut(.defaultAction)
@@ -270,6 +271,7 @@ private struct ProvisioningForm: View {
                 }
             }.padding(24)
         }.frame(width:490,height:height)
+            .id(locale.language)
             .preferredColorScheme(settings.appearance.colorScheme)
             .onChange(of:sources.compactMap { $0["uri"] as? String }) { available in
                 if available.count == 1 { sourceURI = available.first }

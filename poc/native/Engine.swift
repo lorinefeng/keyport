@@ -139,6 +139,11 @@ final class Engine {
             let proof = try db.get("model-discovery",uri)
             d["discoveryStatus"] = proof?["binding"] as? String == digest(try bytes(r)) ? "confirmed" : "pending"
         }
+        if let name = ResourceManifest.modelListName(r["manifestOperations"] as? [Object] ?? []) {
+            d["modelListOperation"] = name
+        }
+        let excluded = try db.get("model-exclusions",uri)?["models"] as? [String] ?? []
+        if includeConfiguration || !excluded.isEmpty { d["excludedModels"] = excluded }
         d["operations"] = (d["operations"] as? [Object] ?? []).map { operation -> Object in
             var value = operationContract(operation)
             let name = operation["name"] as? String
@@ -184,8 +189,8 @@ final class Engine {
             policy["allowedOperations"] = operations
             if let limit = options["dailyLimit"] {
                 guard let integer = limit as? Int, let number = limit as? NSNumber,
-                      CFGetTypeID(number) != CFBooleanGetTypeID(), (1...120).contains(integer) else {
-                    throw Failure("每日总次数须为 1 到 120")
+                      CFGetTypeID(number) != CFBooleanGetTypeID(), (1...dailyLimitCeiling).contains(integer) else {
+                    throw Failure("每日总次数须为 1 到 \(dailyLimitCeiling.formatted())")
                 }
                 policy["dailyLimit"] = integer
             }
@@ -280,11 +285,10 @@ final class Engine {
     }
     func reserveLocalCall(_ r: Object, _ op: String, policy: Object) throws {
         // 以 UTC 日为周期。重试、重启、换密钥和重新授权沿用同一个计数。
+        // 每个操作不再设默认的每日次数上限；只有用户在授权范围里填写的每日总次数才拦截。
         let resource = try field(r,"uri")
         let day = now() / 86400
-        let chat = ["chat","chatStream"].contains(op)
-        let limit = chat ? 30 : 120
-        let id = resource + "/" + (chat ? "chat" : op)
+        let id = resource + "/" + (["chat","chatStream"].contains(op) ? "chat" : op)
         try db.transaction {
             if let maximum = policy["dailyLimit"] as? Int {
                 let rows = try db.all("direct-usage",idPrefix:resource + "/")
@@ -293,7 +297,6 @@ final class Engine {
             }
             let previous = try db.get("direct-usage",id)
             let used = previous?["day"] as? Int == day ? (previous?["used"] as? Int ?? 0) : 0
-            guard used < limit else { throw Failure("此资源的操作已达到每日 \(limit) 次调用上限",code:"quota_exceeded") }
             try db.put("direct-usage",id,["day":day,"used":used + 1])
         }
     }
@@ -519,9 +522,6 @@ final class Engine {
     }
     func prepareConnectionTest(_ input: Object) throws -> () throws -> Object {
         let saved = try (input["uri"] as? String).map { try self.resource($0) }
-        if let saved, saved["provider"] as? String == manifestProvider {
-            throw Failure("请调用 Manifest 已声明的操作验证连接",code:"unsupported_capability")
-        }
         let provider = try saved.map { try field($0,"provider") } ?? field(input,"provider")
         let resource = try saved.map { try connectionDraft($0,input) } ??
             (usesCustomURL(provider) ? validateCustom(input) : loadTemplate(provider,endpoint:input["endpoint"] as? String))
@@ -536,13 +536,62 @@ final class Engine {
         if resource["authKind"] as? String == "none" {
             secret = ""
         } else if let saved, trimmed(input["secret"] as? String ?? "").isEmpty {
+            guard !requiresStoredCredential(saved) || saved["credentialRef"] is String else {
+                throw Failure("此资源需要先在 KeyPort 编辑页保存 API Key",code:"credential_required")
+            }
             secret = try credential(saved).secret
         } else {
             secret = try importCredential(input.merging(["action":"add"]){ _, new in new },resource).secret
         }
         return { [self] in try performConnectionTest(resource,provider:provider,secret:secret) }
     }
+    /// 读取上游实际支持的模型列表。Manifest 资源使用声明的只读模型列表操作，不经过 Agent 授权。
+    func prepareModelList(_ input: Object) throws -> () throws -> Object {
+        let r = try resource(try field(input,"uri"))
+        guard let raw = r["manifest"] as? Object else {
+            throw Failure("此资源没有可读取的模型列表",code:"unsupported_capability")
+        }
+        let manifest = try ResourceManifest(raw)
+        guard let operation = manifest.modelListOperation else {
+            throw Failure("此资源的 Manifest 没有声明只读模型列表操作",code:"unsupported_capability")
+        }
+        try require(manifest.authentication == "none" || r["credentialRef"] is String,
+                    "请先在 KeyPort 编辑页保存 API Key")
+        let secret = manifest.authentication == "none" ? "" : try credential(r).secret
+        let header = manifest.authentication == "none" ? nil : try authHeader(r,secret)
+        return {
+            let answer = try executeManifestRequest(operation:operation,input:[:],endpoint:manifest.endpoint,secret:secret,
+                                                    header:header,requestID:nil,root:self.root,progress:nil)
+            return ["models":manifestModelIDs(answer["data"]),"operation":operation.name]
+        }
+    }
+    func saveModelExclusions(_ input: Object) throws -> Object {
+        let uri = try field(input,"uri"), r = try resource(uri)
+        try require(uri != demoURI,"演示资源固定")
+        guard let names = input["models"] as? [String], names.count <= 2048,
+              names.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 &&
+                  !$0.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) }) else {
+            throw Failure("模型名称无效")
+        }
+        var unique = [String](), seen = Set<String>()
+        for name in names where seen.insert(name).inserted { unique.append(name) }
+        if unique.isEmpty { try db.remove("model-exclusions",uri) }
+        else { try db.put("model-exclusions",uri,["models":unique]) }
+        return try info(r,includeConfiguration:true)
+    }
     private func performConnectionTest(_ resource: Object, provider: String, secret: String) throws -> Object {
+        if provider == manifestProvider {
+            // 连接测试固定探测已保存的 Base URL：Manifest 声明了哪些操作、是否改过结构，都不影响这一步。
+            let endpoint = try CustomEndpoint(try field(resource,"origin") + (resource["path"] as? String ?? ""))
+            let header = resource["authKind"] as? String == "none" ? nil : try authHeader(resource,secret)
+            let status = try probeStatus(endpoint.origin + endpoint.path,header:header,endpoint:endpoint)
+            if (200..<300).contains(status) { return ["message":"连接成功"] }
+            if status == 404 || (300..<400).contains(status) { return ["message":"地址可达（HTTP \(status)）"] }
+            if [401,403].contains(status) {
+                return ["message":"地址可达，凭证未确认（HTTP \(status)）","verified":false]
+            }
+            return ["message":"地址可达，上游返回 HTTP \(status)","verified":false]
+        }
         if provider == "vidu" {
             _ = try upstreamJSON(resource,path:"/ent/v2/tasks",secret:secret,query:[URLQueryItem(name:"pager.pagesz",value:"1")])
             return ["message":"连接成功"]
@@ -624,6 +673,7 @@ final class Engine {
                 throw Failure("资源不支持该操作",code:"operation_not_found")
             }
             try operation.validate(input)
+            try requireAllowedModel(r,input)
             return
         }
         let ops = descriptor(r)["operations"] as? [Object] ?? []
@@ -642,6 +692,27 @@ final class Engine {
             let model = try field(input,"model"), prompt = try field(input,"prompt")
             try require(input.count == 2 && model.utf8.count <= 256 && prompt.utf8.count <= 8000, "请提供模型 ID 和不超过 8000 字节的消息")
         } else { try require(input.isEmpty, "此操作无需参数") }
+        try requireAllowedModel(r,input)
+    }
+    /// 用户在编辑页取消勾选的模型立即停用。名单独立于资源记录保存，改它不影响凭证和授权绑定。
+    private func requireAllowedModel(_ r: Object, _ input: Object) throws {
+        guard let excluded = try db.get("model-exclusions",field(r,"uri"))?["models"] as? [String], !excluded.isEmpty else { return }
+        var requested = [String]()
+        func collect(_ value: Any,_ depth: Int) {
+            guard depth <= 10 else { return }
+            if let object = value as? Object {
+                for (key,item) in object {
+                    if key.lowercased() == "model", let model = item as? String { requested.append(model) }
+                    collect(item,depth + 1)
+                }
+            } else if let array = value as? [Any] {
+                for item in array { collect(item,depth + 1) }
+            }
+        }
+        collect(input,0)
+        if let blocked = requested.first(where:excluded.contains) {
+            throw Failure("模型 \(blocked) 已被用户在 KeyPort 中停用",code:"model_excluded")
+        }
     }
     func execute(_ r: Object, _ op: String, _ input: Object, paid: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         try prepareExecution(r,op,input,paid:paid,progress:progress).perform()
@@ -954,6 +1025,8 @@ final class Engine {
             return try editManifestResource(m)
         case "add","replace","editResource": return try add(m)
         case "testConnection": return try prepareConnectionTest(m)()
+        case "modelList": return try prepareModelList(m)()
+        case "modelExclusions": return try saveModelExclusions(m)
         case "resourceUsage":
             try require(uri == demoURI ? !db.demoHidden() : db.get("resource",uri) != nil,"资源不存在")
             return try db.usage(uri)
@@ -1049,7 +1122,10 @@ final class Engine {
                 }
                 return ["state":"retired","message":"已删除资源","undoUntil":deadline]
             }
-            try changeResource(r) { try storeResource(r,uri) }
+            try changeResource(r) {
+                try storeResource(r,uri)
+                try db.remove("model-exclusions",uri)
+            }
             if let ref = r["credentialRef"] as? String { try? collectCredential(ref) }
             return ["state":"retired","message":"已删除资源"]
         case "restoreRetiredResource":
@@ -1083,6 +1159,7 @@ final class Engine {
                 try changeResource(retired)
                 if let ref = retired["credentialRef"] as? String { try collectCredential(ref) }
                 try db.remove("model-discovery",uri)
+                try db.remove("model-exclusions",uri)
             }
             try db.remove("retired-undo",uri)
         }
