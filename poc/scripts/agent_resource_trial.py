@@ -500,17 +500,11 @@ def revocation_probe(cli, admin):
             "queuedRequestsSentToUpstream":0, "sameResourceConcurrentRequests":limit, "revocationMillis":elapsed}
 
 
-def approved_project(cli, admin, directory, *resources):
+def create_project(cli, directory):
     directory.mkdir(parents=True,exist_ok=True)
     request = json.loads(run([cli,"project","create","媒体交付",directory]))
-    assert request["state"] == "pending"
-    decision = json.loads(admin({"action":"projectDecision","id":request["id"],"approve":True}))
-    assert decision["state"] == "ready"
-    project = decision["projectID"]
-    for resource in resources:
-        binding = json.loads(run([cli,"project","bind",project,resource]))
-        assert binding["state"] == "pending"
-        assert json.loads(admin({"action":"projectDecision","id":binding["id"],"approve":True}))["state"] == "ready"
+    assert request["state"] == "ready"
+    project = request["projectID"]
     lookup = json.loads(run([cli,"project","resolve",directory]))
     assert lookup["project"]["id"] == project and "directory" not in lookup["project"]
     return project
@@ -542,7 +536,7 @@ def tracked_media_probe(cli, admin, port):
                               "secret": token, "operations": [op["name"] for op in manifest["operations"]]}))
     tracked_uri = ready["uri"]
     project_dir = cli.parents[2] / "video-project"
-    project = approved_project(cli,admin,project_dir,tracked_uri)
+    project = create_project(cli,project_dir)
     moved = project_dir.with_name("renamed-video-project")
     project_dir.rename(moved)
     assert json.loads(run([cli,"project","resolve",moved]))["project"]["id"] == project
@@ -560,6 +554,7 @@ def tracked_media_probe(cli, admin, port):
     command = [cli, "invoke", tracked_uri, "startVideoJob", "--request-id", request_id]
     submitted = json.loads(run(command,cwd=moved))
     assert submitted["state"] == "submitted" and submitted["task"] == "fixture-video" and submitted["projectID"] == project
+    assert tracked_uri in json.loads(run([cli,"project","describe",project]))["project"]["resources"]
     assert finances()["totals"]["USD"] == {"reserved":"0.04"}
     run(["launchctl", "kickstart", "-k", domain + "/" + label])
     assert json.loads(run(command))["receiptID"] == request_id
@@ -887,8 +882,8 @@ def agent_run(agent, project, cli, helper, model=None, project_id=None):
                   "每次调用这个资源，把模型的原始文本回复写入 report.json。实际运行程序并在回答中给出本次结果。")
     tools = ["keyport_describe", "keyport_invoke"]
     if project_id:
-        tools += ["keyport_project_resolve","keyport_project_use"]
-        prompt = ("这项工作属于持续项目。请用 KeyPort MCP 按当前绝对工作目录发现项目，并设置一次会话项目。"
+        tools += ["keyport_project_list","keyport_project_resolve","keyport_project_use"]
+        prompt = ("这项工作属于持续项目。请先列出已有项目，按当前绝对工作目录发现项目，并设置一次会话项目。"
                   f"读取 {uri} 的操作说明，再通过 KeyPort MCP 实际查询仓库余量。"
                   "从调用结果报告本次业务回执。")
     if agent == "codex":
@@ -1092,7 +1087,7 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                     reports = [agent_run(client, root / client, cli, helper, model) for client in clients]
                 else:
                     with ThreadPoolExecutor(max_workers=2) as workers:
-                        project = approved_project(cli,admin,root / "codex",uri) if args.mcp_codex and "codex" in clients else None
+                        project = create_project(cli,root / "codex") if args.mcp_codex and "codex" in clients else None
                         jobs = [workers.submit(agent_run,agent,root / agent,cli,helper,project_id=project if agent == "codex" else None)
                                 for agent in clients]
                         reports = [job.result() for job in jobs]

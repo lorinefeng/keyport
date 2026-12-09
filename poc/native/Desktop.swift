@@ -191,7 +191,6 @@ private struct SearchField: View {
     @Published private(set) var hasLoadedCatalog = false
     @Published private(set) var generationCalls: [Object]?
     @Published private(set) var projects = [Object]()
-    @Published private(set) var projectRequests = [Object]()
     @Published private(set) var projectCovers = [String:[Object]]()
     @Published private(set) var generationRefreshFailed = false
     @Published private(set) var generationRefreshRevision = 0
@@ -348,7 +347,6 @@ private struct SearchField: View {
                 self.generationSnapshots[filter] = calls
                 self.generationCalls = calls
                 self.projects = value["projects"] as? [Object] ?? []
-                self.projectRequests = value["requests"] as? [Object] ?? []
                 self.projectCovers = value["projectCovers"] as? [String:[Object]] ?? [:]
                 self.generationHasActiveCalls = value["hasActive"] as? Bool == true
                 self.hasArchivedGenerationCalls = value["hasArchived"] as? Bool == true
@@ -373,7 +371,6 @@ private struct SearchField: View {
         request(["action":"projectPanel"]) { result in
             guard case .success(let panel) = result else { return }
             self.projects = panel["projects"] as? [Object] ?? []
-            self.projectRequests = panel["requests"] as? [Object] ?? []
         }
     }
     private func scheduleGatewayRetry() {
@@ -1786,6 +1783,12 @@ private struct ResourceImportPreview: Identifiable {
                             Text(L(name))
                                 .font(.system(size:13,weight:.medium))
                                 .foregroundStyle(selected ? Color.ink : Color.inkSoft)
+                            if name == "授权", !model.pending.isEmpty {
+                                Spacer(minLength:2)
+                                Text(model.pending.count.formatted()).font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.signalText).padding(.horizontal,6).padding(.vertical,2)
+                                    .background(Color.signal.opacity(0.22),in:Capsule())
+                            }
                         }
                         .frame(maxWidth:.infinity,alignment:.leading)
                         .padding(.leading,12).padding(.trailing,10).padding(.vertical,8)
@@ -1793,6 +1796,7 @@ private struct ResourceImportPreview: Identifiable {
                     .buttonStyle(KeyPortNavigationStyle(selected:selected))
                     .keyportSelectionFrame(name,in:space)
                     .accessibilityLabel(L(name))
+                    .accessibilityValue(name == "授权" && !model.pending.isEmpty ? model.pending.count.formatted() : "")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -2638,8 +2642,7 @@ private struct ResourceImportPreview: Identifiable {
 
     var approvals: some View {
         VStack(alignment:.leading,spacing:12) {
-            ProjectRequests(model:model)
-            if model.pending.isEmpty && model.grants.isEmpty && model.projectRequests.isEmpty { emptyState(L("暂无待批请求"),"按请求授权的调用会出现在这里。") }
+            if model.pending.isEmpty && model.grants.isEmpty { emptyState(L("暂无待批请求"),"按请求授权的调用会出现在这里。") }
             ForEach(model.pending.indices,id:\.self) { index in
                 let request = model.pending[index], id = request["id"] as? String ?? ""
                 let running = grantOperations.contains(id)
@@ -2695,7 +2698,7 @@ private struct ResourceImportPreview: Identifiable {
                     }
                 }
             }
-        }.onAppear { model.refreshProjects() }
+        }
     }
 
     private func performGrantAction(_ action: String,id: String,quoteConfirmed: Bool? = nil) {
@@ -3045,9 +3048,11 @@ private struct ResourceImportPreview: Identifiable {
         DesktopSettings.shared.refreshLogin()
         model.start()
         KeyPortUpdates.shared.start()
+        provisioning.inboxChanged = { [weak self] in self?.model.refresh() }
         provisioning.start()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
+        provisioning.cancelAttention()
         DesktopSettings.shared.refreshLogin()
         model.refresh()
         provisioning.refresh()

@@ -86,6 +86,8 @@ def verify_copied_runtime(app):
         version = plistlib.load(info)["CFBundleShortVersionString"]
     if tuple(int(part) for part in version.split(".")) >= (0, 6, 1):
         expected |= {f"keyport_project_{verb}" for verb in ("list","resolve","create","bind","describe","status","use")}
+    if tuple(int(part) for part in version.split(".")) >= (0, 6, 2):
+        expected.add("keyport_project_assign")
     if init["result"]["serverInfo"]["name"] != "keyport" or tools != expected:
         raise UpgradeError("从磁盘映像复制后的 MCP 工具清单不一致")
     version = checked(binaries / "keyport-node", "--version").strip()

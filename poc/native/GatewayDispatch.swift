@@ -15,6 +15,7 @@ final class GatewayDispatch {
 
     private let engine: Engine
     private let wakeDesktop: () -> Void
+    private let projectChanged: () -> Void
     private let network = DispatchQueue(label:"org.keyport.outbound",attributes:.concurrent)
     private let receipts = DispatchQueue(label:"org.keyport.receipts")
     private let receiptReader: Store
@@ -32,11 +33,13 @@ final class GatewayDispatch {
     private var activeCount: Int { activeByResource.values.reduce(0,+) }
     private var idle: Bool { activeByResource.isEmpty && waiting.isEmpty }
 
-    init(_ engine: Engine,resourceLimit: Int = 4,wakeDesktop: @escaping () -> Void = {}) throws {
+    init(_ engine: Engine,resourceLimit: Int = 4,wakeDesktop: @escaping () -> Void = {},
+         projectChanged: @escaping () -> Void = {}) throws {
         self.engine = engine
         receiptReader = try Store(engine.root,readOnly:true)
         self.resourceLimit = resourceLimit
         self.wakeDesktop = wakeDesktop
+        self.projectChanged = projectChanged
     }
 
     func submit(_ message: Object, admin: Bool, callerConnected: @escaping () -> Bool = { true },
@@ -175,7 +178,9 @@ final class GatewayDispatch {
             }
             let result = Result {
                 var answer = try engine.handle(message,admin:admin,progress:progress)
-                if answer.removeValue(forKey:"_wakeDesktop") as? Bool == true { wakeDesktop() }
+                let newDraft = answer.removeValue(forKey:"_wakeDesktop") as? Bool == true
+                if newDraft || (action == "propose" && answer["state"] as? String == "awaiting_approval") { wakeDesktop() }
+                if ["projectCreate","projectBind","projectAssign","projectDelete","projectRestore"].contains(action) { projectChanged() }
                 return answer
             }
             if admin, case .success(let answer) = result {
@@ -286,6 +291,7 @@ final class GatewayDispatch {
                     let result = Result { try query.execution.perform() }
                     engine.queue.async { [self] in
                         try? engine.finishTaskQuery(id,Result { try query.record(result) })
+                        if row["projectID"] != nil { projectChanged() }
                         checkingTasks.remove(id)
                         releaseSlot(uri)
                         advance()
@@ -296,7 +302,12 @@ final class GatewayDispatch {
     }
 
     private func complete(_ request: Request,_ result: Result<Object,Error>) {
-        request.reply(Result { try engine.finishReceipt(request.receiptID,result) })
+        let result = Result { try engine.finishReceipt(request.receiptID,result) }
+        if case .success(let receipt) = result {
+            if receipt["state"] as? String == "awaiting_approval" { wakeDesktop() }
+            if receipt["projectID"] != nil { projectChanged() }
+        }
+        request.reply(result)
     }
 
     // 定时器使用同一个决策队列，保持既有视频任务恢复的单线程语义。

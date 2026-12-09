@@ -219,7 +219,7 @@ extension Engine {
         try require(try field(claim,"operation") == op && bytes(claim["input"] ?? [:]) == bytes(input), "程序请求超出批准范围")
         try grantCancellation.beginOutbound(id)
         try db.put("usage",id,["used":used + 1])
-        let result = try audited(r,op,input,paid:g["paid"] as? Bool == true)
+        let result = try runGrantedOperation(r,op,input,grant:g)
         try db.transaction {
             try db.put("result",id,["state":"done","result":result])
             if op == "createVideo", result["state"] as? String == "submitted" {
@@ -235,5 +235,23 @@ extension Engine {
             try db.put("schedule",id,["due":now() + 30])
         }
         return ["state":"done","result":result]
+    }
+
+    private func runGrantedOperation(_ resource: Object,_ operation: String,_ input: Object,grant: Object) throws -> Object {
+        let paid = grant["paid"] as? Bool == true
+        guard let projectID = grant["projectID"] as? String, (try? db.project(projectID)) != nil else {
+            return try audited(resource,operation,input,paid:paid)
+        }
+        let message: Object = ["uri":try field(resource,"uri"),"operation":operation,"input":input,"projectID":projectID,"client":"CLI"]
+        switch try beginReceipt(message) {
+        case .existing(let receipt): return receipt
+        case .queued(let receipt):
+            let result = Result {
+                let call = try prepareAudited(resource,operation,input,paid:paid,requestID:receipt,projectID:projectID)
+                try markReceiptSending(receipt)
+                return try call.run()
+            }
+            return try finishReceipt(receipt,result)
+        }
     }
 }

@@ -7,9 +7,11 @@ description: 当用户提供 API 文档并要求接入新服务，或给出 keyp
 
 ## 识别项目
 
-持续性的代码开发、批量生成或会反复交付资产的工作，在第一次业务调用前用 `keyport_project_resolve` 传入实际工作目录的绝对路径，或在目录下运行 `"__KEYPORT_CLI__" project resolve`。已有项目优先复用。没有项目时，可用 `keyport_project_create` 或 `"__KEYPORT_CLI__" project create NAME` 发起申请，提醒用户在「生成状态与资产」或「授权」处理。在同一工作目录做一次性测试时仍可设 `projectID: "unassigned"`，CLI 的对应选项是 `--project unassigned`。未提供项目工具的旧版可继续调用资源。
+在第一次生成、付费调用或其他持续性交付前，用 `keyport_project_list`（CLI `project list`）查看已有项目。优先复用和本次任务相关的项目，即使当前目录不同。可同时用 `keyport_project_resolve`（CLI `project resolve`）参考实际工作目录。一个目录可能有多个项目，请按任务判断。只有已有项目均不相关时，才为持续性工作用 `keyport_project_create`（CLI `project create NAME`）新建项目。用返回的 `ready` 和 `projectID` 直接继续，无需等用户批准。一次性探测可明确传 `projectID: "unassigned"`（CLI `--project unassigned`）。
 
-用 `keyport_project_bind` 关联尚未绑定的 URI，再用 `keyport_project_status` 查原申请。绑定只负责归属，API 调用仍遵守资源的原授权与额度。申请就绪后用 `keyport_project_use` 设置一次本 MCP 会话的项目。CLI 自动使用当前目录已关联的项目，也可以用 `--project ID` 显式指定。后续调用、异步查询和回收资产沿用回执上的项目。切换任务或目录后重新发现，禁止借用其他项目的归属。
+第一次调用前先用 `keyport_project_use` 选择本 MCP 会话的项目，或在本次调用传 `projectID`。使用 CLI 时将 `--project ID` 放在 `invoke` 或 `stream` 参数末尾。第一次调用会自动关联资源，也可提前用 `keyport_project_bind`（CLI `project bind ID URI`）立即关联。项目归类只影响资产和用量，API 操作仍须满足原资源授权与额度。项目未就绪时先处理归属，避免为了抢进度先生成无归属产物。异步查询和回收资产沿用原回执。切换任务后重新选择项目，别把产物记到上一项工作里。
+
+已经生成且漏归类的资产，用原调用返回的 `receiptID` 或 `keyport_calls` 的确切回执，通过 `keyport_project_assign`（CLI `project assign ID RECEIPT`）归入正确项目。避免靠相同资源 URI 猜测归属，已有文件可直接归入，无需再次生成。
 
 ## 接入新的 API
 

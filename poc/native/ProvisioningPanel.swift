@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import LocalAuthentication
+import os
 
 @MainActor final class ProvisioningPanelCoordinator: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var saving = false
@@ -13,6 +14,33 @@ import LocalAuthentication
     private var fetching = false
     private var refreshRequested = false
     private var startupUntil = Date.distantPast
+    private var approvalIDs = Set<String>()
+    private var attentionRequest: Int?
+    var inboxChanged: (() -> Void)?
+
+    func cancelAttention() {
+        if let attentionRequest {
+            NSApp.cancelUserAttentionRequest(attentionRequest)
+            self.attentionRequest = nil
+            Logger(subsystem:label,category:"approval-attention").info("Cancelled Dock attention request")
+        }
+    }
+
+    private func updateInbox(_ ids: Set<String>) {
+        let incoming = ids.subtracting(approvalIDs)
+        if ids != approvalIDs { inboxChanged?() }
+        approvalIDs = ids
+        if ids.isEmpty { cancelAttention() }
+        let canBounce = !NSApp.isActive && NSApp.activationPolicy() == .regular
+        if !incoming.isEmpty, !canBounce {
+            Logger(subsystem:label,category:"approval-attention").info("Approval arrived without a background Dock tile")
+        }
+        if !incoming.isEmpty, attentionRequest == nil, canBounce {
+            let request = NSApp.requestUserAttention(.criticalRequest)
+            attentionRequest = request
+            Logger(subsystem:label,category:"approval-attention").info("Requested Dock attention: \(request,privacy:.public)")
+        }
+    }
 
     func start() {
         guard observer == nil else { return }
@@ -22,7 +50,8 @@ import LocalAuthentication
         startupUntil = Date().addingTimeInterval(12)
         polling = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
             Task { @MainActor in
-                if let self, self.panel != nil || Date() < self.startupUntil { self.refresh() }
+                if let self, self.panel != nil || !self.approvalIDs.isEmpty || Date() < self.startupUntil ||
+                    (!NSApp.isActive && NSApp.activationPolicy() == .regular) { self.refresh() }
             }
         }
         refresh()
@@ -35,6 +64,7 @@ import LocalAuthentication
         send(["action":"provisionQueue"]) { result in
             self.fetching = false
             if case .success(let response) = result, !self.saving, !KeyPortUpdates.shared.terminatingForUpdate {
+                self.updateInbox(Set(response["approvalIDs"] as? [String] ?? []))
                 let draft = response["draft"] as? Object
                 let ticket = draft?["ticket"] as? String
                 let sources = draft?["credentialSources"] as? [Object] ?? []

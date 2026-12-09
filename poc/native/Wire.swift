@@ -78,6 +78,7 @@ let macDir: URL = {
 let assets = macDir.deletingLastPathComponent().appendingPathComponent("Resources")
 let now: () -> Int = { Int(Date().timeIntervalSince1970) }
 let provisionNotification = Notification.Name(label + ".provision")
+let projectNotification = Notification.Name(label + ".projectsChanged")
 
 enum GatewayRegistration: String {
     case notRegistered = "not_registered"

@@ -20,9 +20,10 @@ private func workspace(_ path: String) throws -> (path: String, identity: String
     return (url.path,"\(device):\(inode)")
 }
 
+
 extension Store {
     func projects() throws -> [Object] {
-        try all(projectKind).sorted {
+        try all(projectKind).filter { $0["deletedAt"] == nil }.sorted {
             let first = $0["createdAt"] as? Int ?? 0, second = $1["createdAt"] as? Int ?? 0
             if first != second { return first < second }
             return ($0["id"] as? String ?? "") < ($1["id"] as? String ?? "")
@@ -30,68 +31,116 @@ extension Store {
     }
 
     func project(_ raw: String) throws -> Object {
-        guard let id = UUID(uuidString:raw), let project = try get(projectKind,id.uuidString) else {
+        guard let id = UUID(uuidString:raw), let project = try get(projectKind,id.uuidString),
+              project["deletedAt"] == nil else {
             throw projectFailure("项目不存在","project_not_found")
         }
         return project
     }
 
-    func projectAtDirectory(_ path: String) throws -> Object? {
+    func projectsAtDirectory(_ path: String) throws -> [Object] {
         let candidates = try projects()
         var location = URL(fileURLWithPath:try workspace(path).path,isDirectory:true)
         while true {
-            let current = try? workspace(location.path)
-            if let current, let match = candidates.first(where:{ $0["identity"] as? String == current.identity }) { return match }
-            if location.path == "/" { return nil }
+            if let current = try? workspace(location.path) {
+                let matches = candidates.filter { $0["identity"] as? String == current.identity }
+                if !matches.isEmpty { return matches }
+            }
+            if location.path == "/" { return [] }
             location = location.deletingLastPathComponent()
         }
     }
 
-    func projectForCall(_ message: Object,_ uri: String) throws -> String? {
+    func projectForCall(_ message: Object) throws -> Object? {
         if let id = message["projectID"] as? String {
-            if id == "unassigned" { return nil }
-            let project = try project(id)
-            guard (project["resources"] as? [String] ?? []).contains(uri) else {
-                throw projectFailure("请先把资源关联到此项目","project_resource_unbound")
-            }
-            return project["id"] as? String
+            return id == "unassigned" ? nil : try project(id)
         }
         guard let directory = message["directory"] as? String,
-              let project = try? projectAtDirectory(directory),
-              (project["resources"] as? [String] ?? []).contains(uri) else { return nil }
-        return project["id"] as? String
+              let candidates = try? projectsAtDirectory(directory), candidates.count == 1 else { return nil }
+        return candidates.first
     }
 
     func publicProject(_ project: Object) -> Object {
         project.filter { ["id","name","resources","createdAt"].contains($0.key) }
     }
 
-    func projectRequestReceipt(_ request: Object) -> Object {
-        request.filter { ["id","state","projectID","uri","kind","name"].contains($0.key) }
-    }
+    func projectPanel() throws -> Object { ["projects":try projects().map(publicProject)] }
 
-    func projectPanel() throws -> Object {
-        let projects = try projects().map(publicProject)
-        let pending = try all(projectRequestKind).filter {
-            $0["state"] as? String == "pending" && ($0["createdAt"] as? Int ?? 0) + 86400 > now()
+    func createProject(name raw: String, directory: String, identity: String? = nil) throws -> Object {
+        let location = try workspace(directory)
+        guard identity == nil || location.identity == identity else {
+            throw projectFailure("工作目录已变，请重新创建项目")
         }
-        return ["projects":projects,"requests":pending.map { $0.filter { $0.key != "identity" } }]
-    }
-
-    func submitProjectRequest(_ request: Object) throws -> Object {
-        let requests = try all(projectRequestKind)
-        let at = now()
-        for old in requests where (old["createdAt"] as? Int ?? 0) + 86400 * 7 < at {
-            try remove(projectRequestKind,field(old,"id"))
+        let name = trimmed(raw)
+        guard !name.isEmpty, name.count <= 64, !name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else {
+            throw projectFailure("请输入 1 至 64 个字符的项目名称")
         }
-        let recent = requests.filter { ($0["createdAt"] as? Int ?? 0) + 86400 > at && $0["state"] as? String == "pending" }
-        let identity = try field(request,"identity")
-        if let existing = recent.first(where:{ $0["identity"] as? String == identity }) { return projectRequestReceipt(existing) }
-        guard recent.count < 24 else { throw projectFailure("待处理的项目申请已满","project_queue_full") }
+        let projects = try projects()
+        if let existing = projects.first(where: {
+            $0["identity"] as? String == location.identity &&
+                ($0["name"] as? String)?.compare(name,options:[.caseInsensitive,.widthInsensitive]) == .orderedSame
+        }) { return existing }
+        guard projects.count < 200 else { throw projectFailure("已达到本机项目数量上限") }
         let id = UUID().uuidString
-        let pending = request.merging(["id":id,"createdAt":at,"state":"pending"]) { _, new in new }
-        try put(projectRequestKind,id,pending,insertOnly:true)
-        return projectRequestReceipt(pending)
+        let project: Object = ["id":id,"name":name,"identity":location.identity,"directory":location.path,
+                               "resources":[String](),"createdAt":now()]
+        try put(projectKind,id,project,insertOnly:true)
+        return project
+    }
+
+    @discardableResult
+    func linkProjectResource(_ project: Object,_ uri: String) throws -> Bool {
+        var resources = project["resources"] as? [String] ?? []
+        guard !resources.contains(uri) else { return false }
+        resources.append(uri)
+        var next = project
+        next["resources"] = resources
+        try put(projectKind,field(next,"id"),next)
+        return true
+    }
+
+    func setProjectDeleted(_ raw: String,deleted: Bool) throws -> Object {
+        guard let id = UUID(uuidString:raw), var project = try get(projectKind,id.uuidString) else {
+            throw projectFailure("项目不存在","project_not_found")
+        }
+        if !deleted && project["deletedAt"] != nil {
+            guard try projects().count < 200 else { throw projectFailure("已达到本机项目数量上限") }
+        }
+        project["deletedAt"] = deleted ? now() : nil
+        try put(projectKind,id.uuidString,project)
+        return ["projectID":id.uuidString,"state":deleted ? "deleted" : "ready"]
+    }
+
+    func assignProjectReceipt(_ message: Object) throws -> Object {
+        let project = try project(field(message,"projectID"))
+        let projectID = try field(project,"id")
+        guard let receiptID = UUID(uuidString:try field(message,"receiptID")),
+              var receipt = try get(callReceiptKind,receiptID.uuidString) else {
+            throw projectFailure("调用回执不存在","receipt_not_found")
+        }
+        let id = receiptID.uuidString
+        guard receipt["state"] as? String == "succeeded", receipt["asset"] is Object ||
+              !(receipt["assets"] as? [Object] ?? []).isEmpty else {
+            throw projectFailure("仅可归入已完成且有产物的调用","project_receipt_unavailable")
+        }
+        let current = receipt["projectID"] as? String
+        guard current == nil || current == projectID else {
+            throw projectFailure("该调用已归入其他项目","project_receipt_assigned")
+        }
+        if current == nil {
+            try transaction {
+                receipt["projectID"] = projectID
+                try put(callReceiptKind,id,receipt)
+                try linkProjectResource(project,field(receipt,"uri"))
+                for kind in ["audit","billing-history"] {
+                    if var row = try get(kind,id) {
+                        row["projectID"] = projectID
+                        try put(kind,id,row)
+                    }
+                }
+            }
+        }
+        return ["receiptID":id,"projectID":projectID,"state":"ready"]
     }
 }
 
@@ -99,74 +148,63 @@ extension Engine {
     func projectCommand(_ action: String,_ message: Object) throws -> Object {
         switch action {
         case "projectList":
-            return ["projects":try db.projects().map(db.publicProject)]
+            return try db.projectPanel()
         case "projectResolve":
-            if let found = try db.projectAtDirectory(field(message,"directory")) {
-                return ["state":"ready","project":db.publicProject(found)]
-            }
+            let candidates = try db.projectsAtDirectory(field(message,"directory")).map(db.publicProject)
+            if candidates.count == 1 { return ["state":"ready","project":candidates[0]] }
+            if candidates.count > 1 { return ["state":"ambiguous","projects":candidates] }
             return ["state":"unassigned","canRequestProject":true]
         case "projectDescribe":
             return ["project":try db.publicProject(db.project(field(message,"projectID")))]
         case "projectCreate":
-            let w = try workspace(field(message,"directory"))
-            if let existing = try db.projectAtDirectory(w.path) { return ["state":"ready","projectID":try field(existing,"id")] }
-            let name = trimmed(try field(message,"name"))
-            guard !name.isEmpty, name.count <= 64, !name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else {
-                throw projectFailure("请输入 1 至 64 个字符的项目名称")
-            }
-            return try db.submitProjectRequest(["kind":"create","name":name,"directory":w.path,"identity":w.identity])
+            let project = try db.createProject(name:field(message,"name"),directory:field(message,"directory"))
+            return ["state":"ready","projectID":try field(project,"id")]
         case "projectBind":
-            let project = try db.project(field(message,"projectID"))
-            let id = try field(project,"id"), uri = try field(message,"uri")
+            let project = try db.project(field(message,"projectID")), uri = try field(message,"uri")
             _ = try resource(uri)
-            if (project["resources"] as? [String] ?? []).contains(uri) { return ["state":"ready","projectID":id,"uri":uri] }
-            return try db.submitProjectRequest(["kind":"bind","projectID":id,"uri":uri,"name":try field(project,"name"),
-                                                "identity":id + "/" + uri])
+            try db.linkProjectResource(project,uri)
+            return ["state":"ready","projectID":try field(project,"id"),"uri":uri]
+        case "projectAssign":
+            return try db.assignProjectReceipt(message)
         case "projectStatus":
-            guard let id = UUID(uuidString:try field(message,"id")),
-                  let row = try db.get(projectRequestKind,id.uuidString) else { throw projectFailure("项目申请不存在","project_request_not_found") }
-            if row["state"] as? String == "pending", (row["createdAt"] as? Int ?? 0) + 86400 <= now() {
-                return ["id":id.uuidString,"state":"expired"]
+            guard let id = UUID(uuidString:try field(message,"id")) else {
+                throw projectFailure("项目不存在","project_not_found")
             }
-            return db.projectRequestReceipt(row)
+            if let row = try db.get(projectRequestKind,id.uuidString) {
+                return row.filter { ["id","state","projectID","uri","kind","name"].contains($0.key) }
+            }
+            return ["state":"ready","projectID":try field(db.project(id.uuidString),"id")]
         default:
             throw projectFailure("项目命令不可用")
         }
     }
 
-    func decideProjectRequest(_ message: Object) throws -> Object {
-        guard let id = UUID(uuidString:try field(message,"id")), var row = try db.get(projectRequestKind,id.uuidString),
-              row["state"] as? String == "pending", (row["createdAt"] as? Int ?? 0) + 86400 > now() else {
-            throw projectFailure("此项目申请已处理或过期","project_request_not_found")
-        }
-        try db.transaction {
-            if message["approve"] as? Bool == true {
-                if row["kind"] as? String == "create" {
-                    let directory = try field(row,"directory")
-                    let current = try workspace(directory)
-                    guard current.identity == row["identity"] as? String else { throw projectFailure("工作目录已变，请重新发起申请") }
-                    if let existing = try db.projectAtDirectory(directory) { row["projectID"] = existing["id"] }
-                    else {
-                        guard try db.projects().count < 200 else { throw projectFailure("已达到本机项目数量上限") }
-                        let projectID = UUID().uuidString
-                        try db.put(projectKind,projectID,["id":projectID,"name":try field(row,"name"),"identity":current.identity,
-                                                          "directory":current.path,"resources":[String](),"createdAt":now()],insertOnly:true)
-                        row["projectID"] = projectID
+    func migratePendingProjects() throws {
+        for var row in try db.all(projectRequestKind).reversed() where row["state"] as? String == "pending" {
+            let id = try field(row,"id")
+            if (row["createdAt"] as? Int ?? 0) + 86400 > now() {
+                do {
+                    try db.transaction {
+                        if row["kind"] as? String == "create" {
+                            let project = try db.createProject(name:field(row,"name"),directory:field(row,"directory"),
+                                                               identity:field(row,"identity"))
+                            row["projectID"] = project["id"]
+                        } else {
+                            let project = try db.project(field(row,"projectID")), uri = try field(row,"uri")
+                            _ = try resource(uri)
+                            try db.linkProjectResource(project,uri)
+                        }
+                        row["state"] = "ready"
+                        try db.put(projectRequestKind,id,row)
                     }
-                } else {
-                    var project = try db.project(field(row,"projectID"))
-                    let uri = try field(row,"uri")
-                    _ = try resource(uri)
-                    var resources = project["resources"] as? [String] ?? []
-                    if !resources.contains(uri) { resources.append(uri) }
-                    project["resources"] = resources
-                    try db.put(projectKind,field(project,"id"),project)
+                    continue
+                } catch let error as Failure where error.code.hasPrefix("project_") || error.code == "resource_not_found" {
+                    // A deleted project, retired resource or moved working directory is no longer valid.
                 }
-                row["state"] = "ready"
-            } else { row["state"] = "declined" }
-            try db.put(projectRequestKind,id.uuidString,row)
+            }
+            row["state"] = "expired"
+            try db.put(projectRequestKind,id,row)
         }
-        return db.projectRequestReceipt(row)
     }
 }
 

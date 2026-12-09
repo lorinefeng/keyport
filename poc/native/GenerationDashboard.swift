@@ -34,6 +34,8 @@ enum GenerationFilter: String, Hashable, CaseIterable {
     @State private var undoArchive: (uri: String, batch: String)?
     @State private var trashedFiles = Set<URL>()
     @State private var visibleChannels = Set<String>()
+    @State private var deletedProject: ProjectFolderData?
+    @State private var changingProjects = false
 
     private struct Channel: Identifiable {
         let id: String
@@ -45,10 +47,15 @@ enum GenerationFilter: String, Hashable, CaseIterable {
     }
 
     @ViewBuilder private var projectShelf: some View {
-        if !model.projects.isEmpty || !model.projectRequests.isEmpty {
+        if !model.projects.isEmpty || deletedProject != nil {
             VStack(alignment:.leading,spacing:9) {
                 Text(L("项目")).font(.headline)
-                ProjectRequests(model:model)
+                if let deletedProject {
+                    KeyPortBanner(L("已删除文件夹 %@",deletedProject.name),tone:.success) {
+                        Button(L("撤销")) { changeProject(deletedProject,deleted:false) }
+                            .buttonStyle(KeyPortButtonStyle(compact:true)).disabled(changingProjects || !model.online)
+                    }.transition(.drop(reduced:reduceMotion))
+                }
                 if !model.projects.isEmpty {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing:16) {
@@ -56,14 +63,26 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                                 GeometryReader { geometry in
                                     let frame = geometry.frame(in:.named(ProjectGallerySource.coordinateSpace))
                                     let calls = model.projectCovers[project.id] ?? []
-                                    Button {
-                                        openGallery(ProjectGallerySource(project:project,frame:frame))
-                                    } label: {
-                                        ProjectFolder(project:project,assets:projectCovers(calls))
+                                    ZStack(alignment:.bottomTrailing) {
+                                        Button {
+                                            openGallery(ProjectGallerySource(project:project,frame:frame))
+                                        } label: {
+                                            ProjectFolder(project:project,assets:projectCovers(calls))
+                                        }
+                                        .buttonStyle(ProjectFolderPressStyle())
+                                        .accessibilityLabel(project.name)
+                                        .accessibilityHint(L("打开项目图库"))
+                                        .contextMenu { deleteProjectButton(project) }
+                                        Menu {
+                                            deleteProjectButton(project)
+                                        } label: {
+                                            Image(systemName:"ellipsis").font(.system(size:12,weight:.semibold))
+                                                .foregroundStyle(.inkSoft).frame(width:20,height:20)
+                                        }
+                                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                        .accessibilityLabel(L("%@ 文件夹选项",project.name))
+                                        .padding(.trailing,12).padding(.bottom,13)
                                     }
-                                    .buttonStyle(ProjectFolderPressStyle())
-                                    .accessibilityLabel(project.name)
-                                    .accessibilityHint(L("打开项目图库"))
                                 }
                                 .frame(width:ProjectFolder.size.width,height:ProjectFolder.size.height)
                             }
@@ -72,6 +91,11 @@ enum GenerationFilter: String, Hashable, CaseIterable {
                 }
             }
         }
+    }
+
+    private func deleteProjectButton(_ project: ProjectFolderData) -> some View {
+        Button(L("删除项目文件夹"),role:.destructive) { changeProject(project,deleted:true) }
+            .disabled(changingProjects || !model.online)
     }
 
     private func projectCovers(_ calls: [Object]) -> [GenerationAsset] {
@@ -218,12 +242,30 @@ enum GenerationFilter: String, Hashable, CaseIterable {
             visibleChannels = next
         }
         .onChange(of:model.online) { if $0 { model.refreshGenerationCalls() } }
+        .onReceive(DistributedNotificationCenter.default().publisher(for:projectNotification)) { _ in
+            model.refreshGenerationCalls(afterMutation:true)
+        }
         .task(id:model.generationRefreshRevision) {
             do {
                 try await Task.sleep(nanoseconds:model.generationRefreshInterval * 1_000_000_000)
                 guard !Task.isCancelled else { return }
                 model.refreshGenerationCalls()
             } catch { /* 切页或请求完成时，重新安排下一次刷新。 */ }
+        }
+    }
+
+    private func changeProject(_ project: ProjectFolderData,deleted: Bool) {
+        changingProjects = true
+        taskError = ""
+        model.request(["action":deleted ? "projectDelete" : "projectRestore","projectID":project.id]) { result in
+            changingProjects = false
+            switch result {
+            case .success:
+                withKeyPortAnimation(KeyPortMotion.reveal,reduced:reduceMotion) { deletedProject = deleted ? project : nil }
+                model.refreshGenerationCalls(afterMutation:true)
+            case .failure(let failure):
+                taskError = (failure as? Failure)?.message ?? "操作失败"
+            }
         }
     }
 
@@ -328,6 +370,20 @@ enum GenerationFilter: String, Hashable, CaseIterable {
             if let task = call["upstreamTask"] as? String {
                 Text(L("上游任务 %@",task)).font(.system(.caption,design:.monospaced))
                     .foregroundStyle(.inkSoft).textSelection(.enabled)
+            }
+            if state == "succeeded", call["projectID"] == nil, !id.isEmpty, !GenerationAsset.from(call).isEmpty,
+               !model.projects.isEmpty {
+                Menu(L("归入项目")) {
+                    ForEach(model.projects.compactMap(ProjectFolderData.init),id:\.id) { project in
+                        Button(project.name) {
+                            model.request(["action":"projectAssign","receiptID":id,"projectID":project.id]) { result in
+                                if case .failure(let failure) = result {
+                                    taskError = (failure as? Failure)?.message ?? "操作失败"
+                                } else { model.refreshGenerationCalls(afterMutation:true) }
+                            }
+                        }
+                    }
+                }.menuStyle(.borderlessButton).fixedSize().font(.caption).disabled(!model.online)
             }
             if let percent = call["progressPercent"] as? Double, ["submitted","running"].contains(state) {
                 VStack(alignment:.leading,spacing:4) {
@@ -763,44 +819,6 @@ struct ProjectFolderData {
     }
 }
 
-@MainActor struct ProjectRequests: View {
-    @ObservedObject var model: Model
-    @State private var working: String?
-    @State private var error: String?
-
-    var body: some View {
-        ForEach(model.projectRequests.compactMap(ProjectFolderData.init),id:\.id) { request in
-            if let row = model.projectRequests.first(where:{ $0["id"] as? String == request.id }) {
-                let binding = row["kind"] as? String == "bind"
-                HStack(spacing:12) {
-                    VStack(alignment:.leading,spacing:3) {
-                        Text(binding ? L("关联资源到 %@",request.name) : L("创建项目 %@",request.name)).font(.subheadline.weight(.medium))
-                        if let target = row[binding ? "uri" : "directory"] as? String {
-                            Text(target).font(.caption).foregroundStyle(.inkSoft).lineLimit(1).truncationMode(.middle)
-                        }
-                    }
-                    Spacer()
-                    Button(L("拒绝")) { decide(request.id,false) }.buttonStyle(KeyPortButtonStyle(compact:true))
-                    Button(binding ? L("关联") : L("创建")) { decide(request.id,true) }.buttonStyle(.keyportPrimary)
-                }.padding(12).keyportCard().disabled(working != nil)
-            }
-        }
-        if let error { Text(L(error)).font(.caption).foregroundStyle(.inkSoft) }
-    }
-
-    private func decide(_ id: String,_ approve: Bool) {
-        working = id
-        error = nil
-        model.request(["action":"projectDecision","id":id,"approve":approve]) { result in
-            working = nil
-            if case .failure(let failure) = result { error = (failure as? Failure)?.message ?? "操作失败" }
-            model.refreshProjects()
-            model.refreshGenerationCalls(afterMutation:true)
-        }
-    }
-}
-
-
 struct ProjectGallerySource {
     static let coordinateSpace = "KeyPort.projectGallery"
     let project: ProjectFolderData
@@ -1128,14 +1146,9 @@ private struct ProjectFolderPressStyle: ButtonStyle {
                 front.stroke(LinearGradient(colors:[.white.opacity(dark ? 0.42 : 0.92),
                                                       .white.opacity(dark ? 0.13 : 0.58),.black.opacity(0.20)],
                                              startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
-                HStack(spacing:8) {
-                    Text(project.name).font(.system(size:14,weight:.semibold))
-                        .lineLimit(1).foregroundStyle(.ink)
-                    Spacer(minLength:0)
-                    Image(systemName:"arrow.up.right").font(.system(size:10,weight:.medium))
-                        .foregroundStyle(.inkSoft).opacity(hovered ? 0.9 : 0)
-                }
-                .padding(.horizontal,19).frame(maxHeight:.infinity,alignment:.bottom).padding(.bottom,17)
+                Text(project.name).font(.system(size:14,weight:.semibold)).lineLimit(1).foregroundStyle(.ink)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomLeading)
+                    .padding(.leading,19).padding(.trailing,44).padding(.bottom,17)
             }
             .shadow(color:.black.opacity(dark ? 0.52 : 0.17),radius:5,x:0,y:3)
             .rotation3DEffect(.degrees(opening ? -17 : -3),axis:(x:1,y:0,z:0),anchor:.bottom,perspective:0.65)

@@ -6,21 +6,29 @@ import os
 private final class ProvisionDesktopWake {
     private var nextLaunch = DispatchTime(uptimeNanoseconds:0)
     private var scheduled = false
+    private var projectChangeScheduled = false
+
+    func projectChanged() {
+        DispatchQueue.main.async { [self] in
+            guard !projectChangeScheduled else { return }
+            projectChangeScheduled = true
+            DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(120)) { [self] in
+                projectChangeScheduled = false
+                DistributedNotificationCenter.default().postNotificationName(projectNotification,object:nil,userInfo:nil,deliverImmediately:true)
+            }
+        }
+    }
     func signal() {
         DispatchQueue.main.async { [self] in
+            let url = macDir.deletingLastPathComponent().deletingLastPathComponent()
+            guard let id = Bundle(url:url)?.bundleIdentifier else { return }
+            if notifyRunningApp(id,at:url) { return }
             guard !scheduled else { return }
             scheduled = true
             DispatchQueue.main.asyncAfter(deadline:max(.now(),nextLaunch)) { [self] in
                 scheduled = false
+                if notifyRunningApp(id,at:url) { return }
                 nextLaunch = .now() + .seconds(5)
-                let url = macDir.deletingLastPathComponent().deletingLastPathComponent()
-                guard let id = Bundle(url:url)?.bundleIdentifier else { return }
-                let running = NSRunningApplication.runningApplications(withBundleIdentifier:id)
-                if running.contains(where:{ $0.bundleURL?.resolvingSymlinksInPath().path == url.path }) {
-                    // 唤醒信号没有业务内容。界面经签名 XPC 读取待批草案。
-                    DistributedNotificationCenter.default().post(name:provisionNotification,object:nil)
-                    return
-                }
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.activates = false
                 configuration.addsToRecentItems = false
@@ -29,6 +37,14 @@ private final class ProvisionDesktopWake {
                 NSWorkspace.shared.openApplication(at:url,configuration:configuration)
             }
         }
+    }
+
+    private func notifyRunningApp(_ id: String,at url: URL) -> Bool {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier:id)
+        guard running.contains(where:{ $0.bundleURL?.resolvingSymlinksInPath().path == url.path }) else { return false }
+        // 信号只通知刷新。桌面从签名 XPC 读取审批内容。
+        DistributedNotificationCenter.default().postNotificationName(provisionNotification,object:nil,userInfo:nil,deliverImmediately:true)
+        return true
     }
 }
 
@@ -123,7 +139,7 @@ final class Service: NSObject, NSXPCListenerDelegate {
         let user = NSXPCListener(machServiceName:label + ".public"), admin = NSXPCListener(machServiceName:label + ".admin")
         admin.setConnectionCodeSigningRequirement(adminRequirement)
         let desktopWake = ProvisionDesktopWake()
-        let dispatcher = try GatewayDispatch(engine,wakeDesktop:desktopWake.signal)
+        let dispatcher = try GatewayDispatch(engine,wakeDesktop:desktopWake.signal,projectChanged:desktopWake.projectChanged)
         let publicService = Service(dispatcher,false), adminService = Service(dispatcher,true)
         user.delegate = publicService; admin.delegate = adminService
         let timer = DispatchSource.makeTimerSource(queue:engine.queue)

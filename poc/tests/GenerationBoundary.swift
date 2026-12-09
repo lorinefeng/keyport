@@ -78,6 +78,33 @@ extension Boundary {
         try assetFilenameProperties()
         try projectPricingProperties()
         try projectGalleryPagination()
+        try projectApprovalMigration()
+    }
+
+    private static func projectApprovalMigration() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let db = try Store(root)
+        let ticket = UUID().uuidString, expired = UUID().uuidString
+        let location = root.resolvingSymlinksInPath().path
+        let attributes = try FileManager.default.attributesOfItem(atPath:location)
+        let identity = "\(attributes[.systemNumber] as! NSNumber):\(attributes[.systemFileNumber] as! NSNumber)"
+        let pending: Object = ["id":ticket,"kind":"create","name":"旧申请","directory":location,"identity":identity,
+                               "state":"pending","createdAt":now()]
+        try db.put("project-request",ticket,pending)
+        try db.put("project-request",expired,pending.merging(["id":expired,"name":"过期申请","createdAt":now()-86400]) { _, new in new })
+        let engine = try Engine(root:root)
+        let answer = try engine.projectCommand("projectStatus",["id":ticket])
+        let original = try field(answer,"projectID")
+        try require(answer["state"] as? String == "ready","升级后旧待批项目仍在等待")
+        try require(try engine.projectCommand("projectStatus",["id":expired])["state"] as? String == "expired","过期项目被重新创建")
+        let repeated = try engine.projectCommand("projectCreate",["name":"旧申请","directory":location])
+        try require(repeated["projectID"] as? String == original,"旧项目重试产生重复文件夹")
+        let other = try engine.projectCommand("projectCreate",["name":"同目录新项目","directory":location])
+        try require(other["state"] as? String == "ready" && other["projectID"] as? String != original &&
+                    engine.projectCommand("projectResolve",["directory":location])["state"] as? String == "ambiguous",
+                    "相同目录的不同项目被误合并")
+        print("PASS 项目升级自动迁移、过期保护、幂等复用及同目录的独立项目")
     }
 
     private static func projectGalleryPagination() throws {

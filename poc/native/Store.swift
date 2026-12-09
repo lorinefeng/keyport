@@ -70,6 +70,12 @@ final class Store {
                 AND json_extract(json,'$.createdAt') <= CAST(? AS INTEGER)
             """, [String(time)])
     }
+    func waitingProvisionDrafts(kind: String,at time: Int) throws -> [Object] {
+        try query("""
+            SELECT json FROM entries WHERE kind=? AND json_extract(json,'$.state')='awaiting_approval'
+                AND json_extract(json,'$.expiresAt')>CAST(? AS INTEGER) ORDER BY rowid
+            """,[kind,String(time)])
+    }
     func resourceModelTokens(_ uri: String) throws -> (used: Int, reserved: Int) {
         let row = try query("""
             SELECT json_object('used',COALESCE(SUM(json_extract(json,'$.inputTokens') + json_extract(json,'$.outputTokens')),0),

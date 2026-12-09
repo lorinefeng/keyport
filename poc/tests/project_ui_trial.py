@@ -2,7 +2,6 @@
 import json
 import os
 import plistlib
-import re
 import struct
 import subprocess
 import sys
@@ -19,7 +18,8 @@ sys.path.insert(0,str(root / "poc/tests"))
 import structure_trial as trial
 
 appearance = "dark" if "--dark" in sys.argv else "light"
-out = root / (".build/v061-ui-dark" if appearance == "dark" else ".build/v061-ui")
+out = root / (".build/v062-ui-dark" if appearance == "dark" else ".build/v062-ui")
+check_dock = "--dock" in sys.argv
 out.mkdir(exist_ok=True)
 trial.WORK.mkdir(exist_ok=True,parents=True)
 
@@ -85,6 +85,31 @@ def capture(state, name):
     result = desktop("screenshot", "--window-id", state["window"]["id"], path)
     assert result["ok"] and path.is_file(), result
 
+def mcp_invoke(cli, project_id, resource):
+    messages = [{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}]
+    for index,(name,arguments) in enumerate([
+        ("keyport_project_list",{}),
+        ("keyport_project_use",{"projectID":project_id}),
+        ("keyport_invoke",{"uri":resource,"operation":"makeCover","input":{}}),
+    ],start=2):
+        messages.append({"jsonrpc":"2.0","id":index,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+    wire = "".join(json.dumps(message)+"\n" for message in messages)
+    responses = [json.loads(line)["result"] for line in trial.run(cli,"mcp",input=wire).splitlines()]
+    assert all(not value.get("isError") for value in responses)
+    listed, selection, answer = [value["structuredContent"] for value in responses[1:]]
+    assert any(row["id"]==project_id for row in listed["projects"]) and selection["projectID"]==project_id
+    return answer
+
+def wait_dock(message, count):
+    if not check_dock:
+        return
+    deadline = time.monotonic() + 13
+    while time.monotonic() < deadline:
+        if attention_log.read_text().count(message) >= count:
+            return
+        time.sleep(.2)
+    raise RuntimeError(f"缺少 Dock 事件 {message!r} #{count}")
+
 with TemporaryDirectory(prefix="keyport-project-ui-",dir=out) as path, ThreadingHTTPServer(("127.0.0.1",0),API) as http:
     directory=Path(path).resolve()
     Thread(target=http.serve_forever,daemon=True).start()
@@ -93,11 +118,16 @@ with TemporaryDirectory(prefix="keyport-project-ui-",dir=out) as path, Threading
     app,bundle_id,service=trial.bundle(directory,mac,label,trial.free_port())
     info_path=app/"Contents/Info.plist"
     info=plistlib.loads(info_path.read_bytes())
-    info.update(CFBundleShortVersionString="0.6.1",CFBundleVersion="44",LSUIElement=True)
+    info.update(CFBundleShortVersionString="0.6.2",CFBundleVersion="45",LSUIElement=not check_dock)
     info_path.write_bytes(plistlib.dumps(info))
     trial.run("codesign","--force","--sign","-","--options","runtime",app)
     cli=app/"Contents/MacOS/keyport-cli"
     domain=f"gui/{os.getuid()}"
+    attention_log=out/"attention.log"
+    if check_dock:
+        with attention_log.open("w") as output:
+            stream=subprocess.Popen(["/usr/bin/log","stream","--style","compact","--level","info","--predicate",
+                f'subsystem == "{label}" AND category == "approval-attention"'],stdout=output,stderr=output)
     try:
         trial.run(trial.REGISTER,"-f",app)
         trial.run("launchctl","bootstrap",domain,service)
@@ -109,34 +139,41 @@ with TemporaryDirectory(prefix="keyport-project-ui-",dir=out) as path, Threading
             "method":"GET","path":"/cover","inputSchema":trial.object_schema({}),"requestEncoding":"none",
             "responseFormat":"file","mediaType":"image/png","metering":{"unit":"request","unitPrice":"0.04","currency":"USD"}}]}
         request=json.loads(trial.run(cli,"resource","submit","-","--request-id",str(uuid4()),input=json.dumps(manifest)))
+        wait_dock("Requested Dock attention",1)
         queue=trial.admin(app,"provisionQueue")["draft"]
         resource=trial.admin(app,"provisionApprove",ticket=request["ticket"],revision=queue["hash"],operations=["makeCover"])["uri"]
+        wait_dock("Cancelled Dock attention",1)
         press("生成状态与资产")
         saved={}
         preview_names={}
+        project=directory/"workspace"
+        project.mkdir()
         for name in ("礼盒主视觉","产品细节"):
-            project=directory/name
-            project.mkdir()
-            ask=json.loads(trial.run(cli,"project","create",name,project))
-            press("刷新调用记录")
-            await_ui(lambda row:row.get("name")==f"创建项目 {name}",timeout=22)
-            press("创建")
-            ready=json.loads(trial.run(cli,"project","status",ask["id"]))
+            ready=json.loads(trial.run(cli,"project","create",name,project))
             assert ready["state"]=="ready",ready
             proj=ready["projectID"]
-            bind=json.loads(trial.run(cli,"project","bind",proj,resource))
-            press("刷新调用记录")
-            await_ui(lambda row:row.get("name")==f"关联资源到 {name}",timeout=22)
-            press("关联")
-            assert json.loads(trial.run(cli,"project","status",bind["id"]))["state"]=="ready"
             preview_names[name]=set()
-            for _ in range(3 if not saved else 1):
-                answer=json.loads(trial.run(cli,"invoke",resource,"makeCover",cwd=project))
-                assert answer["projectID"]==proj and Path(answer["file"]).is_file()
+            for index in range(3 if not saved else 1):
+                repair = index == 2
+                if index == 0:
+                    answer=mcp_invoke(cli,proj,resource)
+                else:
+                    answer=json.loads(trial.run(cli,"invoke",resource,"makeCover","--project",
+                                               "unassigned" if repair else proj,cwd=project))
+                assert answer.get("projectID")== (None if repair else proj) and Path(answer["file"]).is_file()
+                if repair:
+                    assigned=json.loads(trial.run(cli,"project","assign",proj,answer["receiptID"]))
+                    assert assigned["projectID"]==proj and API.calls==3
                 preview_names[name].add(Path(answer["file"]).name)
+            await_ui(lambda row:row.get("name")==name and row.get("role")=="button",timeout=7)
+            assert resource in json.loads(trial.run(cli,"project","describe",proj))["project"]["resources"]
             trial.admin(app,"projectBudget",projectID=proj,currency="USD",limit="0.15")
             saved[name]=proj
-        press("刷新调用记录")
+        assert json.loads(trial.run(cli,"project","resolve",project))["state"]=="ambiguous"
+        assert len(json.loads(trial.run(cli,"project","list"))["projects"])==2
+        assert trial.admin(app,"provisionQueue")["approvalIDs"]==[]
+        if check_dock:
+            assert attention_log.read_text().count("Requested Dock attention")==1
         state,_=await_ui(lambda row:row.get("name")=="礼盒主视觉" and row.get("role")=="button")
         await_ui(lambda row:"4 条记录" in (row.get("name") or ""),timeout=22)
         time.sleep(1)
@@ -150,6 +187,15 @@ with TemporaryDirectory(prefix="keyport-project-ui-",dir=out) as path, Threading
         capture(state,"gallery.png")
         press("关闭图库")
         await_ui(lambda row:"4 条记录" in (row.get("name") or ""))
+        _, folder_options=await_ui(lambda row:row.get("description")=="礼盒主视觉 文件夹选项" and row.get("ref_id"))
+        selection=desktop("select",folder_options["ref_id"],"删除项目文件夹")
+        assert selection["ok"],selection
+        await_ui(lambda row:row.get("name")=="已删除文件夹 礼盒主视觉")
+        assert [p["name"] for p in json.loads(trial.run(cli,"project","list"))["projects"]]==["产品细节"]
+        await_ui(lambda row:"4 条记录" in (row.get("name") or ""))
+        press("撤销")
+        await_ui(lambda row:row.get("name")=="礼盒主视觉" and row.get("role")=="button")
+        assert len(trial.admin(app,"projectAssetPage",projectID=saved["礼盒主视觉"])["receipts"])==3
         press("用量统计")
         state,_=await_ui(lambda row:row.get("name")=="费用与预算")
         await_ui(lambda row:row.get("name")=="0.16")
@@ -159,10 +205,32 @@ with TemporaryDirectory(prefix="keyport-project-ui-",dir=out) as path, Threading
         assert selection["ok"],selection
         state,_ = await_ui(lambda row:row.get("name")=="已接近月预算")
         capture(state,"budget.png")
+        if check_dock:
+            trial.admin(app,"access",uri=resource,enabled=False)
+            before=API.calls
+            call=json.loads(trial.run(cli,"invoke",resource,"makeCover","--project",saved["礼盒主视觉"]))
+            assert call["state"]=="awaiting_approval" and API.calls==before
+            wait_dock("Requested Dock attention",2)
+            await_ui(lambda row:row.get("name")=="授权" and str(row.get("value"))=="1")
+            trial.admin(app,"reject",id=call["ticket"])
+            wait_dock("Cancelled Dock attention",2)
+            program=directory/"read.mjs"
+            program.write_text('console.log(JSON.stringify({operation:"makeCover",input:{}}))\nfor await (const chunk of process.stdin) {}\n')
+            proposed=json.loads(trial.run(cli,"propose",resource,"makeCover","{}",program,"--project",saved["礼盒主视觉"]))
+            assert proposed["state"]=="awaiting_approval" and API.calls==before
+            wait_dock("Requested Dock attention",3)
+            trial.admin(app,"approve",id=proposed["ticket"])
+            wait_dock("Cancelled Dock attention",3)
+            fixed=trial.admin(app,"run",id=proposed["ticket"])["result"]
+            assert fixed["projectID"]==saved["礼盒主视觉"] and Path(fixed["file"]).is_file() and API.calls==before+1
         evidence={"projectFolders":len(saved),"galleryAssets":3,"otherProjectExcluded":True,"callListPreserved":True,
                   "finderControlVisible":True,"assetFiles":4,"estimatedUSD":"0.16",
                   "monthlyWarningVisible":True,"appearance":appearance,
-                  "nativeProjectApproval":True,"nativeScreenshots":True}
+                  "projectReadyWithoutApproval":True,"projectDeleteAndUndo":True,
+                  "mcpSessionProjectInherited":True,
+                  "assignedExistingAssetWithoutRegeneration":True,"nativeScreenshots":True}
+        if check_dock:
+            evidence["nativeDockAttention"]=["resource","invoke","propose"]
         if "--sync-prices" in sys.argv:
             sync=trial.admin(app,"syncModelPrices")
             assert sync["count"] > 0
@@ -170,6 +238,9 @@ with TemporaryDirectory(prefix="keyport-project-ui-",dir=out) as path, Threading
         (out/"evidence.json").write_text(json.dumps(evidence,ensure_ascii=False,indent=2)+"\n")
         print(evidence,flush=True)
     finally:
+        if check_dock:
+            stream.terminate()
+            stream.wait(timeout=5)
         desktop("close-app",bundle_id)
         subprocess.run(["launchctl","bootout",f"{domain}/{label}"],capture_output=True)
         subprocess.run([trial.REGISTER,"-u",str(app)],capture_output=True)

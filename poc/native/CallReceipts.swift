@@ -116,7 +116,8 @@ extension Engine {
         var row: Object = ["receiptID":receiptID,"uri":uri,"operation":operation,
             "provider":resource["provider"] ?? "","client":client,"fingerprint":fingerprint,
             "state":"queued","method":method,"createdAt":at,"updatedAt":at]
-        row["projectID"] = try db.projectForCall(message,uri)
+        let project = try db.projectForCall(message)
+        row["projectID"] = project?["id"]
         if let call, let task = call["task"] as? Object {
             let binding = try taskBinding(resource)
             row["taskBinding"] = binding
@@ -127,7 +128,12 @@ extension Engine {
                 row["projectID"] = tracked["projectID"]
             }
         }
-        try db.put(callReceiptKind,receiptID,row,insertOnly:true)
+        try db.transaction {
+            if let project, row["projectID"] as? String == project["id"] as? String {
+                try db.linkProjectResource(project,uri)
+            }
+            try db.put(callReceiptKind,receiptID,row,insertOnly:true)
+        }
         return .queued(receiptID)
     }
 

@@ -50,6 +50,7 @@ final class Engine {
         let paths = [macDir.appendingPathComponent("keyport-node").path,"/opt/homebrew/bin/node","/usr/local/bin/node"]
         guard let path = paths.first(where: { FileManager.default.isExecutableFile(atPath:$0) }) else { throw Failure("PoC 需要本机 Node 22.20 或更高版本") }
         runtime = URL(fileURLWithPath:path).resolvingSymlinksInPath()
+        try migratePendingProjects()
         try recoverProvisionStaging()
         try recoverCallReceipts()
         try recoverMediaSpool(root)
@@ -991,19 +992,25 @@ final class Engine {
         var proposal: Object = ["id":id,"uri":uri,"operation":op,"input":input,"created":now(),"kind":action,
                                 "resourceHash":digest(try bytes(r))]
         if action == "invoke" { proposal["receiptID"] = m["_receiptID"] }
+        var proposalProject: Object?
         if action == "propose" {
             let source = try field(m,"source")
             try require(source.utf8.count <= 16_384, "程序超出 16 KiB")
             proposal["source"] = source; proposal["sha256"] = digest(Data(source.utf8))
             proposal["runtime"] = try runtimeHash()
+            proposalProject = try db.projectForCall(m)
+            proposal["projectID"] = proposalProject?["id"]
         }
-        try db.put("pending",id,proposal)
+        try db.transaction {
+            if let proposalProject { try db.linkProjectResource(proposalProject,uri) }
+            try db.put("pending",id,proposal)
+        }
         return .answer(["state":"awaiting_approval","ticket":id])
     }
     func handle(_ m: Object, admin: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let action = try field(m,"action"), uri = m["uri"] as? String ?? ""
         switch action {
-        case "projectList","projectResolve","projectDescribe","projectCreate","projectBind","projectStatus":
+        case "projectList","projectResolve","projectDescribe","projectCreate","projectBind","projectStatus","projectAssign":
             return try projectCommand(action,m)
         case "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel":
             return try provisioning(action,m)
@@ -1039,7 +1046,7 @@ final class Engine {
         default: try require(admin, "此操作只允许桌面端执行")
         }
         switch action {
-        case "projectDecision": return try decideProjectRequest(m)
+        case "projectDelete", "projectRestore": return try db.setProjectDeleted(field(m,"projectID"),deleted:action == "projectDelete")
         case "projectPanel": return try db.projectPanel()
         case "projectBudget": return try setProjectBudget(m)
         case "operationPrice": return try setOperationPrice(m)

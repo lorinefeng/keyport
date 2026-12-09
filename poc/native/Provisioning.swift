@@ -195,9 +195,8 @@ extension Engine {
     }
 
     func nextProvision() throws -> Object {
-        var draft = try db.all(draftKind).reversed().first {
-            $0["state"] as? String == "awaiting_approval" && ($0["expiresAt"] as? Int ?? 0) > provisionTime()
-        }
+        let drafts = try db.waitingProvisionDrafts(kind:draftKind,at:provisionTime())
+        var draft = drafts.first
         if let raw = draft?["manifest"] as? Object {
             let manifest = try ResourceManifest(raw)
             if manifest.authentication != "none" {
@@ -211,7 +210,9 @@ extension Engine {
                 draft?["credentialSources"] = candidates
             }
         }
-        return ["draft":draft as Any? ?? NSNull()]
+        let calls = try db.all("pending").filter { now() - ($0["created"] as? Int ?? 0) < approvalLifetime }
+        return ["draft":draft as Any? ?? NSNull(),"approvalIDs":drafts.compactMap { $0["ticket"] as? String } +
+                calls.compactMap { $0["id"] as? String }]
     }
 
     private func matchesProvisionCredential(_ source: Object,_ target: Object) throws -> Bool {

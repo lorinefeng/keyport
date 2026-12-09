@@ -15,10 +15,11 @@ private let identifierArgument: Object = ["type":"string","format":"uuid"]
 private let projectSchemas: [(String,String,String,[String],Object)] = [
     ("list","projectList","列出本机项目及已关联的资源",[],[:]),
     ("resolve","projectResolve","按绝对工作目录识别项目；发现后可设置本会话项目",["directory"],["directory":["type":"string"]]),
-    ("create","projectCreate","为持续性工作申请创建项目。临时调用无需建项目",["directory","name"],["directory":["type":"string"],"name":["type":"string"]]),
-    ("bind","projectBind","申请关联已有资源；关联不授予调用权限",["projectID","uri"],["projectID":identifierArgument,"uri":["type":"string"]]),
+    ("create","projectCreate","优先复用已有项目。没有相关项目时立即创建，返回可用 ID",["directory","name"],["directory":["type":"string"],"name":["type":"string"]]),
+    ("bind","projectBind","立即关联资源。带项目 ID 调用时自动关联，资源原授权照常检查",["projectID","uri"],["projectID":identifierArgument,"uri":["type":"string"]]),
+    ("assign","projectAssign","用确切回执 ID 将未归类的已完成产物归入已有项目",["projectID","receiptID"],["projectID":identifierArgument,"receiptID":identifierArgument]),
     ("describe","projectDescribe","查看项目与资源绑定",["projectID"],["projectID":identifierArgument]),
-    ("status","projectStatus","查询项目创建或绑定申请的状态",["id"],["id":identifierArgument]),
+    ("status","projectStatus","查询项目 ID 或旧版项目申请票据",["id"],["id":identifierArgument]),
     ("use","projectUse","设置本 MCP 会话的项目。用 unassigned 清除项目归属",["projectID"],["projectID":["type":"string"]])
 ]
 private let provisionSchemas: [(String,String,String,[String],Object)] = [
@@ -159,9 +160,10 @@ private func projectCLI(_ args: [String]) throws -> Object {
     case ("resolve",2),("resolve",3): return ["action":"projectResolve","directory":args.count == 3 ? args[2] : cwd]
     case ("create",3),("create",4): return ["action":"projectCreate","name":args[2],"directory":args.count == 4 ? args[3] : cwd]
     case ("bind",4): return ["action":"projectBind","projectID":args[2],"uri":args[3]]
+    case ("assign",4): return ["action":"projectAssign","projectID":args[2],"receiptID":args[3]]
     case ("describe",3): return ["action":"projectDescribe","projectID":args[2]]
     case ("status",3): return ["action":"projectStatus","id":args[2]]
-    default: throw Failure("用法：keyport project list | resolve [DIR] | create NAME [DIR] | bind ID URI | describe ID | status TICKET")
+    default: throw Failure("用法：keyport project list | resolve [DIR] | create NAME [DIR] | bind ID URI | assign ID RECEIPT | describe ID | status ID")
     }
 }
 @main struct CLI {
@@ -170,12 +172,13 @@ private func projectCLI(_ args: [String]) throws -> Object {
             var args = Array(CommandLine.arguments.dropFirst())
             var requestID: String?
             var projectID: String?
-            while ["invoke","stream"].contains(args.first ?? ""),args.count >= 5,
+            while ["invoke","stream","propose"].contains(args.first ?? ""),args.count >= 5,
                   ["--request-id","--project"].contains(args[args.count - 2]) {
                 if args[args.count - 2] == "--project" {
                     try require(projectID == nil,"项目参数重复")
                     projectID = args.last
                 } else {
+                    try require(args.first != "propose","固定程序提案不接受请求 ID 参数")
                     try require(requestID == nil,"请求 ID 参数重复")
                     requestID = args.last
                 }
@@ -212,6 +215,8 @@ private func projectCLI(_ args: [String]) throws -> Object {
                 let url = URL(fileURLWithPath:args[4])
                 let source = try String(contentsOf:url,encoding:.utf8)
                 msg = ["action":"propose","uri":args[1],"operation":args[2],"input":try decode(Data(args[3].utf8)),"source":source]
+                msg["directory"] = FileManager.default.currentDirectoryPath
+                msg["projectID"] = projectID
             default: throw Failure("用法：keyport doctor [URI] | list | describe URI | invoke URI OP [JSON | --input FILE|-] [--request-id UUID] [--project ID] | calls [URI] | call-status ID | call-refresh ID | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | project | mcp")
             }
             if msg["action"] as? String == "invoke" {
