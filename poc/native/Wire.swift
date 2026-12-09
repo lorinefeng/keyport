@@ -217,7 +217,7 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     let payload = try bytes(message)
     try checkMessageSize(payload.count,action:message["action"] as? String ?? "")
     remote.exchange(payload) { data = $0; done.signal() }
-    let fast = ["list","describe","result","calls","callStatus","refreshCall","generationDashboard","diagnosticReport","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
+    let fast = ["list","describe","result","calls","callStatus","refreshCall","generationDashboard","projectAssetPage","diagnosticReport","overview","usageDashboard","prepareForUpdate","cancelUpdatePreparation",
                 "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel","provisionQueue"]
         .contains(message["action"] as? String ?? "")
     let action = message["action"] as? String

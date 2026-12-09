@@ -11,7 +11,7 @@ enum ReceiptStart {
 
 private func publicReceipt(_ value: Object) -> Object {
     var result = value
-    for key in ["fingerprint","taskBinding","taskContract","pollContract","pollAt","trackUntil","pollFailures","lastManualRefresh"] {
+    for key in ["fingerprint","taskBinding","taskContract","pollContract","pollAt","trackUntil","pollFailures","lastManualRefresh","costPlan"] {
         result[key] = nil
     }
     if canRefreshTask(value) { result["canRefreshTask"] = true }
@@ -28,14 +28,18 @@ private func canRefreshTask(_ row: Object) -> Bool {
 
 extension Store {
     func generationDashboard(_ input: Object) throws -> Object {
-        let snapshot = try generationReceipts(input["filter"] as? String ?? "all")
+        let projectID = input["projectID"] as? String
+        let snapshot = try generationReceipts(input["filter"] as? String ?? "all",projectID:projectID)
         let calls = snapshot.rows.map { receipt -> Object in
             var row = publicReceipt(receipt)
             row["canArchive"] = ["succeeded","failed","not_sent"].contains(receipt["state"] as? String ?? "")
                 && receipt["pollAt"] == nil
             return row
         }
-        return ["calls":calls,"hasArchived":snapshot.archived,"hasActive":snapshot.active]
+        var panel = try projectPanel()
+        let covers = try projectCoverReceipts()
+        panel["projectCovers"] = covers.mapValues { $0.map(publicReceipt) }
+        return panel.merging(["calls":calls,"hasArchived":snapshot.archived,"hasActive":snapshot.active]) { _, new in new }
     }
 
     func listReceipts(_ input: Object) throws -> Object {
@@ -83,7 +87,10 @@ extension Engine {
             throw Failure("操作名称无效",code:"operation_not_found")
         }
         let input = message["input"] as? Object ?? [:]
-        let fingerprint = digest(try bytes(["uri":uri,"operation":operation,"input":input]))
+        var identity: Object = ["uri":uri,"operation":operation,"input":input]
+        // Same request can be polled after a client changes working directory.
+        if let explicit = message["projectID"] as? String { identity["projectID"] = explicit }
+        let fingerprint = digest(try bytes(identity))
         let id: UUID
         if message["requestID"] != nil {
             guard let raw = message["requestID"] as? String, let value = UUID(uuidString:raw) else {
@@ -109,9 +116,16 @@ extension Engine {
         var row: Object = ["receiptID":receiptID,"uri":uri,"operation":operation,
             "provider":resource["provider"] ?? "","client":client,"fingerprint":fingerprint,
             "state":"queued","method":method,"createdAt":at,"updatedAt":at]
-        if let call, call["task"] is Object {
-            row["taskBinding"] = try taskBinding(resource)
+        row["projectID"] = try db.projectForCall(message,uri)
+        if let call, let task = call["task"] as? Object {
+            let binding = try taskBinding(resource)
+            row["taskBinding"] = binding
             row["taskContract"] = digest(try bytes(call))
+            if task["kind"] as? String == "status", let pointer = task["idInput"] as? String,
+               let upstreamID = ManifestTask.member(input,pointer) as? String,
+               let tracked = try db.trackedTask(uri:uri,task:upstreamID,binding:binding,operation:operation) {
+                row["projectID"] = tracked["projectID"]
+            }
         }
         try db.put(callReceiptKind,receiptID,row,insertOnly:true)
         return .queued(receiptID)
@@ -148,8 +162,10 @@ extension Engine {
                 try recordTaskOutcome(row:&row,task:task,value:value)
             }
             recordAssets(value,in:&row)
+            row["charge"] = try db.get("audit",id)?["charge"]
             try db.put(callReceiptKind,id,row)
             value["receiptID"] = id
+            value["projectID"] = row["projectID"]
             return value
         case .failure(let error):
             let details = failure(error)
@@ -170,7 +186,17 @@ extension Engine {
             row["code"] = "gateway_restarted"
             row["retryable"] = wasQueued || ["GET","HEAD"].contains(row["method"] as? String ?? "")
             row["updatedAt"] = now()
-            try db.put(callReceiptKind,field(row,"receiptID"),row)
+            let id = try field(row,"receiptID")
+            try db.transaction {
+                if var entry = try db.get("audit",id), let plan = entry["costPlan"] as? Object {
+                    entry["charge"] = operationCharge(plan,state:"unknown")
+                    entry["costPlan"] = nil
+                    entry["status"] = "失败或结果未知"
+                    row["charge"] = entry["charge"]
+                    try db.put("audit",id,entry)
+                }
+                try db.put(callReceiptKind,id,row)
+            }
         }
     }
 
@@ -257,7 +283,8 @@ extension Engine {
             throw Failure("原任务的查询授权已停用",code:"task_query_not_authorized")
         }
         let input = task.statusInput(try field(row,"upstreamTask"))
-        return try prepareAudited(resource,name,input,paid:false,progress:progress,callPolicy:policy)
+        return try prepareAudited(resource,name,input,paid:false,progress:progress,callPolicy:policy,
+                                  projectID:row["projectID"] as? String)
     }
 
     func finishTaskQuery(_ id: String,_ outcome: Result<Object,Error>) throws {
@@ -271,21 +298,29 @@ extension Engine {
             row["trackingIssue"] = code
             row["pollAt"] = now() + min(120,taskPollInterval * failures)
             if code == "task_resource_changed" {
-                if row["state"] as? String != "succeeded" { row["state"] = "outcome_unknown" }
-                row["pollAt"] = nil
+                try expireTaskTracking(row,issue:code)
+                return
             }
             row["updatedAt"] = now()
             try db.put(callReceiptKind,id,row)
         }
     }
 
-    func expireTaskTracking(_ row: Object) throws {
+    func expireTaskTracking(_ row: Object,issue: String = "task_tracking_expired") throws {
         var row = row
         if row["state"] as? String != "succeeded" { row["state"] = "outcome_unknown" }
-        row["trackingIssue"] = "task_tracking_expired"
+        row["trackingIssue"] = issue
         row["pollAt"] = nil
         row["updatedAt"] = now()
-        try db.put(callReceiptKind,field(row,"receiptID"),row)
+        let id = try field(row,"receiptID")
+        try db.transaction {
+            if var entry = try db.get("audit",id), let plan = entry["costPlan"] as? Object {
+                entry["charge"] = operationCharge(plan,state:"unknown")
+                row["charge"] = entry["charge"]
+                try db.put("audit",id,entry)
+            }
+            try db.put(callReceiptKind,id,row)
+        }
     }
 
     private func updateTaskStatus(_ row: inout Object,_ value: Object) throws {
@@ -307,6 +342,18 @@ extension Engine {
         row["pollFailures"] = nil
         row["pollAt"] = ["submitted","running"].contains(state) ? now() + taskPollInterval : nil
         row["updatedAt"] = now()
+        if ["succeeded","failed"].contains(state), let id = row["receiptID"] as? String,
+           var entry = try db.get("audit",id), let plan = entry["costPlan"] as? Object {
+            entry["charge"] = operationCharge(plan,response:value,state:state == "succeeded" ? "estimated" : "unknown")
+            entry["costPlan"] = nil
+            row["charge"] = entry["charge"]
+            try db.transaction {
+                try db.put("audit",id,entry)
+                recordAssets(value,in:&row)
+                try db.put(callReceiptKind,id,row)
+            }
+            return
+        }
         recordAssets(value,in:&row)
         try db.put(callReceiptKind,field(row,"receiptID"),row)
     }

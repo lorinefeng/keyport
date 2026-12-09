@@ -175,6 +175,7 @@ struct ManifestOperation {
     let maxResponseBytes: Int?
     let assetLinks: ManifestAssetLinks?
     let embeddedAssets: ManifestEmbeddedAssets?
+    let metering: OperationMetering?
     let idempotencyHeader: String?
     let task: ManifestTask?
 
@@ -194,6 +195,7 @@ struct ManifestOperation {
         contract["maxResponseBytes"] = maxResponseBytes
         contract["assetLinks"] = assetLinks?.value
         contract["embeddedAssets"] = embeddedAssets?.value
+        contract["metering"] = metering?.value
         contract["idempotencyHeader"] = idempotencyHeader
         contract["task"] = task?.value
         return contract
@@ -201,7 +203,8 @@ struct ManifestOperation {
 
     init(_ value: Object,_ pointer: String, credentialName: String?) throws {
         try noExtra(value,["name","method","path","inputSchema","requestEncoding","responseFormat","mediaType",
-                           "maxResponseBytes","assetLinks","embeddedAssets","idempotencyHeader","task"],pointer)
+                           "maxResponseBytes","assetLinks","embeddedAssets","idempotencyHeader","task","metering"],pointer)
+        metering = try value["metering"].map { try OperationMetering($0,at(pointer,"metering")) }
         guard let name = value["name"] as? String, matches(name,#"[a-z][A-Za-z0-9]{0,31}"#), !builtinOperations.contains(name) else {
             throw ManifestIssue(at(pointer,"name"),"操作名称无效或为内置保留名称")
         }
@@ -573,6 +576,7 @@ struct ResourceManifest {
          "revision":true,"maximumInvokeMessageBytes":invokeMessageLimit,
          "maximumJSONBodyStringLength":manifestStringLimit,"defaultStringLength":defaultStringLimit,
          "mediaTypes":manifestMediaTypes.keys.sorted(),"maximumMediaFileBytes":NSNull(),
+         "metering":["units":OperationMetering.units,"kind":"estimate"],
          "embeddedAssets":["encoding":"base64","storage":"disk","maximumFiles":8],
          "signedAssetLinks":true,"idempotencyHeaders":["Idempotency-Key","X-Idempotency-Key"],
          "trackedTasks":["automaticStatus":true,"statusMethod":"GET","states":ManifestTask.states,
@@ -611,6 +615,7 @@ struct ResourceManifest {
                                 "mediaType":media, "idempotencyHeader":["enum":["Idempotency-Key","X-Idempotency-Key"]],
                                 "maxResponseBytes":["type":"integer","minimum":1],
                                 "task":["oneOf":[taskSubmit,taskStatus]],
+                                "metering":OperationMetering.schema,
                                 "embeddedAssets":schema(["pointer":["type":"string"],"mediaType":media]),
                                 "assetLinks":schema(["pointer":["type":"string"],"mediaType":media,
                                                      "hosts":["type":"array","items":["type":"string"],"minItems":1,"maxItems":6]])],
@@ -647,4 +652,70 @@ struct ResourceManifest {
 
 private extension String {
     var withLeadingSlash: String { "/" + self }
+}
+
+/// Operation pricing is a decimal estimate. A desktop override may also map a billed amount.
+struct OperationMetering {
+    static let units = ["request","image","video_second","character","credit"]
+    let value: Object
+    let unit: String
+    let currency: String
+    let unitPrice: Decimal
+    let inputPointer: String?
+    let outputPointer: String?
+    let billedPointer: String?
+
+    static func decimal(_ raw: Any?) -> Decimal? {
+        let text: String
+        if let value = raw as? String { text = value }
+        else if let value = raw as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() { text = value.stringValue }
+        else { return nil }
+        guard matches(text,#"(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,12})?"#) else { return nil }
+        return Decimal(string:text,locale:Locale(identifier:"en_US_POSIX"))
+    }
+
+    static func string(_ value: Decimal) -> String { NSDecimalNumber(decimal:value).stringValue }
+
+    init(_ raw: Any,_ path: String,desktop: Bool = false) throws {
+        guard let options = raw as? Object else { throw ManifestIssue(path,"计量规则须为对象") }
+        try noExtra(options,["unit","currency","unitPrice","quantityPointer","responseQuantityPointer"] +
+                    (desktop ? ["billedAmountPointer"] : []),path)
+        unit = try supported(options["unit"] as? String,Self.units,at(path,"unit"))
+        guard let currency = options["currency"] as? String, matches(currency,#"[A-Z]{3}"#),
+              options["unitPrice"] is String, let price = Self.decimal(options["unitPrice"]) else {
+            throw ManifestIssue(path,"请选择三字母币种，并以十进制字符串输入单价")
+        }
+        self.currency = currency
+        unitPrice = price
+        func pointer(_ key: String) throws -> String? {
+            guard let raw = options[key] else { return nil }
+            guard let value = raw as? String, value.utf8.count <= 256, matches(value,#"(?:/(?:[^/~*]|~[01])*){1,10}"#) else {
+                throw ManifestIssue(at(path,key),"请填写固定 JSON Pointer")
+            }
+            return value
+        }
+        inputPointer = try pointer("quantityPointer")
+        outputPointer = try pointer("responseQuantityPointer")
+        billedPointer = try pointer("billedAmountPointer")
+        if let inputPointer, !["path","query","body"].contains(ManifestTask.parts(inputPointer).first ?? "") {
+            throw ManifestIssue(at(path,"quantityPointer"),"数量字段须位于 path、query 或 body")
+        }
+        if unit != "request", inputPointer == nil, outputPointer == nil {
+            throw ManifestIssue(path,"此计费单位需要数量字段")
+        }
+        value = options
+    }
+
+    func quantity(_ object: Any,_ pointer: String?) -> Decimal? {
+        guard let pointer else { return unit == "request" ? 1 : nil }
+        let raw = ManifestTask.member(object,pointer)
+        if unit == "character", let text = raw as? String { return Decimal(text.unicodeScalars.count) }
+        return Self.decimal(raw)
+    }
+
+    static var schema: Object {
+        ["type":"object","additionalProperties":false,"required":["unit","currency","unitPrice"],
+         "properties":["unit":["enum":units],"currency":["type":"string","pattern":"^[A-Z]{3}$"],
+            "unitPrice":["type":"string"],"quantityPointer":["type":"string"],"responseQuantityPointer":["type":"string"]]]
+    }
 }

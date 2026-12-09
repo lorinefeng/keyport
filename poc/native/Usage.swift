@@ -15,6 +15,7 @@ struct ModelTokenUsage {
     let output: Int
     let cacheRead: Int?
     let cacheWrite: Int?
+    let extendedCacheWrite: Int
 
     init?(_ response: Object, wire: ModelWire) {
         let usage = response[wire == .gemini ? "usageMetadata" : "usage"] as? Object ?? [:]
@@ -48,6 +49,20 @@ struct ModelTokenUsage {
         self.output = output
         self.cacheRead = reads
         self.cacheWrite = writes
+        let oneHour = tokenCount((usage["cache_creation"] as? Object)?["ephemeral_1h_input_tokens"]) ?? 0
+        extendedCacheWrite = wire == .anthropic ? min(writes ?? 0,oneHour) : 0
+    }
+
+    // Input was normalized by the wire parser before pricing, so cached tokens are only charged once.
+    func publicEstimate(_ prices: Object) -> Decimal? {
+        guard let inRate = OperationMetering.decimal(prices["input"]),
+              let outRate = OperationMetering.decimal(prices["output"]) else { return nil }
+        let reads = cacheRead ?? 0, writes = cacheWrite ?? 0
+        guard reads == 0 || prices["cache_read"] != nil, writes == 0 || prices["cache_write"] != nil else { return nil }
+        let readRate = OperationMetering.decimal(prices["cache_read"]) ?? 0
+        let writeRate = OperationMetering.decimal(prices["cache_write"]) ?? 0
+        return (Decimal(input - reads - writes) * inRate + Decimal(output) * outRate +
+                Decimal(reads) * readRate + (Decimal(writes) + Decimal(extendedCacheWrite) * 6 / 10) * writeRate) / 1_000_000
     }
 
     func estimatedUSD(provider: String, origin: String, model: String) -> Decimal? {

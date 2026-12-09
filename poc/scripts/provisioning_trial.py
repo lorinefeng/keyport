@@ -71,7 +71,7 @@ def bundle(directory, client, credential_reuse):
                BUILD / "onecli-core/release/libkeyport_onecli.a", "-lcurl", "-lsqlite3"]
     base = ["Catalog", "Resources", "Manifest"]
     targets = {
-        "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "EmbeddedMedia", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
+        "keyportd": (base + ["ManifestHTTP", "MediaTransfer", "EmbeddedMedia", "Provisioning", "ResourceTransfer", "CallReceipts", "Projects", "Usage", "Streaming", "Store", "Video",
                              "Engine", "Grants", "GatewayDispatch", "Daemon"], network),
         "KeyPort": (base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard",
                             "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion", "KeyPortStyle", "KeyPortTheme",

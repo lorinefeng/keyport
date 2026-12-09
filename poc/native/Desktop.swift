@@ -190,6 +190,9 @@ private struct SearchField: View {
     @Published private(set) var online = false
     @Published private(set) var hasLoadedCatalog = false
     @Published private(set) var generationCalls: [Object]?
+    @Published private(set) var projects = [Object]()
+    @Published private(set) var projectRequests = [Object]()
+    @Published private(set) var projectCovers = [String:[Object]]()
     @Published private(set) var generationRefreshFailed = false
     @Published private(set) var generationRefreshRevision = 0
     @Published private(set) var generationFilter: GenerationFilter = .all
@@ -344,6 +347,9 @@ private struct SearchField: View {
             if case .success(let value) = result, let calls = value["calls"] as? [Object] {
                 self.generationSnapshots[filter] = calls
                 self.generationCalls = calls
+                self.projects = value["projects"] as? [Object] ?? []
+                self.projectRequests = value["requests"] as? [Object] ?? []
+                self.projectCovers = value["projectCovers"] as? [String:[Object]] ?? [:]
                 self.generationHasActiveCalls = value["hasActive"] as? Bool == true
                 self.hasArchivedGenerationCalls = value["hasArchived"] as? Bool == true
                 self.generationRefreshFailed = false
@@ -361,6 +367,13 @@ private struct SearchField: View {
                     }
                 }
             }
+        }
+    }
+    func refreshProjects() {
+        request(["action":"projectPanel"]) { result in
+            guard case .success(let panel) = result else { return }
+            self.projects = panel["projects"] as? [Object] ?? []
+            self.projectRequests = panel["requests"] as? [Object] ?? []
         }
     }
     private func scheduleGatewayRetry() {
@@ -1441,6 +1454,7 @@ private struct ResourceImportPreview: Identifiable {
     @State private var saveShakes = 0
     @State private var openedGenerationChannels = Set<String>()
     @State private var openedInitialGenerationChannel = false
+    @State private var projectGallery: ProjectGallerySource?
     @State private var resourceEditorVisible = false
     @State private var undoRemoval: (uri:String, since:Date, until:Date)?
     @State private var scrollToResource = ""
@@ -1570,6 +1584,12 @@ private struct ResourceImportPreview: Identifiable {
             }
         }
         .background { KeyPortRoomBackdrop(room:roomIndex).id(roomID) }
+        .disabled(projectGallery != nil)
+        .accessibilityHidden(projectGallery != nil)
+        .overlay {
+            ProjectGalleryLayer(model:model,source:projectGallery,close:closeProjectGallery)
+        }
+        .coordinateSpace(name:ProjectGallerySource.coordinateSpace)
         .frame(minWidth:800,minHeight:530)
         .onAppear {
             if tab == "调用记录" { tab = "用量统计" }
@@ -1625,10 +1645,16 @@ private struct ResourceImportPreview: Identifiable {
             model.refresh()
         }
         .onExitCommand {
-            if creatingResource && !saving { showCreate(false) }
+            if projectGallery != nil { closeProjectGallery() }
+            else if creatingResource && !saving { showCreate(false) }
             else if resourceEditorVisible { setResourceEditor(nil) }
         }
+        .onChange(of:tab) { if $0 != "生成状态与资产" { closeProjectGallery() } }
         .onChange(of:updateCanInstall) { updates.setEditingFinished($0) }
+    }
+    private func closeProjectGallery() {
+        guard projectGallery != nil else { return }
+        withKeyPortAnimation(KeyPortMotion.panel,reduced:reduceMotion) { projectGallery = nil }
     }
     private var panelOpen: Bool { resourceEditorVisible || creatingResource }
     /// 浅色房间的编号。SwiftUI 只在明暗变化时重新解析动态颜色，同为浅色的两间房互换时不会重画，
@@ -1675,7 +1701,9 @@ private struct ResourceImportPreview: Identifiable {
         case "资源": resources
         case "生成状态与资产":
             GenerationDashboard(model:model,accent:accent,opened:$openedGenerationChannels,
-                                openedInitialChannel:$openedInitialGenerationChannel)
+                                openedInitialChannel:$openedInitialGenerationChannel) { source in
+                withKeyPortAnimation(KeyPortMotion.panel,reduced:reduceMotion) { projectGallery = source }
+            }
         case "授权": approvals
         case "用量统计": history
         case "设置":
@@ -2610,7 +2638,8 @@ private struct ResourceImportPreview: Identifiable {
 
     var approvals: some View {
         VStack(alignment:.leading,spacing:12) {
-            if model.pending.isEmpty && model.grants.isEmpty { emptyState(L("暂无待批请求"),"按请求授权的调用会出现在这里。") }
+            ProjectRequests(model:model)
+            if model.pending.isEmpty && model.grants.isEmpty && model.projectRequests.isEmpty { emptyState(L("暂无待批请求"),"按请求授权的调用会出现在这里。") }
             ForEach(model.pending.indices,id:\.self) { index in
                 let request = model.pending[index], id = request["id"] as? String ?? ""
                 let running = grantOperations.contains(id)
@@ -2666,7 +2695,7 @@ private struct ResourceImportPreview: Identifiable {
                     }
                 }
             }
-        }
+        }.onAppear { model.refreshProjects() }
     }
 
     private func performGrantAction(_ action: String,id: String,quoteConfirmed: Bool? = nil) {

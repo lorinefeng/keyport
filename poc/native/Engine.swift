@@ -877,11 +877,15 @@ final class Engine {
     }
     func prepareAudited(_ r: Object, _ op: String, _ input: Object, paid: Bool,
                         progress: ((Object) -> Void)? = nil, callPolicy: Object? = nil,
-                        requestID: String? = nil) throws -> AuditedCall {
-        let id = UUID().uuidString
+                        requestID: String? = nil, projectID: String? = nil) throws -> AuditedCall {
+        let id = requestID ?? UUID().uuidString
         let at = now()
         let uri = try field(r,"uri")
         var entry: Object = ["at":at,"uri":uri,"provider":r["provider"] ?? "","operation":op,"status":"已开始"]
+        entry["projectID"] = projectID
+        let plan = try costPlan(r,op,input:input)
+        entry["costPlan"] = plan
+        entry["charge"] = operationCharge(plan,state:"reserved")
         let meter = meteredOperations.contains(op) && ModelWire.forResource(r) != nil ? ModelCallMeter() : nil
         let started = DispatchTime.now().uptimeNanoseconds
         var reservation: Int?
@@ -893,6 +897,12 @@ final class Engine {
                 let confirmed: Bool
                 if case .success = outcome { confirmed = meter.usage != nil } else { confirmed = false }
                 if confirmed || reservation == nil { entry.merge(meter.metadata(resource:r)) { _, new in new } }
+                if let model = meter.model, let usage = meter.usage,
+                   let rates = try? db.publicRate(for:r,model:model),
+                   let estimate = usage.publicEstimate(rates) {
+                    entry["estimatedUSD"] = NSDecimalNumber(decimal:estimate)
+                    entry["modelPriceSource"] = "models.dev"
+                }
                 entry["tokenReservation"] = meter.started && !confirmed ? reservation : nil
             }
             do {
@@ -902,6 +912,12 @@ final class Engine {
                     try db.put("model-discovery",field(r,"uri"),["binding":digest(try bytes(r)),"models":models])
                 }
                 if let state = result["state"] { entry["taskState"] = state }
+                let status = result["state"] as? String
+                if status != "submitted" {
+                    entry["charge"] = operationCharge(plan,response:result,state:status == "failed" ? "unknown" : "estimated",
+                                                       modelEstimate:entry["estimatedUSD"])
+                    entry["costPlan"] = nil
+                }
                 if ["createVideo","getVideo","renderQR"].contains(op), let file = result["file"] { entry["file"] = file }
                 if let task = result["task"] { entry["task"] = task }
                 if let sha = result["sha256"] { entry["sha256"] = sha }
@@ -913,6 +929,8 @@ final class Engine {
                 entry["status"] = ["token_quota_exceeded","token_usage_unconfirmed"].contains(code ?? "") ? "已拦截" : "失败或结果未知"
                 entry["reason"] = failure(error)["error"]
                 entry["code"] = failure(error)["code"]
+                entry["charge"] = operationCharge(plan,state:"unknown")
+                entry["costPlan"] = nil
                 try db.put("audit",id,entry)
                 throw error
             }
@@ -954,11 +972,15 @@ final class Engine {
         if requiresStoredCredential(r), r["credentialRef"] == nil {
             throw Failure("此资源需要先在 KeyPort 编辑页保存 API Key",code:"credential_required")
         }
-        if action == "invoke", uri == demoURI { return .call(try prepareAudited(r,op,input,paid:false)) }
+        let receipt = try (m["_receiptID"] as? String).flatMap { try db.get(callReceiptKind,$0) }
+        let projectID = receipt?["projectID"] as? String
+        if action == "invoke", uri == demoURI {
+            return .call(try prepareAudited(r,op,input,paid:false,requestID:m["_receiptID"] as? String,projectID:projectID))
+        }
         if let policy = try preauthorized(r,op) {
             if action == "propose" { return .answer(["state":"preauthorized","instruction":"程序可直接通过 CLI 或 MCP invoke 调用，无需提交版本"]) }
             return .call(try prepareAudited(r,op,input,paid:true,progress:progress,callPolicy:policy,
-                                            requestID:m["_receiptID"] as? String))
+                                            requestID:m["_receiptID"] as? String,projectID:projectID))
         }
         try require(op != "createVideo" || action == "propose", "付费提交需要固定程序提案")
         guard try bytes(m).count <= controlMessageLimit else {
@@ -981,6 +1003,8 @@ final class Engine {
     func handle(_ m: Object, admin: Bool, progress: ((Object) -> Void)? = nil) throws -> Object {
         let action = try field(m,"action"), uri = m["uri"] as? String ?? ""
         switch action {
+        case "projectList","projectResolve","projectDescribe","projectCreate","projectBind","projectStatus":
+            return try projectCommand(action,m)
         case "provisionSpec","provisionCapabilities","provisionValidate","provisionSubmit","provisionRevise","provisionStatus","provisionCancel":
             return try provisioning(action,m)
         case "list":
@@ -1015,6 +1039,11 @@ final class Engine {
         default: try require(admin, "此操作只允许桌面端执行")
         }
         switch action {
+        case "projectDecision": return try decideProjectRequest(m)
+        case "projectPanel": return try db.projectPanel()
+        case "projectBudget": return try setProjectBudget(m)
+        case "operationPrice": return try setOperationPrice(m)
+        case "projectFinancials": return try db.projectFinancials(m)
         case "exportResourceArchive": return try exportResourceArchive(m)
         case "diagnosticReport": return try diagnostics()
         case "inspectResourceArchive","importResourceArchive":
@@ -1032,9 +1061,9 @@ final class Engine {
             return try db.usage(uri)
         case "usageDashboard": return try db.usageDashboard(m)
         case "generationDashboard": return try db.generationDashboard(m)
-        case "archiveGeneration": return try db.archiveGenerationReceipts(field(m,"uri"))
+        case "archiveGeneration": return try db.archiveGenerationReceipts(field(m,"uri"),projectID:m["projectID"] as? String)
         case "restoreGeneration":
-            return try db.restoreGenerationReceipts(field(m,"uri"),batch:m["batch"] as? String,receipt:m["receiptID"] as? String)
+            return try db.restoreGenerationReceipts(field(m,"uri"),batch:m["batch"] as? String,receipt:m["receiptID"] as? String,projectID:m["projectID"] as? String)
         case "trashGenerationAsset": return try trashGenerationAsset(m)
         case "restoreCredentialAccess":
             let r = try resource(uri)

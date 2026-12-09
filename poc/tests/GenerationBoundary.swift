@@ -76,6 +76,70 @@ extension Boundary {
         }
         print("PASS 24 组生成回执属性：筛选组合、批次撤销、并存任务、幂等、文件引用和累计额度")
         try assetFilenameProperties()
+        try projectPricingProperties()
+        try projectGalleryPagination()
+    }
+
+    private static func projectGalleryPagination() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let db = try Store(root), projectID = UUID().uuidString, other = UUID().uuidString
+        try db.put("project",projectID,["id":projectID,"name":"图库"])
+        var expected = Set<String>()
+        for position in 0..<54 {
+            let id = UUID().uuidString
+            let file: Object = ["file":"/assets/\(id).png","mediaType":"image/png"]
+            var row: Object = ["projectID":position == 53 ? other : projectID,"createdAt":1000]
+            if position == 0 { row["asset"] = file }
+            else { row["assets"] = [file] }
+            try db.put("call-receipt",id,row)
+            if position != 53 { expected.insert(id) }
+            if position == 0 { try db.put("generation-archive",id,["archived":1]) }
+        }
+        let first = try db.projectAssetPage(["projectID":projectID])
+        guard let cursor = first["before"] as? Object else { throw Failure("项目图库缺少下一页游标") }
+        // A newly generated file must not shift the cursor for the open gallery.
+        try db.put("call-receipt",UUID().uuidString,
+                   ["projectID":projectID,"createdAt":1001,"assets":[["file":"/assets/new.png"]]])
+        let next = try db.projectAssetPage(["projectID":projectID,"before":cursor])
+        let firstRows = first["receipts"] as? [Object] ?? []
+        let nextRows = next["receipts"] as? [Object] ?? []
+        let all = firstRows + nextRows
+        try require(firstRows.count == 48 && nextRows.count == 5 && next["before"] == nil &&
+                    Set(all.compactMap { $0["id"] as? String }) == expected && all.contains { $0["asset"] is Object },
+                    "项目图库分页重复、遗漏、串项目或丢掉旧版资产")
+        print("PASS 项目图库图像游标、跨页、归档产物、旧版资产结构与项目隔离")
+    }
+
+    private static func projectPricingProperties() throws {
+        let data: Object = ["usage":["input_tokens":1_000,"output_tokens":500,"cache_read_input_tokens":200,
+            "cache_creation_input_tokens":100,"cache_creation":["ephemeral_1h_input_tokens":50]]]
+        let pricing: Object = ["input":"3","output":"15","cache_read":"0.3","cache_write":"3.75"]
+        try require(ModelTokenUsage(data,wire:.anthropic)?.publicEstimate(pricing) == Decimal(string:"0.0110475"),
+                    "Anthropic 缓存写入时长重复计费或计价不准")
+        let rule: Object = ["unit":"image","currency":"USD","unitPrice":"0.04","quantityPointer":"/body/n",
+                            "responseQuantityPointer":"/usage/generated_images","billedAmountPointer":"/usage/amount"]
+        let plan: Object = ["quantity":"3","rule":rule,"source":"desktop"]
+        try require(operationCharge(plan,state:"reserved")["amount"] as? String == "0.12","估算预留精度错误")
+        let result: Object = ["data":["usage":["generated_images":2,"amount":"0.06"]]]
+        let charge = operationCharge(plan,response:result,state:"estimated")
+        try require(charge["state"] as? String == "confirmed" && charge["amount"] as? String == "0.06" &&
+                    charge["quantity"] as? String == "2","上游结算未替换预留")
+        try denied { _ = try OperationMetering(rule,"/metering") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let db = try Store(root), projectID = UUID().uuidString
+        let uri = "keyport://api/example"
+        try db.put("project",projectID,["id":projectID,"name":"项目"])
+        let row: Object = ["uri":uri,"at":now()-600,"operation":"draw","status":"成功",
+                           "projectID":projectID,"charge":charge,"reason":"仅限调用明细"]
+        try db.put("audit","finished",row)
+        let before = try bytes(db.projectFinancials(["projectID":projectID]))
+        try db.compactHistory(before:now()-60)
+        try db.compactHistory(before:now()-60)
+        try require(try before == bytes(db.projectFinancials(["projectID":projectID])) &&
+                    db.get("billing-history","finished")?["reason"] == nil,"费用归档改变了统计或保留无关明细")
+        print("PASS 项目费用 Decimal 计价、缓存写入时长、媒体预留与实际结算、历史保留")
     }
 
     private static func assetFilenameProperties() throws {

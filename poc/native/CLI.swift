@@ -3,7 +3,7 @@ import Foundation
 let verbSchemas: [(String,String,[String],Object)] = [
     ("list","发现本机 API 资源",[],[:]),
     ("describe","读取资源操作、输入与计价",["uri"],["uri":["type":"string"]]),
-    ("invoke","调用指定操作，可传 UUID 作为 requestID；同一 ID 只执行一次",["uri","operation","input"],["uri":["type":"string"],"operation":["type":"string"],"input":["type":"object"],"requestID":["type":"string","format":"uuid"]]),
+    ("invoke","调用指定操作。沿用本会话项目，或设 projectID=unassigned 作为临时调用；requestID 保证幂等",["uri","operation","input"],["uri":["type":"string"],"operation":["type":"string"],"input":["type":"object"],"requestID":["type":"string","format":"uuid"],"projectID":["type":"string"]]),
     ("result","读取该提案或调用的结果",["ticket"],["ticket":["type":"string"]]),
     ("calls","查看本机 KeyPort 实时调用及最近回执",[],["uri":["type":"string"]]),
     ("call_status","按 receiptID 查询调用结果和本机产物",["receiptID"],["receiptID":["type":"string","format":"uuid"]]),
@@ -12,6 +12,15 @@ let verbSchemas: [(String,String,[String],Object)] = [
 ]
 private let manifestArgument: Object = ["type":"object"]
 private let identifierArgument: Object = ["type":"string","format":"uuid"]
+private let projectSchemas: [(String,String,String,[String],Object)] = [
+    ("list","projectList","列出本机项目及已关联的资源",[],[:]),
+    ("resolve","projectResolve","按绝对工作目录识别项目；发现后可设置本会话项目",["directory"],["directory":["type":"string"]]),
+    ("create","projectCreate","为持续性工作申请创建项目。临时调用无需建项目",["directory","name"],["directory":["type":"string"],"name":["type":"string"]]),
+    ("bind","projectBind","申请关联已有资源；关联不授予调用权限",["projectID","uri"],["projectID":identifierArgument,"uri":["type":"string"]]),
+    ("describe","projectDescribe","查看项目与资源绑定",["projectID"],["projectID":identifierArgument]),
+    ("status","projectStatus","查询项目创建或绑定申请的状态",["id"],["id":identifierArgument]),
+    ("use","projectUse","设置本 MCP 会话的项目。用 unassigned 清除项目归属",["projectID"],["projectID":["type":"string"]])
+]
 private let provisionSchemas: [(String,String,String,[String],Object)] = [
     ("spec","provisionSpec","读取 Resource Manifest 规范、示例和运行规则",[],[:]),
     ("capabilities","provisionCapabilities","查询 Manifest 支持的协议、格式和限制",[],[:]),
@@ -26,6 +35,7 @@ private let provisionSchemas: [(String,String,String,[String],Object)] = [
 ]
 func serveMCP() {
     var client = "MCP"
+    var selectedProject: String?
     while let line = readLine() {
         var id: Any = NSNull()
         var reply: Object
@@ -47,7 +57,8 @@ func serveMCP() {
                 result = ["protocolVersion":versions.contains(requested) ? requested : versions[0],"capabilities":["tools":Object()],"serverInfo":["name":"keyport","version":"0.1"]]
             case "ping": result = [:]
             case "tools/list":
-                let tools = verbSchemas + provisionSchemas.map { ("resource_" + $0.0,$0.2,$0.3,$0.4) }
+                let tools = verbSchemas + provisionSchemas.map { ("resource_" + $0.0,$0.2,$0.3,$0.4) } +
+                    projectSchemas.map { ("project_" + $0.0,$0.2,$0.3,$0.4) }
                 result = ["tools":tools.map { name, desc, required, props -> Object in
                     ["name":"keyport_" + name,"description":desc,"inputSchema":["type":"object","properties":props,"required":required,"additionalProperties":false] as Object]
                 }]
@@ -55,10 +66,14 @@ func serveMCP() {
                 let params = msg["params"] as? Object ?? [:]
                 let name = try fieldCLI(params,"name")
                 guard let action = verbSchemas.first(where:{ "keyport_" + $0.0 == name })?.0 ??
-                        provisionSchemas.first(where:{ "keyport_resource_" + $0.0 == name })?.1 else { throw Failure("未知工具") }
+                        provisionSchemas.first(where:{ "keyport_resource_" + $0.0 == name })?.1 ??
+                        projectSchemas.first(where:{ "keyport_project_" + $0.0 == name })?.1 else { throw Failure("未知工具") }
                 var args = params["arguments"] as? Object ?? [:]
                 args["action"] = ["call_status":"callStatus","call_refresh":"refreshCall"][action] ?? action
-                if action == "invoke" { args["client"] = client }
+                if action == "invoke" {
+                    args["client"] = client
+                    if args["projectID"] == nil { args["projectID"] = selectedProject }
+                }
                 do {
                     var progress: ((Object) -> Void)?
                     if args["operation"] as? String == "chatStream",
@@ -71,7 +86,15 @@ func serveMCP() {
                             printJSON(event)
                         }
                     }
-                    let value = try rpc(args,progress:progress)
+                    let value: Object
+                    if action == "projectUse" {
+                        let id = try fieldCLI(args,"projectID")
+                        if id != "unassigned" { _ = try rpc(["action":"projectDescribe","projectID":id]) }
+                        selectedProject = id
+                        value = ["projectID":id]
+                    } else {
+                        value = try rpc(args,progress:progress)
+                    }
                     result = ["content":[["type":"text","text":String(decoding:try bytes(value),as:UTF8.self)]],
                               "structuredContent":value]
                 } catch {
@@ -129,21 +152,45 @@ private func resourceCommand(_ args: [String]) throws -> Object {
     }
     return message
 }
+private func projectCLI(_ args: [String]) throws -> Object {
+    let cwd = FileManager.default.currentDirectoryPath
+    switch (args.dropFirst().first ?? "",args.count) {
+    case ("list",2): return ["action":"projectList"]
+    case ("resolve",2),("resolve",3): return ["action":"projectResolve","directory":args.count == 3 ? args[2] : cwd]
+    case ("create",3),("create",4): return ["action":"projectCreate","name":args[2],"directory":args.count == 4 ? args[3] : cwd]
+    case ("bind",4): return ["action":"projectBind","projectID":args[2],"uri":args[3]]
+    case ("describe",3): return ["action":"projectDescribe","projectID":args[2]]
+    case ("status",3): return ["action":"projectStatus","id":args[2]]
+    default: throw Failure("用法：keyport project list | resolve [DIR] | create NAME [DIR] | bind ID URI | describe ID | status TICKET")
+    }
+}
 @main struct CLI {
     static func main() {
         do {
             var args = Array(CommandLine.arguments.dropFirst())
             var requestID: String?
-            if args.first == "invoke", args.count >= 5, args[args.count - 2] == "--request-id" {
-                requestID = args.last
+            var projectID: String?
+            while ["invoke","stream"].contains(args.first ?? ""),args.count >= 5,
+                  ["--request-id","--project"].contains(args[args.count - 2]) {
+                if args[args.count - 2] == "--project" {
+                    try require(projectID == nil,"项目参数重复")
+                    projectID = args.last
+                } else {
+                    try require(requestID == nil,"请求 ID 参数重复")
+                    requestID = args.last
+                }
                 args.removeLast(2)
             }
             var msg: Object
             switch (args.first ?? "",args.count) {
             case ("mcp",1): serveMCP(); return
             case ("resource",_): msg = try resourceCommand(args)
+            case ("project",_): msg = try projectCLI(args)
             case ("stream",3):
                 msg = ["action":"invoke","uri":args[1],"operation":"chatStream","input":try decode(Data(args[2].utf8)),"client":"CLI"]
+                msg["directory"] = FileManager.default.currentDirectoryPath
+                msg["projectID"] = projectID
+                msg["requestID"] = requestID
                 let result = try rpc(msg,progress:printJSON)
                 printJSON(["event":"result","result":result])
                 return
@@ -165,11 +212,13 @@ private func resourceCommand(_ args: [String]) throws -> Object {
                 let url = URL(fileURLWithPath:args[4])
                 let source = try String(contentsOf:url,encoding:.utf8)
                 msg = ["action":"propose","uri":args[1],"operation":args[2],"input":try decode(Data(args[3].utf8)),"source":source]
-            default: throw Failure("用法：keyport doctor [URI] | list | describe URI | invoke URI OP [JSON | --input FILE|-] [--request-id UUID] | calls [URI] | call-status ID | call-refresh ID | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | mcp")
+            default: throw Failure("用法：keyport doctor [URI] | list | describe URI | invoke URI OP [JSON | --input FILE|-] [--request-id UUID] [--project ID] | calls [URI] | call-status ID | call-refresh ID | stream URI JSON | propose URI OP JSON FILE.mjs | result TICKET | resource | project | mcp")
             }
             if msg["action"] as? String == "invoke" {
                 msg["client"] = "CLI"
                 msg["requestID"] = requestID
+                msg["directory"] = FileManager.default.currentDirectoryPath
+                msg["projectID"] = projectID
             }
             print(String(decoding:try bytes(rpc(msg)),as:UTF8.self))
         } catch {

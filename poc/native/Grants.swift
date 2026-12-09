@@ -87,7 +87,8 @@ extension Engine {
             try db.remove("pending",id)
             let receipt = p["receiptID"] as? String
             do {
-                let call = try prepareAudited(r,op,input,paid:false)
+                let projectID = try receipt.flatMap { try db.get(callReceiptKind,$0)?["projectID"] as? String }
+                let call = try prepareAudited(r,op,input,paid:false,requestID:receipt,projectID:projectID)
                 if let receipt { try markReceiptSending(receipt) }
                 var value = try call.run()
                 if let receipt { value = try finishReceipt(receipt,.success(value)) }

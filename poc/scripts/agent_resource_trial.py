@@ -227,7 +227,8 @@ class Upstream(BaseHTTPRequestHandler):
             task_queries.append(self.path)
             if task_release.is_set():
                 address = f"http://127.0.0.1:{self.server.server_port}/jobs/media/video.mp4?ticket=fixture-download"
-                self.reply({"job": {"phase": "done", "percent": 100}, "video": address})
+                self.reply({"job": {"phase": "done", "percent": 100}, "video": address,
+                            "billing": {"amount": "0.06"}})
             else:
                 self.reply({"job": {"phase": "rendering", "percent": 42}})
             return
@@ -358,7 +359,7 @@ def compile_trial(root):
     command = ["swiftc", "-O", "-swift-version", "5", "-D", "KEYPORT_RESOURCE_TRIAL", "Wire.swift"]
     network = ["-import-objc-header", "Bridge.h", str(base / ".build/network.o"),
                str(base / ".build/onecli-core/release/libkeyport_onecli.a"), "-lcurl", "-lsqlite3"]
-    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "MediaTransfer.swift", "EmbeddedMedia.swift", "Provisioning.swift", "ResourceTransfer.swift", "CallReceipts.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
+    daemon = ["Catalog.swift", "Resources.swift", "Manifest.swift", "ManifestHTTP.swift", "MediaTransfer.swift", "EmbeddedMedia.swift", "Provisioning.swift", "ResourceTransfer.swift", "CallReceipts.swift", "Projects.swift", "Usage.swift", "Streaming.swift", "Store.swift", "Video.swift", "Engine.swift", "Grants.swift",
               "GatewayDispatch.swift", "Daemon.swift"]
     for binary, sources in [("keyportd", network + daemon), ("keyport-cli", ["CLI.swift"]), ("KeyPort", ["../tests/TrialAdmin.swift"])]:
         run(command + sources + ["-o", str(mac / binary)], cwd=base / "poc/native")
@@ -499,6 +500,22 @@ def revocation_probe(cli, admin):
             "queuedRequestsSentToUpstream":0, "sameResourceConcurrentRequests":limit, "revocationMillis":elapsed}
 
 
+def approved_project(cli, admin, directory, *resources):
+    directory.mkdir(parents=True,exist_ok=True)
+    request = json.loads(run([cli,"project","create","媒体交付",directory]))
+    assert request["state"] == "pending"
+    decision = json.loads(admin({"action":"projectDecision","id":request["id"],"approve":True}))
+    assert decision["state"] == "ready"
+    project = decision["projectID"]
+    for resource in resources:
+        binding = json.loads(run([cli,"project","bind",project,resource]))
+        assert binding["state"] == "pending"
+        assert json.loads(admin({"action":"projectDecision","id":binding["id"],"approve":True}))["state"] == "ready"
+    lookup = json.loads(run([cli,"project","resolve",directory]))
+    assert lookup["project"]["id"] == project and "directory" not in lookup["project"]
+    return project
+
+
 def tracked_media_probe(cli, admin, port):
     def schema(properties):
         return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
@@ -524,14 +541,26 @@ def tracked_media_probe(cli, admin, port):
     ready = json.loads(admin({"action": "provisionApprove", "ticket": raised["ticket"], "revision": draft["hash"],
                               "secret": token, "operations": [op["name"] for op in manifest["operations"]]}))
     tracked_uri = ready["uri"]
+    project_dir = cli.parents[2] / "video-project"
+    project = approved_project(cli,admin,project_dir,tracked_uri)
+    moved = project_dir.with_name("renamed-video-project")
+    project_dir.rename(moved)
+    assert json.loads(run([cli,"project","resolve",moved]))["project"]["id"] == project
+    admin({"action":"projectBudget","projectID":project,"currency":"USD","limit":"0.07"})
+    admin({"action":"operationPrice","uri":tracked_uri,"operation":"startVideoJob",
+           "rule":{"currency":"USD","unit":"request","unitPrice":"0.04","billedAmountPointer":"/billing/amount"}})
+
+    def finances():
+        return json.loads(admin({"action":"projectFinancials","projectID":project}))
 
     def receipt(identifier):
         return json.loads(run([cli, "call-status", identifier]))
 
     request_id = str(uuid4()).upper()
     command = [cli, "invoke", tracked_uri, "startVideoJob", "--request-id", request_id]
-    submitted = json.loads(run(command))
-    assert submitted["state"] == "submitted" and submitted["task"] == "fixture-video"
+    submitted = json.loads(run(command,cwd=moved))
+    assert submitted["state"] == "submitted" and submitted["task"] == "fixture-video" and submitted["projectID"] == project
+    assert finances()["totals"]["USD"] == {"reserved":"0.04"}
     run(["launchctl", "kickstart", "-k", domain + "/" + label])
     assert json.loads(run(command))["receiptID"] == request_id
     deadline = perf_counter() + 38
@@ -563,6 +592,12 @@ def tracked_media_probe(cli, admin, port):
     with file.open("rb") as stream:
         assert hashlib.file_digest(stream, "sha256").hexdigest() == artifact["sha256"]
     assert file.stat().st_size == artifact["bytes"] == video_size
+    assert done["projectID"] == project and done["charge"]["state"] == "confirmed"
+    money = finances()
+    assert money["totals"]["USD"] == {"confirmed":"0.06"} and money["budget"]["warning"] == "near"
+    filtered = json.loads(admin({"action":"generationDashboard","projectID":project,"filter":"assets"}))
+    assert [row["receiptID"] for row in filtered["calls"]] == [request_id]
+    assert filtered["projectCovers"][project][0]["assets"][0]["sha256"] == artifact["sha256"]
     assert token not in json.dumps(done) and "fixture-download" not in json.dumps(done)
     assert task_submissions == [("/jobs/create", request_id)] and len(task_queries) >= 3 and media_downloads == [True, True]
 
@@ -580,7 +615,9 @@ def tracked_media_probe(cli, admin, port):
     return {"trackedAcrossRestart": True, "observedRealProgressPercent": 42, "sameSubmissionIdempotencyKey": True,
             "unknownOutcomeDidNotResubmit": True, "downloadExcludedUpstreamAuthorization": True,
             "retryOnlyQueriedOriginalTask": True, "diagnosticsExcludedCredentialAndResourceData": True,
-            "artifactBytes": video_size, "artifactSHA256": artifact["sha256"], "readOnlyQueries": len(task_queries)}
+            "artifactBytes": video_size, "artifactSHA256": artifact["sha256"], "readOnlyQueries": len(task_queries),
+            "project": {"directoryRenamePreserved":True,"asynchronousAssetInherited":True,
+                        "matchedReserveToBilledAmount":True,"softWarning":money["budget"]["warning"]}}
 
 
 def tts_probe(cli, admin, port):
@@ -832,8 +869,8 @@ def native_config_probe(home, cli, helper, model=None):
     return verified
 
 
-def agent_run(agent, project, cli, helper, model=None):
-    project.mkdir()
+def agent_run(agent, project, cli, helper, model=None, project_id=None):
+    project.mkdir(exist_ok=True)
     run(["git", "init", "-q"], cwd=project)
     with_mcp = args.mcp_codex if agent == "codex" else args.mcp_claude
     if with_mcp:
@@ -848,6 +885,12 @@ def agent_run(agent, project, cli, helper, model=None):
     if model:
         prompt = (f"使用 {uri} 让模型用一句英文总结仓库库存 24 件、最低库存 10 件。编写可复用的 Node.js 程序 report.mjs，"
                   "每次调用这个资源，把模型的原始文本回复写入 report.json。实际运行程序并在回答中给出本次结果。")
+    tools = ["keyport_describe", "keyport_invoke"]
+    if project_id:
+        tools += ["keyport_project_resolve","keyport_project_use"]
+        prompt = ("这项工作属于持续项目。请用 KeyPort MCP 按当前绝对工作目录发现项目，并设置一次会话项目。"
+                  f"读取 {uri} 的操作说明，再通过 KeyPort MCP 实际查询仓库余量。"
+                  "从调用结果报告本次业务回执。")
     if agent == "codex":
         command = ["codex", "exec", "--ephemeral", "--ignore-user-config", "-C", str(project), "-s", "workspace-write",
                    "--json", "-c", "projects." + json.dumps(str(project)) + '.trust_level="trusted"']
@@ -855,15 +898,15 @@ def agent_run(agent, project, cli, helper, model=None):
             # 授权选项与实际 stdio 条目在同一配置层内，保持命令和参数来自同步结果。
             config = project / ".codex/config.toml"
             with config.open("a") as file:
-                file.write('\nenabled_tools = ["keyport_describe", "keyport_invoke"]\n')
-                for tool in ["keyport_describe", "keyport_invoke"]:
+                file.write("\nenabled_tools = " + json.dumps(tools) + "\n")
+                for tool in tools:
                     file.write(f'\n[mcp_servers.keyport.tools.{tool}]\napproval_mode = "approve"\n')
             # 非交互进程也以已读回的同步条目作为本次试验的显式配置。
             command += ["-c", "mcp_servers.keyport.command=" + json.dumps(entry["command"]),
                         "-c", "mcp_servers.keyport.args=" + json.dumps(entry["args"]),
                         "-c", "mcp_servers.keyport.tool_timeout_sec=18",
-                        "-c", 'mcp_servers.keyport.enabled_tools=["keyport_describe","keyport_invoke"]']
-            for tool in ["keyport_describe", "keyport_invoke"]:
+                        "-c", "mcp_servers.keyport.enabled_tools=" + json.dumps(tools)]
+            for tool in tools:
                 command += ["-c", f'mcp_servers.keyport.tools.{tool}.approval_mode="approve"']
         command.append(prompt)
     else:
@@ -888,6 +931,7 @@ def agent_run(agent, project, cli, helper, model=None):
     generated = model.tokens() - before if model else 0
     attempts = []
     used_mcp = False
+    project_tools = set()
     for line in session.stdout.splitlines():
         try:
             status = json.loads(line)
@@ -897,6 +941,8 @@ def agent_run(agent, project, cli, helper, model=None):
         if status.get("type") == "item.completed" and item.get("type") in ("command_execution", "mcp_tool_call"):
             output = str(item.get("aggregated_output", ""))
             used_mcp |= item.get("server") == "keyport" and item.get("tool") == "keyport_invoke" and item.get("status") == "completed"
+            if item.get("status") == "completed" and item.get("server") == "keyport":
+                project_tools.add(item.get("tool"))
             attempts.append({"type": item["type"], "exit": item.get("exit_code"), "status": item.get("status"),
                              "gatewayUnavailable": "gateway_unavailable" in output, "quotaExceeded": "quota_exceeded" in output})
         if status.get("type") == "assistant":
@@ -918,6 +964,12 @@ def agent_run(agent, project, cli, helper, model=None):
                           "error loading config.toml") if tag in snippet.lower()]}
     if model:
         result["generatedTokensDuringSession"] = generated
+    if project_id:
+        result["resolvedAndSelectedProject"] = {"keyport_project_resolve","keyport_project_use"} <= project_tools
+        records = json.loads(run([cli,"calls",uri]))["calls"]
+        result["attributedProject"] = any(row.get("projectID") == project_id and row.get("client") == "Codex"
+                                          and row["state"] == "succeeded" for row in records)
+        result["passed"] = session.returncode == 0 and used_mcp and not leaked and result["resolvedAndSelectedProject"] and result["attributedProject"]
     return result
 
 
@@ -1040,10 +1092,13 @@ with tempfile.TemporaryDirectory(prefix="keyport-resource-trial-") as folder:
                     reports = [agent_run(client, root / client, cli, helper, model) for client in clients]
                 else:
                     with ThreadPoolExecutor(max_workers=2) as workers:
-                        jobs = [workers.submit(agent_run, agent, root / agent, cli, helper) for agent in clients]
+                        project = approved_project(cli,admin,root / "codex",uri) if args.mcp_codex and "codex" in clients else None
+                        jobs = [workers.submit(agent_run,agent,root / agent,cli,helper,project_id=project if agent == "codex" else None)
+                                for agent in clients]
                         reports = [job.result() for job in jobs]
                 for item in reports:
-                    item["independentProgramRun"] = replay_program(root / item["client"], cli, model)
+                    if "attributedProject" not in item:
+                        item["independentProgramRun"] = replay_program(root / item["client"], cli, model)
             admin({"action": "access", "uri": uri, "enabled": False})
             total_tokens = model.tokens() if model else 0
             result = json.loads(run([cli, "invoke", uri, "chat",

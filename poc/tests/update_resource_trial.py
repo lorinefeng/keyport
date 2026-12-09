@@ -54,7 +54,7 @@ class ResourceContinuity:
                   "Store","Video","Engine","Grants","GatewayDispatch","Daemon"]
         historical = previous and not self.old_stable
         if not historical:
-            common += ["MediaTransfer", "EmbeddedMedia", "ResourceTransfer", "CallReceipts"]
+            common += ["MediaTransfer", "EmbeddedMedia", "ResourceTransfer", "CallReceipts", "Projects"]
         if not historical:
             common += ["VaultTransport"]
         for name in [*(name + ".swift" for name in common), "CLI.swift", "Bridge.h", "Network.c"]:

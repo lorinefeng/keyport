@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ImageIO
+import QuickLook
 import SwiftUI
 
 enum GenerationFilter: String, Hashable, CaseIterable {
@@ -23,6 +24,7 @@ enum GenerationFilter: String, Hashable, CaseIterable {
     let accent: Color
     @Binding var opened: Set<String>
     @Binding var openedInitialChannel: Bool
+    let openGallery: (ProjectGallerySource) -> Void
     @State private var playingFile: URL?
     @State private var taskError = ""
     @State private var refreshingTasks = Set<String>()
@@ -40,6 +42,43 @@ enum GenerationFilter: String, Hashable, CaseIterable {
         var inProgress: Int {
             calls.filter { ["queued","sending","submitted","running"].contains($0["state"] as? String ?? "") }.count
         }
+    }
+
+    @ViewBuilder private var projectShelf: some View {
+        if !model.projects.isEmpty || !model.projectRequests.isEmpty {
+            VStack(alignment:.leading,spacing:9) {
+                Text(L("项目")).font(.headline)
+                ProjectRequests(model:model)
+                if !model.projects.isEmpty {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing:16) {
+                            ForEach(model.projects.compactMap(ProjectFolderData.init),id:\.id) { project in
+                                GeometryReader { geometry in
+                                    let frame = geometry.frame(in:.named(ProjectGallerySource.coordinateSpace))
+                                    let calls = model.projectCovers[project.id] ?? []
+                                    Button {
+                                        openGallery(ProjectGallerySource(project:project,frame:frame))
+                                    } label: {
+                                        ProjectFolder(project:project,assets:projectCovers(calls))
+                                    }
+                                    .buttonStyle(ProjectFolderPressStyle())
+                                    .accessibilityLabel(project.name)
+                                    .accessibilityHint(L("打开项目图库"))
+                                }
+                                .frame(width:ProjectFolder.size.width,height:ProjectFolder.size.height)
+                            }
+                        }.padding(.horizontal,4).padding(.vertical,9)
+                    }.frame(height:ProjectFolder.size.height + 18)
+                }
+            }
+        }
+    }
+
+    private func projectCovers(_ calls: [Object]) -> [GenerationAsset] {
+        var seen = Set<URL>()
+        return Array(calls.flatMap(GenerationAsset.from)
+            .filter { ($0.kind == .image || $0.kind == .video) && !trashedFiles.contains($0.file)
+                && seen.insert($0.file).inserted }.prefix(3))
     }
 
     private struct Receipt: Identifiable {
@@ -75,6 +114,7 @@ enum GenerationFilter: String, Hashable, CaseIterable {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
+            projectShelf
             if model.generationFilter == .archived {
                 Text(L("已归档的记录")).font(.headline)
             } else {
@@ -710,5 +750,446 @@ private struct GenerationVideoSurface: NSViewRepresentable {
 
     func updateNSView(_ view: NSView,context: Context) {
         (view.layer as? AVPlayerLayer)?.player = player
+    }
+}
+
+struct ProjectFolderData {
+    let id: String
+    let name: String
+    init?(_ row: Object) {
+        guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+    }
+}
+
+@MainActor struct ProjectRequests: View {
+    @ObservedObject var model: Model
+    @State private var working: String?
+    @State private var error: String?
+
+    var body: some View {
+        ForEach(model.projectRequests.compactMap(ProjectFolderData.init),id:\.id) { request in
+            if let row = model.projectRequests.first(where:{ $0["id"] as? String == request.id }) {
+                let binding = row["kind"] as? String == "bind"
+                HStack(spacing:12) {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(binding ? L("关联资源到 %@",request.name) : L("创建项目 %@",request.name)).font(.subheadline.weight(.medium))
+                        if let target = row[binding ? "uri" : "directory"] as? String {
+                            Text(target).font(.caption).foregroundStyle(.inkSoft).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Spacer()
+                    Button(L("拒绝")) { decide(request.id,false) }.buttonStyle(KeyPortButtonStyle(compact:true))
+                    Button(binding ? L("关联") : L("创建")) { decide(request.id,true) }.buttonStyle(.keyportPrimary)
+                }.padding(12).keyportCard().disabled(working != nil)
+            }
+        }
+        if let error { Text(L(error)).font(.caption).foregroundStyle(.inkSoft) }
+    }
+
+    private func decide(_ id: String,_ approve: Bool) {
+        working = id
+        error = nil
+        model.request(["action":"projectDecision","id":id,"approve":approve]) { result in
+            working = nil
+            if case .failure(let failure) = result { error = (failure as? Failure)?.message ?? "操作失败" }
+            model.refreshProjects()
+            model.refreshGenerationCalls(afterMutation:true)
+        }
+    }
+}
+
+
+struct ProjectGallerySource {
+    static let coordinateSpace = "KeyPort.projectGallery"
+    let project: ProjectFolderData
+    let frame: CGRect
+}
+
+@MainActor struct ProjectGalleryLayer: View {
+    let model: Model
+    let source: ProjectGallerySource?
+    let close: () -> Void
+    @ReducedMotion private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let source {
+                let size = CGSize(width:min(900,geometry.size.width - 64),height:min(680,geometry.size.height - 72))
+                let center = CGPoint(x:geometry.size.width / 2,y:geometry.size.height / 2)
+                ZStack {
+                    Color.black.opacity(0.54).contentShape(Rectangle())
+                        .onTapGesture(perform:close)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                    ProjectGallery(model:model,project:source.project,close:close)
+                        .frame(width:size.width,height:size.height)
+                        .transition(reduceMotion ? .opacity : .modifier(
+                            active:ProjectGalleryTransform(scaleX:source.frame.width / size.width,
+                                scaleY:source.frame.height / size.height,
+                                x:source.frame.midX - center.x,y:source.frame.midY - center.y,opacity:0),
+                            identity:ProjectGalleryTransform(scaleX:1,scaleY:1,x:0,y:0,opacity:1)
+                        ))
+                }
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+        }
+        .allowsHitTesting(source != nil)
+    }
+}
+
+private struct ProjectGalleryTransform: ViewModifier {
+    let scaleX: CGFloat
+    let scaleY: CGFloat
+    let x: CGFloat
+    let y: CGFloat
+    let opacity: Double
+
+    func body(content: Self.Content) -> some View {
+        content.scaleEffect(x:scaleX,y:scaleY).offset(x:x,y:y).opacity(opacity)
+    }
+}
+
+@MainActor private struct ProjectGallery: View {
+    let model: Model
+    let project: ProjectFolderData
+    let close: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var assets = [GenerationAsset]()
+    @State private var before: Object?
+    @State private var loading = true
+    @State private var failed = false
+    @State private var preview: URL?
+    @State private var available = true
+    private let shape = RoundedRectangle(cornerRadius:22,style:.continuous)
+
+    var body: some View {
+        VStack(spacing:0) {
+            HStack(spacing:12) {
+                Text(project.name).font(.keyportPanelTitle).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !assets.isEmpty {
+                    Button {
+                        let existing = assets.map(\.file).filter { FileManager.default.fileExists(atPath:$0.path) }
+                        // Files normally share KeyPort's asset folder. Reveal one selection per directory.
+                        var folders = Set<URL>()
+                        let representatives = existing.filter { folders.insert($0.deletingLastPathComponent()).inserted }
+                        if representatives.isEmpty { available = false }
+                        else { NSWorkspace.shared.activateFileViewerSelecting(representatives) }
+                    } label: {
+                        Label(L("在访达显示"),systemImage:"folder")
+                    }
+                    .buttonStyle(ProjectGalleryControl())
+                }
+                Button(action:close) {
+                    Image(systemName:"xmark").font(.system(size:12,weight:.semibold)).frame(width:14,height:14)
+                }
+                .buttonStyle(ProjectGalleryControl())
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel(L("关闭图库"))
+            }
+            .padding(.horizontal,21).padding(.vertical,15)
+            Rectangle().fill(.white.opacity(0.09)).frame(height:1)
+            if !available {
+                Text(L("产物文件已移走")).font(.caption).foregroundStyle(.white.opacity(0.7)).padding(.top,12)
+            }
+            if assets.isEmpty && before == nil, !failed {
+                Group {
+                    if loading { KeyPortWaitingLabel(L("正在读取项目资产…")) }
+                    else { Text(L("项目还没有图片或视频")) }
+                }
+                .foregroundStyle(.white.opacity(0.68))
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                galleryGrid
+            }
+        }
+        .foregroundStyle(.white.opacity(0.93))
+        .environment(\.colorScheme,.dark)
+        .background {
+            ZStack {
+                if !reduceTransparency { Rectangle().fill(.regularMaterial) }
+                shape.fill(Color(white:0.072).opacity(reduceTransparency ? 1 : 0.94))
+            }
+        }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.18)).allowsHitTesting(false) }
+        .shadow(color:.black.opacity(0.45),radius:36,x:0,y:18)
+        .accessibilityElement(children:.contain)
+        .accessibilityLabel(L("项目图库"))
+        .quickLookPreview($preview)
+        .onAppear { loadPage(initial:true) }
+    }
+
+    private var galleryGrid: some View {
+        GeometryReader { geometry in
+            let capacity = min(4,max(2,Int((geometry.size.width + 12) / 198)))
+            let count = min(max(assets.count,1),capacity)
+            let columns = Array(repeating:GridItem(.flexible(),spacing:12),count:count)
+            ScrollView {
+                LazyVStack(spacing:0) {
+                    LazyVGrid(columns:columns,alignment:.center,spacing:12) {
+                        ForEach(assets) { asset in
+                            ProjectGalleryTile(asset:asset) { preview = asset.file }
+                        }
+                    }
+                    .frame(maxWidth:count == 1 ? 460 : .infinity)
+                    if failed {
+                        VStack(spacing:10) {
+                            Text(L("暂时无法读取项目资产")).foregroundStyle(.white.opacity(0.7))
+                            Button(L("重试")) { loadPage() }.buttonStyle(ProjectGalleryControl())
+                        }
+                        .frame(maxWidth:.infinity).padding(18)
+                    } else if before != nil {
+                        KeyPortWaitingLabel(L("正在读取项目资产…"))
+                            .foregroundStyle(.white.opacity(0.65)).frame(maxWidth:.infinity).padding(12)
+                            .id(before?["id"] as? String)
+                            .onAppear { loadPage() }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal,20).padding(.vertical,16)
+    }
+
+    private func loadPage(initial: Bool = false) {
+        guard initial || !loading else { return }
+        loading = true
+        failed = false
+        var request: Object = ["action":"projectAssetPage","projectID":project.id]
+        request["before"] = before
+        model.request(request) { response in
+            loading = false
+            guard case .success(let page) = response, let receipts = page["receipts"] as? [Object] else {
+                failed = true
+                return
+            }
+            var known = Set(assets.map(\.file))
+            assets += receipts.flatMap(GenerationAsset.from).filter {
+                ($0.kind == .image || $0.kind == .video) && known.insert($0.file).inserted &&
+                    FileManager.default.fileExists(atPath:$0.file.path)
+            }
+            before = page["before"] as? Object
+        }
+    }
+}
+
+private struct ProjectGalleryControl: ButtonStyle {
+    @ReducedMotion private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size:12,weight:.medium))
+            .padding(.vertical,8).padding(.horizontal,10)
+            .background(.white.opacity(configuration.isPressed ? 0.19 : 0.09),in:Capsule())
+            .animation(reduceMotion ? nil : KeyPortMotion.tap,value:configuration.isPressed)
+    }
+}
+
+@MainActor private struct ProjectGalleryTile: View {
+    let asset: GenerationAsset
+    let open: () -> Void
+    @State private var image: CGImage?
+    @State private var hovered = false
+    @ReducedMotion private var reduceMotion
+
+    var body: some View {
+        Button(action:open) {
+            RoundedRectangle(cornerRadius:9).fill(Color.clear)
+                .aspectRatio(4.0 / 3,contentMode:.fit)
+                .overlay {
+                    if let image {
+                        Image(decorative:image,scale:1).resizable().scaledToFill()
+                            .opacity(hovered ? 0.94 : 1)
+                    } else {
+                        Image(systemName:asset.kind == .video ? "play.rectangle" : "photo")
+                            .foregroundStyle(.white.opacity(0.38))
+                    }
+                }
+                .overlay(alignment:.bottomLeading) {
+                    if asset.kind == .video {
+                        Image(systemName:"play.fill").font(.system(size:10,weight:.semibold))
+                            .padding(8).background(.black.opacity(0.64),in:Circle()).padding(8)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius:9))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ProjectFolderPressStyle())
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : KeyPortMotion.hover,value:hovered)
+        .accessibilityLabel(asset.name ?? asset.file.lastPathComponent)
+        .accessibilityHint(L("预览原文件"))
+        .task(id:asset.file) {
+            let loaded = await GenerationFrame.load(asset)
+            if !Task.isCancelled { image = loaded }
+        }
+    }
+}
+
+/// Rear tab and front pocket share a bottom seam. The fronts lean at the hinge
+/// while the media and rear wall stay on their own planes.
+private struct ProjectFolderSilhouette: Shape {
+    let front: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        if front {
+            path.move(to:CGPoint(x:2,y:64))
+            path.addQuadCurve(to:CGPoint(x:17,y:48),control:CGPoint(x:1,y:48))
+            path.addLine(to:CGPoint(x:65,y:48))
+            path.addCurve(to:CGPoint(x:108,y:65),control1:CGPoint(x:87,y:48),control2:CGPoint(x:86,y:65))
+            path.addLine(to:CGPoint(x:184,y:65))
+            path.addQuadCurve(to:CGPoint(x:200,y:82),control:CGPoint(x:201,y:65))
+            path.addLine(to:CGPoint(x:196,y:121))
+            path.addQuadCurve(to:CGPoint(x:182,y:135),control:CGPoint(x:194,y:135))
+            path.addLine(to:CGPoint(x:22,y:135))
+            path.addQuadCurve(to:CGPoint(x:7,y:121),control:CGPoint(x:8,y:135))
+        } else {
+            path.move(to:CGPoint(x:5,y:46))
+            path.addQuadCurve(to:CGPoint(x:20,y:31),control:CGPoint(x:5,y:31))
+            path.addLine(to:CGPoint(x:85,y:31))
+            path.addCurve(to:CGPoint(x:124,y:6),control1:CGPoint(x:102,y:31),control2:CGPoint(x:102,y:6))
+            path.addLine(to:CGPoint(x:182,y:6))
+            path.addQuadCurve(to:CGPoint(x:197,y:21),control:CGPoint(x:197,y:6))
+            path.addLine(to:CGPoint(x:194,y:117))
+            path.addQuadCurve(to:CGPoint(x:181,y:130),control:CGPoint(x:194,y:130))
+            path.addLine(to:CGPoint(x:22,y:130))
+            path.addQuadCurve(to:CGPoint(x:7,y:116),control:CGPoint(x:7,y:130))
+        }
+        path.closeSubpath()
+        return path.applying(CGAffineTransform(scaleX:rect.width / 202,y:rect.height / 137))
+    }
+}
+
+private struct ProjectFolderPressStyle: ButtonStyle {
+    @ReducedMotion private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.975 : 1)
+            .offset(y:!reduceMotion && configuration.isPressed ? 2 : 0)
+            .animation(reduceMotion ? nil : KeyPortMotion.tap,value:configuration.isPressed)
+    }
+}
+
+@MainActor private struct ProjectFolder: View {
+    static let size = CGSize(width:202,height:137)
+    let project: ProjectFolderData
+    let assets: [GenerationAsset]
+    @Environment(\.colorScheme) private var appearance
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ReducedMotion private var reduceMotion
+    @State private var hovered = false
+    @State private var pointer = UnitPoint.center
+    @State private var frames = [URL:CGImage]()
+
+    private var dark: Bool { appearance == .dark }
+    private var opening: Bool { hovered && !reduceMotion }
+    private let front = ProjectFolderSilhouette(front:true)
+    private let back = ProjectFolderSilhouette(front:false)
+
+    var body: some View {
+        ZStack {
+            Ellipse().fill(.black.opacity(dark ? 0.57 : 0.23)).blur(radius:8)
+                .frame(width:171,height:13).offset(y:64)
+            back.fill(LinearGradient(colors:[Color.ink.opacity(dark ? 0.20 : 0.45),.signal.opacity(dark ? 0.42 : 0.64),.sunken],
+                                     startPoint:.bottomLeading,endPoint:.topTrailing))
+                .overlay {
+                    if let asset = assets.first, let image = frames[asset.file] {
+                        Image(decorative:image,scale:1).resizable().scaledToFill()
+                            .frame(width:Self.size.width,height:Self.size.height).clipped()
+                            .blur(radius:13).opacity(dark ? 0.42 : 0.55).clipShape(back)
+                    }
+                }
+                .overlay {
+                    back.stroke(LinearGradient(colors:[.white.opacity(0.68),.white.opacity(0.17),.black.opacity(0.28)],
+                                               startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
+                }
+                .shadow(color:.black.opacity(0.2),radius:4,x:0,y:2)
+            coverStack
+            ZStack {
+                front.fill(LinearGradient(colors:[Color.raised.opacity(0.88),.sunken,.raised],
+                                            startPoint:.topLeading,endPoint:.bottomTrailing))
+                if !reduceTransparency {
+                    coverStack.compositingGroup().blur(radius:7).saturation(1.2)
+                        .opacity(dark ? 0.68 : 0.74).clipShape(front)
+                    front.fill(LinearGradient(stops:[
+                        .init(color:.raised.opacity(0.14),location:0.35),
+                        .init(color:.raised.opacity(dark ? 0.55 : 0.57),location:0.61),
+                        .init(color:.raised.opacity(0.97),location:1)
+                    ],startPoint:.top,endPoint:.bottom))
+                    front.fill(RadialGradient(colors:[.white.opacity(dark ? 0.22 : 0.55),.clear],
+                                              center:UnitPoint(x:0.27 + (pointer.x - 0.5) * 0.37,y:0.50),
+                                              startRadius:0,endRadius:112))
+                }
+                front.stroke(LinearGradient(colors:[.white.opacity(dark ? 0.42 : 0.92),
+                                                      .white.opacity(dark ? 0.13 : 0.58),.black.opacity(0.20)],
+                                             startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
+                HStack(spacing:8) {
+                    Text(project.name).font(.system(size:14,weight:.semibold))
+                        .lineLimit(1).foregroundStyle(.ink)
+                    Spacer(minLength:0)
+                    Image(systemName:"arrow.up.right").font(.system(size:10,weight:.medium))
+                        .foregroundStyle(.inkSoft).opacity(hovered ? 0.9 : 0)
+                }
+                .padding(.horizontal,19).frame(maxHeight:.infinity,alignment:.bottom).padding(.bottom,17)
+            }
+            .shadow(color:.black.opacity(dark ? 0.52 : 0.17),radius:5,x:0,y:3)
+            .rotation3DEffect(.degrees(opening ? -17 : -3),axis:(x:1,y:0,z:0),anchor:.bottom,perspective:0.65)
+        }
+        .frame(width:Self.size.width,height:Self.size.height)
+        .rotation3DEffect(.degrees(opening ? (pointer.x - 0.5) * 8 : 0),axis:(x:0,y:1,z:0),perspective:0.55)
+        .rotation3DEffect(.degrees(opening ? (0.5 - pointer.y) * 6 : 0),axis:(x:1,y:0,z:0),perspective:0.55)
+        .offset(y:opening ? -4 : 0)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+                hovered = true
+                if !reduceMotion {
+                    pointer = UnitPoint(x:min(1,max(0,location.x / Self.size.width)),
+                                        y:min(1,max(0,location.y / Self.size.height)))
+                }
+            case .ended:
+                hovered = false
+                pointer = .center
+            }
+        }
+        .animation(reduceMotion ? KeyPortMotion.fade : KeyPortMotion.panel,value:hovered)
+        .animation(reduceMotion ? nil : KeyPortMotion.lift,value:pointer)
+        .task(id:assets.map(\.file)) {
+            var loaded = [URL:CGImage]()
+            for asset in assets {
+                guard !Task.isCancelled else { return }
+                if let frame = await GenerationFrame.load(asset) { loaded[asset.file] = frame }
+                if !Task.isCancelled { frames = loaded }
+            }
+            if assets.isEmpty { frames = [:] }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var coverStack: some View {
+        ZStack {
+            ForEach(Array(assets.reversed().enumerated()),id:\.element.file) { index, asset in
+                let depth = assets.count - index - 1
+                if let image = frames[asset.file] {
+                    let edge = RoundedRectangle(cornerRadius:9,style:.continuous)
+                    Color.sunken
+                        .overlay { Image(decorative:image,scale:1).resizable().scaledToFill() }
+                        .frame(width:153,height:88)
+                        .clipShape(edge)
+                        .overlay { edge.strokeBorder(.white.opacity(dark ? 0.28 : 0.62)) }
+                        .shadow(color:.black.opacity(0.28),radius:4,x:0,y:2)
+                        .rotationEffect(.degrees(opening ? Double(2-depth) * 4 - 4 : Double(2-depth) * 1.7 - 2.5))
+                        .offset(x:CGFloat(depth-1) * (opening ? 12 : 7),
+                                y:CGFloat(-7 - depth * 6) - (opening ? CGFloat(12 + depth * 2) : 0))
+                }
+            }
+        }
+        .frame(width:Self.size.width,height:Self.size.height)
     }
 }

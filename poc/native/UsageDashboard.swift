@@ -42,6 +42,11 @@ private struct UsageGroup: Identifiable {
     @State private var requestID = UUID()
     @State private var loading = false
     @State private var error: String?
+    @State private var projectID: String?
+    @State private var financials = Object()
+    @State private var pricing = false
+    @State private var budgeting = false
+    @State private var financialRequest = UUID()
     private let refresh = Timer.publish(every:8,on:.main,in:.common).autoconnect()
 
     private var filtered: [UsageGroup] {
@@ -77,6 +82,7 @@ private struct UsageGroup: Identifiable {
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             filters
+            financialSummary
             if !filtered.isEmpty { overview }
             if let error {
                 Label(L(error),systemImage:"exclamationmark.circle").foregroundStyle(.inkSoft)
@@ -99,10 +105,15 @@ private struct UsageGroup: Identifiable {
         }
         .onAppear {
             if !selectedURI.isEmpty { expandedResources.insert(selectedURI) }
+            model.refreshProjects()
             fetchGroups()
+            fetchFinancials()
         }
-        .onReceive(refresh) { _ in if model.online { fetchGroups() } }
-        .onChange(of:model.online) { if $0 { fetchGroups() } }
+        .onReceive(refresh) { _ in if model.online { fetchGroups(); fetchFinancials() } }
+        .onChange(of:model.online) { if $0 { model.refreshProjects(); fetchGroups(); fetchFinancials() } }
+        .onChange(of:projectID) { _ in resetDate() }
+        .onChange(of:modelFilter) { _ in fetchFinancials() }
+        .onChange(of:providerFilter) { _ in fetchFinancials() }
         .onChange(of:period) { _ in resetDate() }
         .onChange(of:day) { _ in if period == .date { resetDate() } }
         .onChange(of:selectedURI) { uri in
@@ -111,12 +122,33 @@ private struct UsageGroup: Identifiable {
                 providerFilter = ""
                 expandedResources.insert(uri)
             }
+            fetchFinancials()
+        }
+        .sheet(isPresented:$pricing) {
+            OperationPriceEditor(model:model,uri:selectedURI,existing:financials["prices"] as? [Object] ?? []) {
+                fetchFinancials()
+            }
+        }
+        .sheet(isPresented:$budgeting) {
+            if let projectID {
+                ProjectBudgetEditor(model:model,id:projectID,budget:financials["budget"] as? Object ?? [:]) { fetchFinancials() }
+            }
         }
     }
 
     private var filters: some View {
         VStack(alignment:.leading,spacing:9) {
             HStack(spacing:8) {
+                if !model.projects.isEmpty {
+                    Menu {
+                        Button(L("全部项目")) { projectID = nil }
+                        ForEach(model.projects.compactMap(ProjectFolderData.init),id:\.id) { project in
+                            Button(project.name) { projectID = project.id }
+                        }
+                    } label: {
+                        Text(model.projects.compactMap(ProjectFolderData.init).first { $0.id == projectID }?.name ?? L("全部项目"))
+                    }.fixedSize().accessibilityLabel(L("筛选项目"))
+                }
                 KeyPortChoiceRow(values:Period.allCases,selection:period,spacing:2,
                                  inset:EdgeInsets(top:5,leading:12,bottom:5,trailing:12)) { choice in
                     period = choice
@@ -171,23 +203,19 @@ private struct UsageGroup: Identifiable {
     private var overview: some View {
         let calls = sum("count",filtered)
         let measured = sum("metered",filtered)
-        let priced = sum("priced",filtered)
         let cached = sum("cacheReadTokens",filtered)
         let cacheInput = sum("cacheInputTokens",filtered)
         let meter = cacheInput > 0 ? (Double(cached) / Double(cacheInput)).formatted(.percent.precision(.fractionLength(1))) : "—"
         let input = sum("inputTokens",filtered), output = sum("outputTokens",filtered)
         return VStack(alignment:.leading,spacing:7) {
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:0),spacing:8),count:4),spacing:8) {
+            HStack(spacing:8) {
                 metric(L("调用记录"),number(calls),L("包含成功、失败和拦截"))
-                metric(L("已计量 Token"),measured > 0 ? number(input+output) : "—",
-                       measured > 0 ? L("输入 %@ · 输出 %@",number(input),number(output)) : L("等待上游回报"))
-                metric(L("输入缓存命中"),meter,cacheInput > 0 ? L("%@ Token 命中",number(cached)) : L("等待上游回报"))
-                metric(L("已定价用量 · 估算"),priced > 0 ? cost(filtered.reduce(0) { $0 + ($1.data["estimatedUSD"] as? Double ?? 0) }) : "—",
-                       priced > 0 ? L("%d 笔已计价 · USD",priced) : L("暂无匹配公开单价"))
-            }
-            if priced > 0 {
-                Text("按官方公开峰值单价估算，实际扣费以服务商账单为准。")
-                    .font(.caption).foregroundStyle(.inkSoft)
+                if measured > 0 {
+                    metric(L("已计量 Token"),number(input+output),L("输入 %@ · 输出 %@",number(input),number(output)))
+                }
+                if cacheInput > 0 {
+                    metric(L("输入缓存命中"),meter,L("%@ Token 命中",number(cached)))
+                }
             }
         }
     }
@@ -286,13 +314,26 @@ private struct UsageGroup: Identifiable {
                 }
                 Text(statusName(call)).foregroundStyle(.inkSoft)
                 Spacer()
-                if let amount = call["estimatedUSD"] as? Double { Text(L("%@ 估算",cost(amount))) }
+                if let charge = call["charge"] as? Object,
+                   let amount = charge["amount"] as? String, let currency = charge["currency"] as? String {
+                    Text(amount + " " + currency + " · " + chargeState(charge["state"] as? String ?? ""))
+                } else if call["charge"] == nil, let amount = call["estimatedUSD"] as? Double {
+                    Text(L("%@ 估算",cost(amount)))
+                }
                 actions(call)
             }.font(.caption)
             let values = metrics(call)
             if !values.isEmpty { Text(values.joined(separator:"  ·  ")).font(.caption).foregroundStyle(.inkSoft) }
             if let reason = call["reason"] as? String { Text(reason).font(.caption).foregroundStyle(.inkSoft) }
         }.padding(.leading,29).padding(.trailing,12).padding(.bottom,9)
+    }
+
+    private func chargeState(_ state: String) -> String {
+        switch state {
+        case "confirmed": return L("已确认")
+        case "reserved": return L("预留")
+        default: return L("估算")
+        }
     }
 
     private func metrics(_ call: Object) -> [String] {
@@ -339,6 +380,7 @@ private struct UsageGroup: Identifiable {
     }
 
     private func resetDate() {
+        financials = [:]
         requestID = UUID()
         loading = false
         loaded = false
@@ -349,12 +391,15 @@ private struct UsageGroup: Identifiable {
         error = nil
         expandedGroups = []
         fetchGroups()
+        fetchFinancials()
     }
     private func fetchGroups() {
         guard !loading else { return }
         let id = requestID
         loading = true
-        model.request(dateFilter.merging(["action":"usageDashboard"]) { _, new in new }) { result in
+        var query = dateFilter.merging(["action":"usageDashboard"]) { _, new in new }
+        query["projectID"] = projectID
+        model.request(query) { result in
             guard requestID == id else { return }
             loading = false
             switch result {
@@ -372,6 +417,7 @@ private struct UsageGroup: Identifiable {
         let id = requestID
         var query = dateFilter
         query["action"] = "usageDashboard"
+        query["projectID"] = projectID
         query["details"] = true
         query["uri"] = key.uri
         query["operation"] = key.operation
@@ -397,4 +443,256 @@ private struct UsageGroup: Identifiable {
 
 private extension Dictionary where Key == String, Value == Any {
     var auditID: String { self["id"] as? String ?? "" }
+}
+
+extension CallUsageDashboard {
+    private var financialSummary: some View {
+        let totals = financials["totals"] as? [String:[String:String]] ?? [:]
+        let quantities = financials["quantities"] as? [String:String] ?? [:]
+        let unknown = financials["unknown"] as? Int ?? 0
+        let budget = financials["budget"] as? Object
+        return VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Text(L("费用与预算")).font(.headline)
+                Spacer()
+                if projectID != nil {
+                    Button(budget == nil ? L("设置月预算") : L("编辑月预算")) { budgeting = true }
+                        .buttonStyle(KeyPortButtonStyle(compact:true))
+                }
+                Button(L("管理价格")) { pricing = true }
+                    .buttonStyle(KeyPortButtonStyle(compact:true))
+            }
+            ForEach(totals.keys.sorted(),id:\.self) { currency in
+                let values = totals[currency] ?? [:]
+                HStack(spacing:16) {
+                    Text(currency).font(.caption.weight(.semibold))
+                    chargeMetric(L("已确认"),values["confirmed"])
+                    chargeMetric(L("估算"),values["estimated"])
+                    chargeMetric(L("预留"),values["reserved"])
+                }
+            }
+            if unknown > 0 { Text(L("%d 笔费用未知",unknown)).font(.caption).foregroundStyle(.inkSoft) }
+            if !quantities.isEmpty {
+                Text(quantities.keys.sorted().map { Self.unitTitle($0) + " " + (quantities[$0] ?? "") }.joined(separator:" · "))
+                    .font(.caption).foregroundStyle(.inkSoft)
+            }
+            if let budget, let currency = budget["currency"] as? String, let limit = budget["limit"] as? String,
+               let used = budget["used"] as? String {
+                let warning = budget["warning"] as? String
+                Text(L("本月 %@ / %@ %@",used,limit,currency))
+                    .font(.callout.monospacedDigit()).foregroundStyle(.ink)
+                if warning == "near" || warning == "exceeded" {
+                    Label(warning == "near" ? L("已接近月预算") : L("已达到月预算"),systemImage:"exclamationmark.circle")
+                        .font(.caption).foregroundStyle(Color(nsColor:.keyport(\.pending)))
+                }
+                if let missing = budget["unknown"] as? Int, missing > 0 {
+                    Text(L("本月另有 %d 笔费用未知",missing)).font(.caption).foregroundStyle(.inkSoft)
+                }
+            }
+        }
+        .padding(12).keyportCard()
+    }
+
+    fileprivate static func unitTitle(_ unit: String) -> String {
+        switch unit {
+        case "request": return L("请求次数")
+        case "image": return L("图片张数")
+        case "video_second": return L("视频秒数")
+        case "character": return L("字符数")
+        case "credit": return L("积分")
+        default: return unit
+        }
+    }
+
+    private func chargeMetric(_ title: String,_ value: String?) -> some View {
+        VStack(alignment:.leading,spacing:3) {
+            Text(title).font(.caption2).foregroundStyle(.inkSoft)
+            Text(value ?? "—").font(.callout.monospacedDigit()).foregroundStyle(.ink)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private func fetchFinancials() {
+        let id = UUID()
+        financialRequest = id
+        var query = dateFilter
+        query["action"] = "projectFinancials"
+        query["projectID"] = projectID
+        query["uri"] = selectedURI
+        query["model"] = modelFilter
+        query["provider"] = providerFilter
+        query["prices"] = true
+        model.request(query) { response in
+            guard financialRequest == id else { return }
+            if case .success(let value) = response { financials = value }
+        }
+    }
+}
+
+@MainActor private struct ProjectBudgetEditor: View {
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let id: String
+    let changed: () -> Void
+    @State private var currency: String
+    @State private var amount: String
+    @State private var processing = false
+    @State private var feedback: String?
+
+    init(model: Model,id: String,budget: Object,changed: @escaping () -> Void) {
+        self.model = model
+        self.id = id
+        self.changed = changed
+        _currency = State(initialValue:budget["currency"] as? String ?? "USD")
+        _amount = State(initialValue:budget["limit"] as? String ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(L("项目月预算")).font(.keyportPanelTitle)
+            Text(L("已确认、估算与预留费用合计达到 80% 时提醒。"))
+                .font(.callout).foregroundStyle(.inkSoft)
+            TextField(L("预算金额"),text:$amount)
+            TextField(L("币种"),text:$currency)
+            if let feedback { Text(L(feedback)).font(.caption).foregroundStyle(Color(nsColor:.keyport(\.pending))) }
+            HStack {
+                if !amount.isEmpty {
+                    Button(L("移除预算")) { save("") }.buttonStyle(KeyPortButtonStyle(compact:true)).disabled(processing)
+                }
+                Spacer()
+                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(processing)
+                Button(L("保存")) { save(trimmed(amount)) }.buttonStyle(.keyportPrimary)
+                    .disabled(processing || trimmed(amount).isEmpty)
+            }
+        }.padding(24).frame(width:390).textFieldStyle(.roundedBorder)
+    }
+
+    private func save(_ amount: String) {
+        processing = true
+        model.request(["action":"projectBudget","projectID":id,"currency":trimmed(currency).uppercased(),"limit":amount]) { result in
+            processing = false
+            switch result {
+            case .success: changed(); dismiss()
+            case .failure(let error): feedback = (error as? Failure)?.message ?? "操作失败"
+            }
+        }
+    }
+}
+
+@MainActor private struct OperationPriceEditor: View {
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let changed: () -> Void
+    let existing: [Object]
+    @State private var uri: String
+    @State private var operation = ""
+    @State private var unit = "request"
+    @State private var currency = "USD"
+    @State private var price = ""
+    @State private var input = ""
+    @State private var output = ""
+    @State private var billed = ""
+    @State private var working = false
+    @State private var feedback: String?
+    @State private var synced: Int?
+
+    init(model: Model,uri: String,existing: [Object],changed: @escaping () -> Void) {
+        self.model = model
+        self.existing = existing
+        self.changed = changed
+        _uri = State(initialValue:uri)
+    }
+
+    private var resource: Object? { model.catalog.first { $0["uri"] as? String == uri } }
+    private var operations: [Object] { resource?["operations"] as? [Object] ?? [] }
+    private var currentRule: Object? {
+        existing.first { $0["uri"] as? String == uri && $0["operation"] as? String == operation }?["rule"] as? Object
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text(L("管理价格")).font(.keyportPanelTitle)
+                Spacer()
+                Button(L("同步公开模型价格")) { sync() }.buttonStyle(KeyPortButtonStyle(compact:true))
+            }
+            Picker(L("资源"),selection:$uri) {
+                Text(L("选择资源")).tag("")
+                ForEach(model.catalog.compactMap { $0["uri"] as? String },id:\.self) { id in
+                    Text(model.catalog.first { $0["uri"] as? String == id }?["displayName"] as? String ?? id).tag(id)
+                }
+            }
+            if !operations.isEmpty {
+                Picker(L("操作"),selection:$operation) {
+                    Text(L("选择操作")).tag("")
+                    ForEach(operations.compactMap { $0["name"] as? String },id:\.self) { Text($0).tag($0) }
+                }
+            }
+            if !operation.isEmpty {
+                Picker(L("计费单位"),selection:$unit) {
+                    ForEach(OperationMetering.units,id:\.self) { Text(CallUsageDashboard.unitTitle($0)).tag($0) }
+                }
+                HStack {
+                    TextField(L("单价"),text:$price)
+                    TextField(L("币种"),text:$currency).frame(width:90)
+                }
+                TextField(L("请求数量字段（可选）"),text:$input,prompt:Text("/body/n"))
+                TextField(L("响应数量字段（可选）"),text:$output,prompt:Text("/usage/generated_images"))
+                TextField(L("上游实际扣费字段（可选）"),text:$billed,prompt:Text("/usage/billed_amount"))
+            }
+            if let feedback { Text(L(feedback)).font(.caption).foregroundStyle(.inkSoft) }
+            if let synced { Text(L("已同步 %d 个公开模型价格",synced)).font(.caption).foregroundStyle(.inkSoft) }
+            HStack {
+                if currentRule != nil { Button(L("移除自定义价格")) { save(remove:true) }.buttonStyle(KeyPortButtonStyle(compact:true)) }
+                Spacer()
+                Button(L("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
+                if !operation.isEmpty {
+                    Button(L("保存")) { save(remove:false) }.buttonStyle(.keyportPrimary).disabled(trimmed(price).isEmpty)
+                }
+            }
+        }
+        .padding(24).frame(width:500).textFieldStyle(.roundedBorder).disabled(working)
+        .onChange(of:uri) { _ in operation = "" }
+        .onChange(of:operation) { _ in loadRule() }
+    }
+
+    private func loadRule() {
+        let raw = currentRule ?? operations.first { $0["name"] as? String == operation }?["metering"] as? Object ?? [:]
+        unit = raw["unit"] as? String ?? "request"
+        currency = raw["currency"] as? String ?? "USD"
+        price = raw["unitPrice"] as? String ?? ""
+        input = raw["quantityPointer"] as? String ?? ""
+        output = raw["responseQuantityPointer"] as? String ?? ""
+        billed = raw["billedAmountPointer"] as? String ?? ""
+    }
+
+    private func save(remove: Bool) {
+        var request: Object = ["action":"operationPrice","uri":uri,"operation":operation]
+        if !remove {
+            var rule: Object = ["unit":unit,"currency":trimmed(currency).uppercased(),"unitPrice":trimmed(price)]
+            for (key,value) in [("quantityPointer",input),("responseQuantityPointer",output),("billedAmountPointer",billed)] {
+                if !trimmed(value).isEmpty { rule[key] = trimmed(value) }
+            }
+            request["rule"] = rule
+        }
+        perform(request) { _ in changed(); dismiss() }
+    }
+
+    private func sync() {
+        perform(["action":"syncModelPrices"]) { data in
+            synced = data["count"] as? Int
+            changed()
+        }
+    }
+
+    private func perform(_ request: Object,done: @escaping (Object) -> Void) {
+        working = true
+        feedback = nil
+        model.request(request) { result in
+            working = false
+            switch result {
+            case .success(let data): done(data)
+            case .failure(let error): feedback = (error as? Failure)?.message ?? "操作失败"
+            }
+        }
+    }
 }

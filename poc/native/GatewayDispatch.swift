@@ -19,6 +19,7 @@ final class GatewayDispatch {
     private let receipts = DispatchQueue(label:"org.keyport.receipts")
     private let receiptReader: Store
     private var activeConnectionTests = 0
+    private var syncingPrices = false
     private var waiting = [Request]()
     private var activeByResource: [String:Int] = [:]
     private var checkingTasks = Set<String>()
@@ -58,10 +59,30 @@ final class GatewayDispatch {
             receipts.async { [receiptReader] in reply(Result { try receiptReader.generationDashboard(message) }) }
             return
         }
+        if admin && action == "projectAssetPage" {
+            receipts.async { [receiptReader] in reply(Result { try receiptReader.projectAssetPage(message) }) }
+            return
+        }
+        if admin && action == "projectFinancials" {
+            receipts.async { [receiptReader] in reply(Result { try receiptReader.projectFinancials(message) }) }
+            return
+        }
         let revoking = admin && action == "revoke" ? message["id"] as? String : nil
         if let revoking { engine.grantCancellation.request(revoking) }
         engine.queue.async { [self] in
             defer { if let revoking { engine.grantCancellation.acknowledge(revoking) } }
+            if admin && action == "syncModelPrices" {
+                guard !syncingPrices else { reply(.failure(Failure("正在同步公开价格",code:"pricing_sync_active"))); return }
+                syncingPrices = true
+                network.async { [self] in
+                    let result = Result { try fetchPublicModelRates() }
+                    engine.queue.async { [self] in
+                        syncingPrices = false
+                        reply(Result { ["count":try engine.db.savePublicRates(result.get())] })
+                    }
+                }
+                return
+            }
             if admin && action == "prepareForUpdate" {
                 guard callerConnected(), idle else {
                     reply(.failure(Failure("网关正在处理调用，请稍后重试更新",code:"gateway_busy")))

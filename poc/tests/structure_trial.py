@@ -181,7 +181,7 @@ extension Model {
     out = staging / "mac"
     out.mkdir()
     targets = {
-        "keyportd": base + ["ManifestHTTP", "MediaTransfer", "EmbeddedMedia", "Provisioning", "ResourceTransfer", "CallReceipts", "Usage", "Streaming", "Store", "Video",
+        "keyportd": base + ["ManifestHTTP", "MediaTransfer", "EmbeddedMedia", "Provisioning", "ResourceTransfer", "CallReceipts", "Projects", "Usage", "Streaming", "Store", "Video",
                             "Engine", "Grants", "GatewayDispatch", "Daemon"],
         "KeyPort": base + ["Release", "Desktop", "ResourceBuilderGuide", "ProvisioningPanel", "UsageDashboard",
                            "GenerationDashboard", "KeyPortDotSpinner", "ProgressMotion", "KeyPortStyle", "KeyPortTheme",
