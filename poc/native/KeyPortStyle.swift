@@ -184,6 +184,7 @@ private struct KeyPortButtonSurface<Label: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius:KeyPortShape.medium-1,style:.continuous)
         label
+            .fontWeight(kind == .primary ? .medium : nil)
             .foregroundStyle(foreground)
             .padding(.horizontal,compact ? 8 : 11).padding(.vertical,compact ? 5 : 7)
             .contentShape(shape)
@@ -191,20 +192,14 @@ private struct KeyPortButtonSurface<Label: View>: View {
                 ZStack {
                     switch kind {
                     case .primary:
-                        // 主按钮是一块有厚度的瓷片：按下时影子收回到脚边。
                         shape.fill(KeyPortColor.primary)
-                            .shadow(color:KeyPortColor.shadowKey,radius:pressed ? 2 : 7,x:1,y:pressed ? 1 : 4)
+                            .shadow(color:KeyPortColor.shadowContact,radius:pressed ? 0.5 : 1.5,x:0,y:pressed ? 0 : 1)
                     case .outline:
                         shape.fill(KeyPortColor.raised)
                     case .quiet, .danger:
                         Color.clear
                     }
                     shape.fill(fill)
-                    if kind == .primary {
-                        // 受光的上沿。
-                        shape.fill(LinearGradient(colors:[Color.white.opacity(0.24),Color.white.opacity(0)],
-                                                  startPoint:.top,endPoint:.center))
-                    }
                 }
             }
             .overlay { edge(in:shape) }
@@ -227,7 +222,7 @@ private struct KeyPortButtonSurface<Label: View>: View {
     private var fill: Color {
         switch kind {
         case .primary:
-            return Color.black.opacity(!enabled ? 0 : pressed ? 0.16 : hovered ? 0.07 : 0)
+            return Color.black.opacity(!enabled ? 0 : pressed ? 0.16 : hovered ? 0.08 : 0)
         case .danger:
             return KeyPortColor.cinnabar.opacity(!enabled ? 0 : pressed ? 0.15 : hovered ? 0.08 : 0)
         case .quiet:
@@ -242,15 +237,14 @@ private struct KeyPortButtonSurface<Label: View>: View {
     @ViewBuilder private func edge(in shape: RoundedRectangle) -> some View {
         switch kind {
         case .primary:
-            shape.strokeBorder(LinearGradient(colors:[Color.white.opacity(0.34),Color.white.opacity(0.04)],
-                                              startPoint:.top,endPoint:.bottom))
+            shape.strokeBorder(Color.black.opacity(0.08),lineWidth:0.5)
         case .danger:
             shape.strokeBorder(KeyPortColor.cinnabar.opacity(0.35))
         case .quiet:
             if selected { shape.strokeBorder(KeyPortColor.glint.opacity(0.55)) }
         case .outline:
             if selected { shape.strokeBorder(KeyPortColor.glint.opacity(0.8)) }
-            else { shape.strokeBorder(keyportEdge) }
+            else { shape.strokeBorder(KeyPortColor.hairline) }
         }
     }
 }
@@ -415,9 +409,6 @@ private struct KeyPortSelectionIndicator<ID: Hashable>: View {
         ZStack(alignment:.leading) {
             if look == .pill {
                 startShape.fill(KeyPortColor.raised)
-                // 受光的上沿。
-                startShape.fill(LinearGradient(colors:[KeyPortColor.bevel.opacity(0.45),KeyPortColor.bevel.opacity(0)],
-                                               startPoint:.top,endPoint:.center))
             }
             startShape.fill(KeyPortColor.wash)
             if look == .row {
@@ -427,7 +418,7 @@ private struct KeyPortSelectionIndicator<ID: Hashable>: View {
             }
         }
         .overlay(startShape.strokeBorder(look == .pill ? KeyPortColor.glint.opacity(0.55) : Color.clear,lineWidth:1))
-        .shadow(color:look == .pill ? KeyPortColor.shadowKey : .clear,radius:7,x:1,y:4)
+        .shadow(color:look == .pill ? KeyPortColor.shadowContact : .clear,radius:2,x:0,y:1)
         .frame(width:axis == .horizontal ? Self.reach : frame.width,
                height:axis == .horizontal ? frame.height : Self.reach)
     }
@@ -594,13 +585,8 @@ private struct KeyPortWellModifier: ViewModifier {
     func body(content: Self.Content) -> some View {
         let shape = RoundedRectangle(cornerRadius:radius,style:.continuous)
         content
-            .background {
-                shape.fill(fill.shadow(.inner(color:KeyPortColor.shadow.opacity(0.14),radius:3,x:1.5,y:2)))
-            }
-            .overlay {
-                shape.strokeBorder(LinearGradient(colors:[KeyPortColor.shadow.opacity(0.14),KeyPortColor.hairline,KeyPortColor.bevel],
-                                                  startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
-            }
+            .background { shape.fill(fill) }
+            .overlay { shape.strokeBorder(KeyPortColor.hairline,lineWidth:1) }
     }
 }
 

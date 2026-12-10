@@ -825,11 +825,8 @@ extension KeyPortUpdates: SPUUpdaterDelegate {
                             VStack(spacing:6) {
                                 let tile = RoundedRectangle(cornerRadius:8,style:.continuous)
                                 tile.fill(KeyPortThemeSpec.tone(swatch.hex))
-                                    .overlay(tile.fill(LinearGradient(colors:[Color.white.opacity(0.45),Color.white.opacity(0)],
-                                                                       startPoint:.top,endPoint:.center)))
-                                    .overlay(tile.strokeBorder(LinearGradient(colors:[Color.white.opacity(0.75),Color.white.opacity(0.05)],
-                                                                                startPoint:.topLeading,endPoint:.bottomTrailing)))
-                                    .shadow(color:shadow.opacity(spec.dark ? 0.7 : 0.30),radius:6,x:2.5,y:4.5)
+                                    .overlay(tile.strokeBorder(Color(nsColor:spec.ink).opacity(spec.dark ? 0.14 : 0.10),lineWidth:0.5))
+                                    .shadow(color:shadow.opacity(spec.dark ? 0.35 : 0.12),radius:2,x:0,y:1)
                                     .aspectRatio(1,contentMode:.fit)
                                 Text(String(format:"#%06X",swatch.hex))
                                     .font(.system(size:8,weight:.medium,design:.monospaced))

@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/assets-projects-dark.jpg" alt="KeyPort 生成状态与项目资产图库（深色机械主题）" width="860">
+  <img src="docs/assets/hero-showcase-zh.gif" alt="KeyPort API 资源工作台：深色机械与浅色晴空主题演示" width="860">
 </p>
 
 ---
@@ -83,6 +83,10 @@ KeyPort 不只是“藏起 API Key 的凭证代理”，而是把 **凭证安全
 
 - **后台异步任务托管**：视频、图像等长耗时生成无需让 Agent 反复轮询耗光上下文。对声明了异步追踪规则的操作，KeyPort 网关在后台自动轮询状态并在重启后自动接续，完成后自动拉取产物。即使上游生成成功但下载中断，也可凭原回执重查原任务，避免重复提交付费生成。
 - **AI 创作资产不再散落聊天记录**：自动处理直接媒体响应、下载链接和 JSON 内嵌 Base64，将图片、视频与音频分块落盘到本机。Agent 可按工作目录自主发现、创建并关联项目，将产物和调用记录归入对应项目文件夹——直接在图库预览原图和视频首帧、一键在访达定位原文件，或把未归类产物放回项目。
+
+<p align="center">
+  <img src="docs/assets/assets-projects-dark.jpg" alt="KeyPort 生成状态与资产：磨砂项目文件夹图库与生成产物记录" width="860">
+</p>
 
 ### 4. 按项目看清 AI 花销，纯原生为 Mac 打造
 

@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/assets-projects-dark.jpg" alt="KeyPort Generation Status & Project Assets gallery in dark machine theme" width="860">
+  <img src="docs/assets/hero-showcase-en.gif" alt="KeyPort API Resources workspace transitioning between Dark Machine and Light Sky themes" width="860">
 </p>
 
 ---
@@ -83,6 +83,10 @@ KeyPort is more than a secret-hiding proxy — it connects **secret isolation, a
 
 - **Background async job tracking**: Video and complex media generations take minutes — there is no reason to burn agent context polling for status. For operations with declared task tracking, the gateway polls in the background, resumes across restarts, and downloads results automatically. If generation succeeds but download fails, re-query the original receipt instead of paying twice.
 - **Your creations, organized**: Direct binary responses, media download links, and JSON-embedded Base64 payloads are streamed directly to disk. Agents automatically discover, create, and bind projects by working directory so assets and receipts land in frosted project folders — browse full images and video thumbnails in-app, reveal original files in Finder, or assign uncategorized receipts into a project anytime.
+
+<p align="center">
+  <img src="docs/assets/assets-projects-dark.jpg" alt="KeyPort Generation Status & Assets showing frosted project folders and media outputs" width="860">
+</p>
 
 ### 4. Know What Each Project Spends, Crafted Natively for macOS
 
