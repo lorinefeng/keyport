@@ -573,7 +573,10 @@ def tracked_media_probe(cli, admin, port):
             break
         sleep(0.4)
     assert done["state"] == "succeeded" and done["progressPercent"] == 100
-    assert done["canRefreshTask"] and done["assetErrors"] and "assets" not in done
+    assert done["canRefreshTask"] and done["assetErrors"] == ["upstream_http"] and "assets" not in done
+    assert done["assetDiagnostics"] == [
+        {"code":"upstream_http","phase":"http","httpStatus":503,"bytesReceived":0,"attempts":3}]
+    assert media_downloads == [True, True, True]
     asset_release.set()
     assert json.loads(run([cli, "call-refresh", request_id]))["receiptID"] == request_id
     deadline = perf_counter() + 35
@@ -594,7 +597,8 @@ def tracked_media_probe(cli, admin, port):
     assert [row["receiptID"] for row in filtered["calls"]] == [request_id]
     assert filtered["projectCovers"][project][0]["assets"][0]["sha256"] == artifact["sha256"]
     assert token not in json.dumps(done) and "fixture-download" not in json.dumps(done)
-    assert task_submissions == [("/jobs/create", request_id)] and len(task_queries) >= 3 and media_downloads == [True, True]
+    assert task_submissions == [("/jobs/create", request_id)] and len(task_queries) >= 3 and media_downloads == [True] * 4
+    assert "assetErrors" not in done and "assetDiagnostics" not in done
 
     interrupted_id = str(uuid4()).upper()
     command = [cli, "invoke", tracked_uri, "interruptJob", "--request-id", interrupted_id]
