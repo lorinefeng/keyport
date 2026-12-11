@@ -1,7 +1,8 @@
 import Foundation
 
 func executeManifestRequest(operation: ManifestOperation, input: Object, endpoint: CustomEndpoint, secret: String,
-                            header: String?,requestID: String?,root: URL,progress: ((Object) -> Void)?) throws -> Object {
+                            header: String?,requestID: String?,root: URL,progress: ((Object) -> Void)?,
+                            taskCache: TaskMediaCache? = nil,resourceBinding: String? = nil) throws -> Object {
     let request = try operation.request(input,endpoint:endpoint)
     var header = header
     if let name = operation.idempotencyHeader, let requestID,
@@ -10,12 +11,25 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
         header = header.map { $0 + "\n" + idempotency } ?? idempotency
     }
     if let media = operation.mediaType {
-        let asset = try retrieveMedia(url:request.url,method:operation.method,body:request.body,contentType:request.contentType,
-                                      endpoint:endpoint,header:header,secret:secret,mediaType:media,root:root,
-                                      limit:operation.maxResponseBytes,progress:progress)
+        let download = {
+            try retrieveMedia(url:request.url,method:operation.method,body:request.body,contentType:request.contentType,
+                              endpoint:endpoint,header:header,secret:secret,mediaType:media,root:root,
+                              limit:operation.maxResponseBytes,progress:progress)
+        }
+        let result: (asset: Object,reused: Bool)
+        let path = operation.path.split(separator:"/")
+        if let taskCache, let resourceBinding, operation.method == "GET", request.body == nil,
+           path.last == "result", path.dropLast().last?.hasPrefix("{") == true {
+            let key = digest(try bytes(["binding":resourceBinding,"operation":operation.descriptor,"url":request.url]))
+            result = try taskCache.fetch(key:key,download:download)
+        } else {
+            result = (try download(),false)
+        }
+        let asset = result.asset
         var envelope = asset
         envelope["data"] = asset
         envelope["assets"] = [asset]
+        if result.reused { envelope["assetReused"] = true }
         return envelope
     }
     if let embedded = operation.embeddedAssets {
@@ -65,6 +79,7 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
     let output: Any
     var assets = [Object]()
     var assetErrors = [String]()
+    var assetDiagnostics = [Object]()
     var taskResult = Object()
     if operation.response == "empty" {
         guard data.isEmpty else { throw Failure("上游返回了未声明的响应体",code:"upstream_format") }
@@ -87,10 +102,15 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
                     assets.append(try retrieveMedia(url:raw,method:"GET",body:nil,contentType:nil,endpoint:target,header:nil,
                                                     secret:secret,mediaType:links.mediaType,root:root,
                                                     limit:operation.maxResponseBytes,progress:progress))
-                } catch let error as Failure where error.code == "upstream_auth" {
-                    assetErrors.append("asset_link_forbidden")
+                } catch let error as Failure {
+                    let code = error.code == "upstream_auth" ? "asset_link_forbidden" : error.code
+                    assetErrors.append(code)
+                    if var details = error.details {
+                        details["code"] = code
+                        assetDiagnostics.append(details)
+                    }
                 } catch {
-                    assetErrors.append((error as? Failure)?.code ?? "asset_transport")
+                    assetErrors.append("asset_transport")
                 }
             }
         }
@@ -101,6 +121,7 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
     answer["data"] = output
     if !assets.isEmpty { answer["assets"] = assets }
     if !assetErrors.isEmpty { answer["assetErrors"] = assetErrors }
+    if !assetDiagnostics.isEmpty { answer["assetDiagnostics"] = assetDiagnostics }
     return answer
 }
 

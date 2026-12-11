@@ -28,6 +28,7 @@ final class Engine {
     let transport: Transport
     let videoDownload: VideoDownload
     let db: Store, vault: Vault, root: URL
+    private let taskMediaCache: TaskMediaCache
     let provisionTime: () -> Int
     let grantCancellation = GrantCancellation()
     let runtime: URL
@@ -45,6 +46,7 @@ final class Engine {
         self.videoDownload = videoDownload
         self.provisionTime = provisionTime
         self.root = root
+        taskMediaCache = TaskMediaCache(root:root)
         db = try Store(root)
         vault = credentialVault ?? Vault(service:service)
         let paths = [macDir.appendingPathComponent("keyport-node").path,"/opt/homebrew/bin/node","/usr/local/bin/node"]
@@ -730,9 +732,11 @@ final class Engine {
             }
             let secret = manifest.authentication == "none" ? "" : try credential(r).secret
             let header = manifest.authentication == "none" ? nil : try authHeader(r,secret)
-            return Execution(background:true) { [root] in
+            let resourceBinding = try digest(bytes(r))
+            return Execution(background:true) { [root,taskMediaCache] in
                 try executeManifestRequest(operation:operation,input:input,endpoint:manifest.endpoint,secret:secret,
-                                           header:header,requestID:requestID,root:root,progress:progress)
+                                           header:header,requestID:requestID,root:root,progress:progress,
+                                           taskCache:taskMediaCache,resourceBinding:resourceBinding)
             }
         }
         if uri == demoURI {
@@ -915,8 +919,10 @@ final class Engine {
                 if let state = result["state"] { entry["taskState"] = state }
                 let status = result["state"] as? String
                 if status != "submitted" {
-                    entry["charge"] = operationCharge(plan,response:result,state:status == "failed" ? "unknown" : "estimated",
-                                                       modelEstimate:entry["estimatedUSD"])
+                    entry["charge"] = result["assetReused"] as? Bool == true
+                        ? ["state":"confirmed","amount":"0","currency":"USD","source":"local"]
+                        : operationCharge(plan,response:result,state:status == "failed" ? "unknown" : "estimated",
+                                          modelEstimate:entry["estimatedUSD"])
                     entry["costPlan"] = nil
                 }
                 if ["createVideo","getVideo","renderQR"].contains(op), let file = result["file"] { entry["file"] = file }

@@ -76,6 +76,10 @@ func denied(_ body: () throws -> Void) throws {
             try generationProperties()
             return
         }
+        if args.count == 3 && args[1] == "--media-transfer" {
+            try mediaTransferContract(args[2])
+            return
+        }
         if args.count == 3 && args[1] == "--provisioning" {
             try provisioningContract(args[2])
             return

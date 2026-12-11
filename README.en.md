@@ -144,7 +144,7 @@ Download both `-macOS-arm64-development.dmg` and `SHA256SUMS.txt` from the same 
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.6.2-macOS-arm64-development.dmg'
+dmg='KeyPort-0.6.4-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 

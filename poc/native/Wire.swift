@@ -28,23 +28,26 @@ struct Failure: Error {
     let code: String
     let registration: GatewayRegistration?
     let receiptID: String?
+    let details: Object?
     #if KEYPORT_DESKTOP_RECOVERY
     let transportRejected: Bool
     init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil,
-         transportRejected: Bool = false, receiptID: String? = nil) {
+         transportRejected: Bool = false, receiptID: String? = nil, details: Object? = nil) {
         self.message = message
         self.code = code
         self.registration = registration
         self.transportRejected = transportRejected
         self.receiptID = receiptID
+        self.details = details
     }
     #else
     init(_ message: String, code: String = "operation_failed", registration: GatewayRegistration? = nil,
-         receiptID: String? = nil) {
+         receiptID: String? = nil, details: Object? = nil) {
         self.message = message
         self.code = code
         self.registration = registration
         self.receiptID = receiptID
+        self.details = details
     }
     #endif
 }
@@ -170,6 +173,7 @@ func failure(_ error: Error) -> Object {
     var result: Object = ["error":known?.message ?? "操作失败","code":known?.code ?? "operation_failed"]
     result["registration"] = known?.registration?.rawValue
     result["receiptID"] = known?.receiptID
+    result["details"] = known?.details
     if let code = known?.code { result["stage"] = diagnosticStage(code) }
     return result
 }
@@ -239,7 +243,7 @@ func rpc(_ message: Object, admin: Bool = false, progress: ((Object) -> Void)? =
     if let message = result["error"] as? String {
         let registration = (result["registration"] as? String).flatMap(GatewayRegistration.init(rawValue:))
         throw Failure(message,code:result["code"] as? String ?? "operation_failed",registration:registration,
-                      receiptID:result["receiptID"] as? String)
+                      receiptID:result["receiptID"] as? String,details:result["details"] as? Object)
     }
     return result
 }

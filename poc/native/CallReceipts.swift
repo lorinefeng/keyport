@@ -179,9 +179,10 @@ extension Engine {
             let rejected = ["upstream_auth","upstream_rate_limit"].contains(code)
             row["state"] = !wasSent ? "not_sent" : readOnly || rejected ? "failed" : "outcome_unknown"
             row["code"] = code
+            row["details"] = details["details"]
             row["retryable"] = !wasSent || readOnly
             try db.put(callReceiptKind,id,row)
-            throw Failure(details["error"] as? String ?? "调用失败",code:code,receiptID:id)
+            throw Failure(details["error"] as? String ?? "调用失败",code:code,receiptID:id,details:details["details"] as? Object)
         }
     }
 
@@ -384,6 +385,8 @@ extension Engine {
             } else { row["assets"] = files }
         }
         row["assetErrors"] = value["assetErrors"]
+        row["assetDiagnostics"] = value["assetDiagnostics"]
+        row["assetReused"] = value["assetReused"]
     }
 
     private func localAsset(_ path: String) -> Object? {

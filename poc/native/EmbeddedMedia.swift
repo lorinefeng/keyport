@@ -54,7 +54,7 @@ func retrieveEmbeddedJSON(url: String,method: String,body: Data?,contentType: St
     var status = 0, metadata = kp_response_metadata()
     func transfer(_ pointer: UnsafePointer<UInt8>?) -> Int32 {
         kp_media_request(url,header,method,pointer,data?.count ?? 0,contentType.map { "Content-Type: " + $0 },
-                         endpoint.literalIP,endpoint.port,Int.max,"application/json",0,
+                         endpoint.literalIP,endpoint.port,Int.max,"application/json",nil,
                          Unmanaged.passUnretained(spool).toOpaque(),receiveEmbeddedJSON,&status,&metadata)
     }
     let result = data.map { ($0.isEmpty ? [0] : $0).withUnsafeBufferPointer { transfer($0.baseAddress) } } ?? transfer(nil)

@@ -116,33 +116,104 @@ func recoverMediaSpool(_ root: URL) throws {
     }
 }
 
+private struct MediaResume {
+    let etag: String
+    let total: Int
+    let disposition: String
+
+    init?(_ metadata: kp_response_metadata, disposition: String, received: Int, secret: String) {
+        var metadata = metadata
+        let etag = withUnsafeBytes(of:&metadata.etag) { String(decoding:$0.prefix { $0 != 0 },as:UTF8.self) }
+        guard matches(etag,#""[!#-~]*""#), (try? inspectManifestResponse(etag,secret:secret)) != nil,
+              received > 0, metadata.declared_bytes > received else { return nil }
+        self.etag = etag
+        total = Int(metadata.declared_bytes)
+        self.disposition = disposition
+    }
+}
+
 func retrieveMedia(url: String,method: String,body: Data?,contentType: String?,endpoint: CustomEndpoint?,
                    header: String?,secret: String,mediaType: String,root: URL,
-                   limit: Int?,progress: ((Object) -> Void)?,validate: ((URL) throws -> Object)? = nil) throws -> Object {
-    let staged = try StagedMedia(mediaType:mediaType,secret:secret,root:root,progress:progress)
-    let writer = staged.writer
+                   limit: Int?,progress: ((Object) -> Void)?,validate: ((URL) throws -> Object)? = nil,
+                   idleSeconds: Int = 60) throws -> Object {
+    func openStage() throws -> StagedMedia {
+        try StagedMedia(mediaType:mediaType,secret:secret,root:root,progress:progress)
+    }
+    var staged = try openStage()
+    var resume: MediaResume?
     let data = body.map(Array.init)
-    var status = 0
-    var metadata = kp_response_metadata()
-    let headers = [header,"Accept: " + mediaType + ", application/octet-stream"].compactMap { $0 }.joined(separator:"\n")
-    func transfer(_ pointer: UnsafePointer<UInt8>?) -> Int32 {
-        kp_media_request(url,headers,method,pointer,data?.count ?? 0,contentType.map { "Content-Type: " + $0 },
-                         endpoint?.literalIP,endpoint?.port ?? 0,limit ?? Int.max,mediaType,0,
-                         Unmanaged.passUnretained(writer).toOpaque(),mediaReceiver,&status,&metadata)
+    let attempts = method == "GET" && body == nil ? 3 : 1
+    var attempt = 0
+    while true {
+        attempt += 1
+        let writer = staged.writer
+        let offset = writer.received
+        var status = 0
+        var metadata = kp_response_metadata()
+        var headers = [header,"Accept: " + mediaType + ", application/octet-stream"].compactMap { $0 }
+        if let resume { headers += ["Range: bytes=\(offset)-","If-Range: " + resume.etag] }
+        let lines = headers.joined(separator:"\n")
+        let remaining = (limit ?? Int.max) - offset
+        let expected = resume.map { $0.total - offset }
+        func transfer(_ pointer: UnsafePointer<UInt8>?) -> Int32 {
+            (resume?.etag ?? "").withCString { tag in
+                var options = kp_media_options(offset:offset,total:resume?.total ?? 0,etag:tag,idle_seconds:idleSeconds)
+                return kp_media_request(url,lines,method,pointer,data?.count ?? 0,contentType.map { "Content-Type: " + $0 },
+                                        endpoint?.literalIP,endpoint?.port ?? 0,min(remaining,expected ?? remaining),mediaType,
+                                        &options,Unmanaged.passUnretained(writer).toOpaque(),mediaReceiver,&status,&metadata)
+            }
+        }
+        let result = data.map { ($0.isEmpty ? [0] : $0).withUnsafeBufferPointer { transfer($0.baseAddress) } } ?? transfer(nil)
+        if let error = writer.error { throw error }
+        let disposition = withUnsafeBytes(of:&metadata.content_disposition) {
+            String(decoding:$0.prefix { $0 != 0 },as:UTF8.self)
+        }
+        let phase = metadata.transport_phase.map { String(cString:$0) } ?? "request"
+        var details: Object = ["phase":phase,"bytesReceived":writer.received,"attempts":attempt]
+        if status > 0 { details["httpStatus"] = status }
+        let badRange = metadata.range_rejected == 1 || (resume != nil && status == 416)
+        if badRange {
+            if resume != nil, attempt < attempts {
+                resume = nil
+                staged = try openStage()
+                continue
+            }
+            details["phase"] = "range"
+            throw Failure("上游返回的媒体字节范围无法验证",code:"asset_transport",details:details)
+        }
+        if status > 0 && !(200..<300).contains(status) {
+            if [408,500,502,503,504].contains(status), attempt < attempts {
+                Thread.sleep(forTimeInterval:Double(attempt) * 0.25)
+                continue
+            }
+            let failure = upstreamHTTPFailure(status)
+            details["phase"] = "http"
+            throw Failure(failure.message,code:failure.code,details:details)
+        }
+        if let limit, metadata.limit_exceeded == 1, remaining <= (expected ?? remaining) {
+            metadata.observed_bytes += offset
+            if offset > 0, metadata.declared_bytes >= 0 { metadata.declared_bytes += Int64(offset) }
+            throw responseLimitFailure(metadata,limit:limit,media:true)
+        }
+        if metadata.media_mismatch == 1 {
+            let reported = metadata.media_type.map { "上游返回 " + String(cString:$0) + "。" } ?? ""
+            throw Failure("媒体类型不匹配。配置要求 \(mediaType)。" + reported,code:"asset_type_mismatch")
+        }
+        let complete = result == 0 && (200..<300).contains(status) && (resume?.total ?? writer.received) == writer.received
+        if complete { return try staged.publish(disposition:resume?.disposition ?? disposition,validate:validate) }
+        guard metadata.retryable == 1, attempt < attempts else {
+            details["transportCode"] = result
+            throw Failure("媒体传输失败（阶段 \(phase)，已接收 \(writer.received) 字节）",code:"asset_transport",details:details)
+        }
+        if resume == nil, status == 200 {
+            resume = MediaResume(metadata,disposition:disposition,received:writer.received,secret:secret)
+        }
+        if resume == nil || writer.received >= (resume?.total ?? 0) {
+            resume = nil
+            staged = try openStage()
+        }
+        Thread.sleep(forTimeInterval:Double(attempt) * 0.25)
     }
-    let result = data.map { ($0.isEmpty ? [0] : $0).withUnsafeBufferPointer { transfer($0.baseAddress) } } ?? transfer(nil)
-    if let error = writer.error { throw error }
-    if status > 0 && !(200..<300).contains(status) { throw upstreamHTTPFailure(status) }
-    if let limit, metadata.limit_exceeded == 1 { throw responseLimitFailure(metadata,limit:limit,media:true) }
-    if metadata.media_mismatch == 1 {
-        let reported = metadata.media_type.map { "上游返回 " + String(cString:$0) + "。" } ?? ""
-        throw Failure("媒体类型不匹配。配置要求 \(mediaType)。" + reported,code:"asset_type_mismatch")
-    }
-    guard result == 0 else { throw Failure("媒体传输失败",code:"asset_transport") }
-    let disposition = withUnsafeBytes(of:&metadata.content_disposition) { storage in
-        String(decoding:storage.prefix { $0 != 0 },as:UTF8.self)
-    }
-    return try staged.publish(disposition:disposition,validate:validate)
 }
 
 final class StagedMedia {
@@ -188,5 +259,54 @@ final class StagedMedia {
         asset["contentType"] = mediaType
         asset["name"] = suggestedAssetName(disposition,mediaType:mediaType,suffix:suffix,secret:secret)
         return asset
+    }
+}
+
+final class TaskMediaCache {
+    private let directory: URL
+    private let condition = NSCondition()
+    private var active = Set<String>()
+
+    init(root: URL) {
+        directory = root.appendingPathComponent("assets",isDirectory:true).resolvingSymlinksInPath()
+    }
+
+    func fetch(key: String, download: () throws -> Object) throws -> (asset: Object,reused: Bool) {
+        // Wait only on the outbound queue and only for an identical task download.
+        condition.lock()
+        while active.contains(key) { condition.wait() }
+        active.insert(key)
+        condition.unlock()
+        defer {
+            condition.lock()
+            active.remove(key)
+            condition.broadcast()
+            condition.unlock()
+        }
+        let index = directory.appendingPathComponent(".task-results",isDirectory:true)
+        let entry = index.appendingPathComponent(key + ".json")
+        if let data = try? Data(contentsOf:entry), let stored = try? decode(data),
+           let asset = stored["asset"] as? Object, let signature = stored["signature"] as? String,
+           fileSignature(asset) == signature {
+            return (asset,true)
+        }
+        try? FileManager.default.removeItem(at:entry)
+        let asset = try download()
+        if let signature = fileSignature(asset), let data = try? bytes(["asset":asset,"signature":signature]) {
+            try? FileManager.default.createDirectory(at:index,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try? data.write(to:entry,options:.atomic)
+        }
+        return (asset,false)
+    }
+
+    private func fileSignature(_ asset: Object) -> String? {
+        guard let path = asset["file"] as? String, let size = asset["bytes"] as? Int,
+              let hash = asset["sha256"] as? String, matches(hash,#"[a-f0-9]{64}"#) else { return nil }
+        let url = URL(fileURLWithPath:path).standardizedFileURL
+        guard url.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.path,
+              UUID(uuidString:url.deletingPathExtension().lastPathComponent) != nil else { return nil }
+        var info = stat()
+        guard lstat(path,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size == size else { return nil }
+        return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
     }
 }

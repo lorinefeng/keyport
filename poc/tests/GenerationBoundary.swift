@@ -1,6 +1,85 @@
 import Foundation
 
 extension Boundary {
+    static func mediaTransferContract(_ origin: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let endpoint = try CustomEndpoint(origin)
+        func download(_ path: String, method: String = "GET") throws -> Object {
+            try retrieveMedia(url:origin + path,method:method,body:nil,contentType:nil,endpoint:endpoint,
+                              header:nil,secret:"fixture-secret",mediaType:"video/mp4",root:root,limit:64,
+                              progress:nil,idleSeconds:2)
+        }
+        let content = Data("0000ftyp-fixture-0123456789".utf8)
+        let hash = digest(content)
+        for path in ["/slow","/resume","/range-ignored","/range-wrong","/no-etag","/http-retry"] {
+            let asset = try download(path)
+            try require(asset["sha256"] as? String == hash && asset["name"] as? String == "clip.mp4",
+                        "媒体重试后内容或文件名错误 " + path)
+        }
+        do {
+            _ = try download("/stalled",method:"POST")
+            throw Failure("媒体传输应因正文空闲超时")
+        } catch let error as Failure where error.code == "asset_transport" {
+            try require(error.details?["httpStatus"] as? Int == 200 && error.details?["phase"] as? String == "body" &&
+                        error.details?["bytesReceived"] as? Int == 12 && error.details?["attempts"] as? Int == 1,
+                        "超时诊断缺少正文阶段、字节数或尝试次数")
+        }
+        do {
+            _ = try download("/forbidden")
+            throw Failure("鉴权拒绝应保持 HTTP 403")
+        } catch let error as Failure where error.code == "upstream_auth" {
+            try require(error.details?["httpStatus"] as? Int == 403 && error.details?["attempts"] as? Int == 1,
+                        "鉴权拒绝不应自动重试")
+        }
+        do {
+            _ = try download("/first-byte")
+            throw Failure("应该返回首字节超时")
+        } catch let error as Failure where error.code == "asset_transport" {
+            try require(error.details?["phase"] as? String == "first_byte" &&
+                        error.details?["httpStatus"] == nil && error.details?["attempts"] as? Int == 3,
+                        "首字节超时诊断或重试次数错误")
+        }
+
+        let operation = try ManifestOperation(["name":"downloadVideo","method":"GET","path":"/generations/{job_id}/result",
+            "requestEncoding":"none","responseFormat":"file","mediaType":"video/mp4",
+            "inputSchema":schema(["path":schema(["job_id":["type":"string"]],required:["job_id"])],required:["path"])],
+            "/operations/0",credentialName:nil)
+        let input: Object = ["path":["job_id":"abc"]]
+        let cache = TaskMediaCache(root:root)
+        func fetch(_ cache: TaskMediaCache, binding: String = "same", input: Object) throws -> Object {
+            try executeManifestRequest(operation:operation,input:input,endpoint:endpoint,secret:"",header:nil,
+                                       requestID:nil,root:root,progress:nil,taskCache:cache,resourceBinding:binding)
+        }
+        let first = try fetch(cache,input:input)
+        let reopened = try fetch(TaskMediaCache(root:root),input:input)
+        try require(first["assetReused"] == nil && reopened["assetReused"] as? Bool == true &&
+                    first["file"] as? String == reopened["file"] as? String,"重启后同任务未复用已保存文件")
+        let separate = try fetch(cache,binding:"other-account",input:input)
+        try require(separate["assetReused"] == nil && separate["file"] as? String != first["file"] as? String,
+                    "不同资源或凭证错误复用")
+        try FileManager.default.removeItem(atPath:field(first,"file"))
+        let replaced = try fetch(cache,input:input)
+        try require(replaced["assetReused"] == nil && replaced["file"] as? String != first["file"] as? String,
+                    "已移除的文件不应命中")
+        let parallel = ["path":["job_id":"parallel"]]
+        let concurrent = DispatchQueue(label:"media-cache-test",attributes:.concurrent)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var parallelPaths = [String]()
+        for _ in 0..<4 {
+            concurrent.async(group:group) {
+                let file = try? field(fetch(cache,input:parallel),"file")
+                lock.lock()
+                if let file { parallelPaths.append(file) }
+                lock.unlock()
+            }
+        }
+        group.wait()
+        try require(parallelPaths.count == 4 && Set(parallelPaths).count == 1,"同任务并发下载未合并")
+        print("PASS 媒体空闲超时、诊断、安全续传、文件复用及并发")
+    }
+
     static func generationProperties() throws {
         // 每次复跑使用同样的种子，以便定位某一组组合失败。
         var random: UInt64 = 0x6B6579706F7274
