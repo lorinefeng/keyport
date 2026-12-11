@@ -220,7 +220,7 @@ enum KeyPortStrings {
         (key:"填入此设备使用的 API Key",traditional:"填入此裝置使用的 API Key",english:"Enter the API key used by this device"),
         (key:"处理中",traditional:"處理中",english:"Processing"),
         (key:"复制安装提示词",traditional:"複製安裝提示詞",english:"Copy install prompt"),
-        (key:"复制引用",traditional:"複製引用",english:"Copy Citation"),
+        (key:"复制引用",traditional:"複製引用",english:"Copy Link"),
         (key:"复制提示词",traditional:"複製提示詞",english:"Copy Prompt"),
         (key:"复制诊断",traditional:"複製診斷",english:"Copy diagnostics"),
         (key:"复制资源引用",traditional:"複製資源引用",english:"Copy Resource Reference"),

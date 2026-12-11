@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>An AI-native first, local-first personal API workspace for macOS.</strong><br>
-  Configure once, reuse across agents — uniting secret isolation, agent-driven API onboarding, background media generation, and project spending on your Mac.
+  Configure once, reuse across agents — keeping secrets out of agent context while unifying API onboarding, background media generation, and project spend on your Mac.
 </p>
 
 <p align="center">
@@ -44,54 +44,54 @@ If you build daily with Codex, Claude Code, OpenCode, or other coding agents, th
 - Try a brand-new image, video, speech, or custom API — spend time parsing docs, writing glue code, and babysitting async polling loops;
 - End up with generated media scattered across chats and spend the end of the month reconciling bills across half a dozen provider dashboards.
 
-KeyPort collapses that entire loop into one native macOS app. Configure an API once, then pass a single reference link in any agent session:
+KeyPort collapses that entire loop into one native macOS app. Configure an API once, then pass a single link in any agent session:
 
 ```text
 Use keyport://api/seedream to generate a set of product posters for the current project and save them to the project folder.
 ```
 
-Your agent discovers the schema and invokes the operation; KeyPort's local gateway injects the real credential only at outbound request time; long-running jobs finish in the background and land cleanly in your project gallery with usage tracked automatically.
+Your agent discovers the schema and invokes the operation; KeyPort's local gateway injects the real credential only when calling the registered upstream, keeping secrets out of agent context; long-running jobs finish in the background and land cleanly in your project gallery with usage tracked automatically.
 
 ---
 
-## Key Capabilities
+## What You Get
 
-KeyPort is more than a secret-hiding proxy — it connects **secret isolation, agent-driven API onboarding, async asset delivery, and project-level spend tracking** into one low-friction local loop.
+KeyPort is more than a secret-hiding proxy — it brings **secret isolation, multi-agent reuse, self-onboarding APIs, background asset delivery, and project spend tracking** together into one ready-to-use local workspace.
 
-### 1. Secrets Stay on Your Mac, With Fine-Grained Control
+### 1. Keep Secrets Out of Agent Context — Stay in Control
 
-- **Secretless agents**: API keys are encrypted in macOS Keychain and injected by the local gateway only when sending requests to registered endpoints. Agents get the capability to call an API, never the secret itself.
-- **One link equals one capability**: A `keyport://api/...` URI binds endpoint, operations, parameter schemas, docs, and authorization together. Rotate your key later and the same URI keeps working.
-- **Granular governance**: Choose per-call approval (with macOS Dock bounce alerts when KeyPort is in the background) or direct authorization scoped by operations, expiration, daily call caps, and token limits. Toggle **individual models on or off** right in the editor — disabled models are blocked before leaving the gateway.
+- **Grant API access, never expose the key**: API keys are encrypted in macOS Keychain and injected by the local gateway only when sending requests to your registered upstream endpoints. Keys never enter chats, tool arguments, or generated code.
+- **Copy one link, unlock a capability**: A `keyport://api/...` link bundles endpoint, operations, parameter schema, docs, and permissions together. Rotate your key later and existing links keep working.
+- **Set limits per operation and model — revoke anytime**: Choose per-call approval (with macOS Dock bounce alerts when KeyPort is in the background) or direct authorization scoped by operations, expiration, daily call caps, and token limits. Toggle **individual models on or off** right in the editor — disabled models are blocked before leaving the gateway.
 
 <p align="center">
   <img src="docs/assets/resource-edit-dark.jpg" alt="KeyPort Edit Resource panel showing Interface Structure, model toggles, and authorization controls" width="420">
 </p>
 
-### 2. Switch Agents Freely — and Let Agents Onboard New APIs Themselves
+### 2. Switch Agents Freely — Let AI Connect New APIs for You
 
-- **One API library across every agent**: In **Agent Integration**, sync Skill and local MCP in one click for **Codex, Claude Code, OpenCode, DeepSeek Harness** (Skill + local CLI; the other four also support local MCP), and **WorkBuddy**. Using another agent? Copy the built-in **Install Prompt**. Managed Skills and MCP configs stay in sync across app updates.
-- **Beyond LLMs, preserving native APIs**: Ships with **12 built-in provider presets** (OpenAI, Anthropic, Google Gemini, DeepSeek, Kimi, Alibaba Cloud Bailian, Zhipu GLM, MiniMax, Volcengine, Tencent Cloud, xAI, and GitHub), plus self-hosted local models, custom HTTP(S) endpoints, and OpenAPI 3.x import — no forcing image, video, speech, or internal endpoints into OpenAI-compatible wrappers.
-- **Give it the docs, your agent does the rest**: When a new API ships today, you don't need to wait for a provider update or write an MCP server. Open **Create Resource → Connect Agent**, paste an official docs URL or provider name, and let your agent draft, validate, and submit a declarative Resource Manifest. You review the endpoint and enter credentials in a native prompt (or reuse an existing key for the same Base URL and auth scheme via **Touch ID**), and the agent resumes immediately.
-- **Self-evolving resources**: Need a newly added parameter (like transparent PNG background) or binary file response on an existing API? Your agent can revise the Manifest in place (`resource revise`) within the approved scope while keeping the original URI, Keychain secret, and usage history intact.
+- **Switch coding agents without reconfiguring your APIs**: In **Agent Integration**, sync in one click for **Codex, Claude Code, OpenCode, DeepSeek Harness** (Skill + local CLI; the other four also support local MCP), and **WorkBuddy**. Using another agent? Copy the built-in **Install Prompt**. Managed Skills and MCP configs stay in sync across app updates.
+- **Use image, video, audio, and internal APIs — not just chat models**: Ships with **12 built-in provider presets** (OpenAI, Anthropic, Google Gemini, DeepSeek, Kimi, Alibaba Cloud Bailian, Zhipu GLM, MiniMax, Volcengine, Tencent Cloud, xAI, and GitHub), plus self-hosted local models, custom HTTP(S) endpoints, and OpenAPI 3.x import — preserving native parameters without forcing everything into an OpenAI-compatible wrapper.
+- **New API out today? Hand over the docs and let your agent wire it up**: No waiting for provider updates or writing an MCP server. Open **Create Resource → Connect Agent**, paste an official docs URL or provider name, and your agent drafts, validates, and submits a declarative Resource Manifest. You simply review the endpoint and enter credentials in a native prompt (or reuse an existing key for the same Base URL and auth scheme via **Touch ID**), and your agent resumes immediately.
+- **API changed? Let your agent adapt it without starting over**: Need a newly added parameter (like transparent PNG background) or binary file response? Your agent can revise the Manifest in place (`resource revise`) within the approved scope while keeping the original link, Keychain secret, and usage history intact.
 
 <p align="center">
   <img src="docs/assets/agent-integration-light.jpg" alt="KeyPort Agent Integration page with one-click sync for coding agents and universal install prompt" width="860">
 </p>
 
-### 3. Close the Chat, Not the Task — With Project-Organized Assets
+### 3. Close the Chat, Not the Task — Keep Every Creation Organized
 
-- **Background async job tracking**: Video and complex media generations take minutes — there is no reason to burn agent context polling for status. For operations with declared task tracking, the gateway polls in the background, resumes across restarts, and downloads results automatically. If generation succeeds but download fails, re-query the original receipt instead of paying twice.
-- **Your creations, organized**: Direct binary responses, media download links, and JSON-embedded Base64 payloads are streamed directly to disk. Agents automatically discover, create, and bind projects by working directory so assets and receipts land in frosted project folders — browse full images and video thumbnails in-app, reveal original files in Finder, or assign uncategorized receipts into a project anytime.
+- **Close the chat and let long-running jobs finish in the background**: Video and complex media generations take minutes — no need to burn agent context polling for status. For operations with declared task tracking, the local gateway polls in the background, resumes across restarts, and downloads results automatically. If generation succeeds but download fails, re-query the original receipt instead of paying twice.
+- **Keep generated images, videos, and audio organized by project**: Direct binary responses, media download links, and JSON-embedded Base64 payloads are streamed straight to disk. Agents automatically discover, create, and bind projects by working directory so assets and receipts land in frosted project folders — browse full images and video thumbnails in-app, reveal original files in Finder, or assign uncategorized outputs into a project anytime.
 
 <p align="center">
   <img src="docs/assets/assets-projects-dark.jpg" alt="KeyPort Generation Status & Assets showing frosted project folders and media outputs" width="860">
 </p>
 
-### 4. Know What Each Project Spends, Crafted Natively for macOS
+### 4. See What Every Project Costs, Built Natively for macOS
 
-- **Project-level visibility**: Track calls, tokens (split across input, cache read/write, and output), streaming time-to-first-token, and metered multimodal units (images, video seconds, characters, credits, or requests). Sync public model pricing, override per-operation rates, distinguish confirmed/estimated/reserved/unknown spend, and set monthly soft budget alerts (80% / 100%) per project.
-- **Local-first native Mac experience**: No server, no Docker, no account sign-up. Built natively with Swift & SwiftUI, featuring a background gateway, menu bar presence, Dock approval alerts, Sparkle in-app updates, secret-free JSON config export/import across Macs, five crafted themes (Tide, Grove, Rose, Sky, and Dark Machine), and Simplified Chinese, Traditional Chinese, and English UI.
+- **Know what AI spends on each project without juggling provider dashboards**: Track calls, tokens (split across input, cache read/write, and output), streaming time-to-first-token, and metered multimodal units (images, video seconds, characters, credits, or requests). Sync public model pricing, override per-operation rates, distinguish confirmed/estimated/reserved/unknown spend, and set monthly soft budget alerts (80% / 100%) per project.
+- **No server to deploy, no account to create — just install and run**: Built natively with Swift & SwiftUI with no Docker or cloud relay. Features a background gateway, menu bar presence, Dock approval alerts, Sparkle in-app updates, secret-free JSON config export/import across Macs, five crafted themes (Tide, Grove, Rose, Sky, and Dark Machine), and Simplified Chinese, Traditional Chinese, and English UI.
 
 <p align="center">
   <img src="docs/assets/settings-themes-light.jpg" alt="KeyPort Settings showing five native themes and language switching" width="860">
@@ -102,13 +102,25 @@ KeyPort is more than a secret-hiding proxy — it connects **secret isolation, a
 ## How It Works
 
 ```mermaid
-flowchart LR
-    A["AI Agent / Local Script<br/>Skill · MCP · CLI"] -->|"keyport://api/… + params"| G["KeyPort Local Gateway<br/>Auth · Model Toggles · Limits"]
-    G <-->|"Resource-bound lookup"| K["macOS Keychain<br/>Encrypted Secrets"]
-    G -->|"Inject auth at egress<br/>Enforce registered host"| U["Upstream API / Local Model<br/>LLM · Image · Video · Audio · HTTP"]
-    U -->|"Response / Async Media"| G
-    G -->|"Redacted output + local file paths"| A
-    G -->|"Saved assets & spend"| W["Project Gallery & Usage"]
+flowchart TB
+    subgraph caller["Callers (Never See Raw Keys)"]
+        A["AI Agents / Local Scripts<br/>Skill · MCP · CLI"]
+    end
+
+    subgraph mac["Your Mac · KeyPort Local Workspace"]
+        G["KeyPort Local Gateway<br/>Auth · Model Toggles · Limits · Polling"]
+        K["macOS Keychain<br/>Encrypted API Keys"]
+        W["Project Gallery & Usage<br/>Saved Assets · Spend Tracking"]
+        G -.->|"Read bound key"| K
+        G -->|"Save assets & spend"| W
+    end
+
+    subgraph upstream["Target Services (Registered Endpoints Only)"]
+        U["Upstream APIs / Local Models<br/>LLM · Image · Video · Audio · HTTP"]
+    end
+
+    A <-->|"Send keyport:// link & params<br/>Receive redacted result & paths"| G
+    G <-->|"Inject auth at egress<br/>Receive data & async media"| U
 ```
 
 Closing the KeyPort window leaves the background gateway running to handle agent calls, poll async jobs, and accept new resource requests. Local scripts can use `keyport-cli` under the exact same credentials and authorization rules.
@@ -132,7 +144,7 @@ Download both `-macOS-arm64-development.dmg` and `SHA256SUMS.txt` from the same 
 
 ```sh
 cd "$HOME/Downloads"
-dmg='KeyPort-0.6.3-macOS-arm64-development.dmg'
+dmg='KeyPort-0.6.2-macOS-arm64-development.dmg'
 awk -v dmg="$dmg" '$2 == dmg {print}' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -
 ```
 
@@ -176,8 +188,8 @@ kp=/Applications/KeyPort.app/Contents/MacOS/keyport-cli
 
 KeyPort is explicit about its trust model and avoids claims of absolute security:
 
-- **Local-first storage**: API keys are encrypted in macOS Keychain; resource definitions, call receipts, media assets, and spend history stay on your Mac with no cloud account or relay.
-- **Egress & redaction guardrails**: The gateway only connects to registered endpoints, disables cross-host redirects and inherited proxies, and blocks recognized credential echoes in responses.
+- **Key isolation & local storage**: API keys are encrypted in macOS Keychain and never enter agent chat context or generated code. Resource definitions, call receipts, media assets, and spend history stay on your Mac with no cloud account or relay.
+- **Egress & redaction guardrails**: The gateway injects credentials only when calling registered endpoints, disables cross-host redirects and inherited proxies, and blocks recognized credential echoes in responses.
 - **Local user scope**: When direct authorization is enabled, processes running under the same macOS login account that can reach the local gateway share that approved scope (you can narrow operations, disable models, set limits, or revoke access anytime). Plain HTTP endpoints transmit requests in cleartext between the gateway and upstream.
 - **Current preview scope**: Releases currently target Apple Silicon Macs without Apple notarization. Resource Manifest v1 supports `none`, `bearer`, and `apiKeyHeader` authentication along with JSON/form requests and binary/link/embedded media delivery (OAuth, signed requests, multipart uploads, and remote execution are out of scope for now). Project dollar budgets are soft alerts; hard enforcement applies at the resource level via daily call limits, token thresholds, and per-model toggles.
 
