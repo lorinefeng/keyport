@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://github.com/lorinefeng/keyport/releases/latest"><strong>下载最新 DMG</strong></a> ·
-  <a href="docs/assets/keyport-product-promo.mp4">产品宣传视频（MP4）</a> ·
+  <a href="docs/assets/keyport-product-promo.mp4">产品演示（MP4）</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#工作原理">工作原理</a> ·
   <a href="#安全边界">安全边界</a> ·
