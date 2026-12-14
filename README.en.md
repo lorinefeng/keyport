@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="https://github.com/lorinefeng/keyport/releases/latest"><strong>Download Latest DMG</strong></a> ·
+  <a href="docs/assets/keyport-product-promo.mp4">Product Video (MP4)</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#how-it-works">How It Works</a> ·
   <a href="#security--boundaries">Security & Boundaries</a> ·
