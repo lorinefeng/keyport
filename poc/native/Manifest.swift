@@ -433,6 +433,11 @@ struct ManifestEmbeddedAssets {
     let mediaType: String
     var value: Object { ["pointer":pointer,"mediaType":mediaType] }
 
+    init(pointer: String,mediaType: String) {
+        self.pointer = pointer
+        self.mediaType = mediaType
+    }
+
     init(_ raw: Any,_ path: String) throws {
         guard let options = raw as? Object else { throw ManifestIssue(path,"内嵌文件需要对象定义") }
         try noExtra(options,["pointer","mediaType"],path)
@@ -642,7 +647,7 @@ struct ResourceManifest {
                          "在已授权的 Base URL、鉴权和模型范围内补充参数或操作，沿用原授权与钥匙串凭证。用户主动限定的接口范围持续生效。",
                          "较大的 JSON 请求体字段须明确声明 maxLength。CLI 使用 invoke URI OP --input FILE|- 传入 JSON。",
                          "直接返回 MP3 的语音合成使用 responseFormat=file、mediaType=audio/mpeg。结果 data 含 file、bytes、sha256 和 contentType。",
-                         "JSON 内嵌图片使用 embeddedAssets（例如 pointer=/data/*/b64_json、mediaType=image/png）。原字段由网关解码并落盘，从 assets[].file 读取文件。",
+                         "JSON 内嵌图片使用 embeddedAssets（例如 pointer=/data/*/b64_json、mediaType=image/png）。POST /images/generations 请求 response_format=b64_json 时会自动识别该字段。图片解码落盘，从 assets[].file 读取文件。",
                          "异步任务可声明 task.kind=submit，使用 idPointer 提取任务编号，并引用 task.kind=status 的 GET。",
                          "查询操作使用 idInput 指定 /path/id 或 /query/id 一类字符串输入，states 把上游状态映射为 submitted、running、succeeded 或 failed。",
                          "连接测试由 KeyPort 固定探测 Base URL，不需要也不应为此声明或修改任何操作。",

@@ -32,7 +32,7 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
         if result.reused { envelope["assetReused"] = true }
         return envelope
     }
-    if let embedded = operation.embeddedAssets {
+    if let embedded = embeddedMedia(for:operation,input:input) {
         let extracted = try retrieveEmbeddedJSON(url:request.url,method:operation.method,body:request.body,
             contentType:request.contentType,endpoint:endpoint,header:header,root:root,secret:secret,options:embedded,
             limit:operation.maxResponseBytes,progress:progress)
@@ -123,6 +123,26 @@ func executeManifestRequest(operation: ManifestOperation, input: Object, endpoin
     if !assetErrors.isEmpty { answer["assetErrors"] = assetErrors }
     if !assetDiagnostics.isEmpty { answer["assetDiagnostics"] = assetDiagnostics }
     return answer
+}
+
+private func embeddedMedia(for operation: ManifestOperation,input: Object) -> ManifestEmbeddedAssets? {
+    let configured = operation.embeddedAssets
+    let imagePointer = "/data/*/b64_json"
+    guard operation.method == "POST", operation.response == "json",
+          operation.path.hasSuffix("/images/generations"),
+          let body = input["body"] as? Object, body["response_format"] as? String == "b64_json",
+          configured == nil || (configured?.pointer == imagePointer && configured?.mediaType.hasPrefix("image/") == true) else {
+        return configured
+    }
+    let format = (body["output_format"] as? String)?.lowercased()
+    let mediaType: String
+    switch format {
+    case "jpeg","jpg": mediaType = "image/jpeg"
+    case "webp": mediaType = "image/webp"
+    case "png": mediaType = "image/png"
+    default: mediaType = configured?.mediaType ?? "image/png"
+    }
+    return ManifestEmbeddedAssets(pointer:imagePointer,mediaType:mediaType)
 }
 
 private func manifestAssetTarget(_ raw: String,links: ManifestAssetLinks,endpoint: CustomEndpoint) throws -> CustomEndpoint? {

@@ -50,6 +50,7 @@ speech_requests = []
 image_requests = []
 image_fixture = b""
 large_image_fixture = b""
+jpeg_image_fixture = b""
 video_size = 513 * 1024 * 1024
 parser = argparse.ArgumentParser()
 source = parser.add_mutually_exclusive_group()
@@ -256,6 +257,10 @@ class Upstream(BaseHTTPRequestHandler):
         self.reply({"data": [{"id": "stock-room"}]} if authorized else None)
 
     def do_POST(self):
+        if self.path == "/v1/large-metadata":
+            authorized = self.headers.get("Authorization") == f"Bearer {token}"
+            self.reply({"text":"x" * (1024 * 1024)} if authorized else None)
+            return
         if self.path == "/v1/images/generations":
             if self.headers.get("Authorization") != f"Bearer {token}":
                 self.reply(None)
@@ -266,6 +271,9 @@ class Upstream(BaseHTTPRequestHandler):
             image = {"background":"transparent","output_format":"png","size":"2048x2048"}
             if response_format == "b64_json":
                 fixture = large_image_fixture if request.get("prompt") == "大图" else image_fixture
+                if request.get("output_format") == "jpeg":
+                    fixture = jpeg_image_fixture
+                    image["output_format"] = "jpeg"
                 image["b64_json"] = base64.b64encode(fixture).decode()
                 if request.get("prompt") == "错误编码":
                     image["b64_json"] = "不是Base64"
@@ -708,7 +716,7 @@ def tts_probe(cli, admin, port):
 
 
 def embedded_image_probe(cli, admin, port):
-    global image_fixture,large_image_fixture
+    global image_fixture,large_image_fixture,jpeg_image_fixture
 
     def chunk(kind, content):
         return struct.pack(">I", len(content)) + kind + content + struct.pack(">I", zlib.crc32(kind + content))
@@ -717,13 +725,28 @@ def embedded_image_probe(cli, admin, port):
     rgba = b"".join(b"\0" + (seeded.randbytes(8192) if row < 480 else bytes(8192)) for row in range(2048))
     image_fixture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">2I5B",2048,2048,8,6,0,0,0))
     image_fixture += chunk(b"IDAT",zlib.compress(rgba)) + chunk(b"IEND",b"")
-    large_image_fixture = image_fixture[:-12] + chunk(b"tEXt",b"Description\0" + b"A" * (17 * 1024 * 1024)) + image_fixture[-12:]
+    pixels = 4096
+    compressor = zlib.compressobj(level=1)
+    scanlines = bytearray()
+    blank = bytes(4 * pixels)
+    for row in range(pixels):
+        rgba_row = seeded.randbytes(4 * pixels) if row < 1024 else blank
+        scanlines += compressor.compress(b"\0" + rgba_row)
+    scanlines += compressor.flush()
+    large_image_fixture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">2I5B",pixels,pixels,8,6,0,0,0))
+    large_image_fixture += chunk(b"IDAT",scanlines) + chunk(b"IEND",b"")
+    source_image = cli.parents[2]/"fixture-source.png"
+    source_image.write_bytes(image_fixture)
+    jpeg_image = source_image.with_suffix(".jpg")
+    run(["sips","-s","format","jpeg",source_image,"--out",jpeg_image])
+    jpeg_image_fixture = jpeg_image.read_bytes()
     encoded_size = (len(image_fixture)+2)//3*4
     assert encoded_size > 4_960_000
 
     schema = {"type":"object","additionalProperties":False,"required":["body"],"properties":{
         "body":{"type":"object","additionalProperties":False,"required":["response_format"],"properties":{
             "response_format":{"type":"string","enum":["url","b64_json"]},
+            "output_format":{"type":"string","enum":["png","jpeg"]},
             "prompt":{"type":"string"}}}}}
     operation = {"name":"generateImage","method":"POST","path":"/images/generations","inputSchema":schema,
                  "requestEncoding":"json","responseFormat":"json"}
@@ -732,6 +755,7 @@ def embedded_image_probe(cli, admin, port):
         {**operation,"embeddedAssets":embedded},
         {**operation,"name":"generateLimited","embeddedAssets":embedded,"maxResponseBytes":4},
         {**operation,"name":"generateLegacy"},
+        {**operation,"name":"largeMetadata","path":"/large-metadata"},
         {**operation,"name":"generateLink",
          "assetLinks":{"pointer":"/data/*/url","mediaType":"image/png","hosts":["same-origin"]}},
     ]
@@ -780,7 +804,7 @@ def embedded_image_probe(cli, admin, port):
     def invoke(name, data):
         return subprocess.run([cli,"invoke",resource,name,json.dumps(data)],capture_output=True,text=True,timeout=45)
 
-    rejected = invoke("generateLegacy",image_args)
+    rejected = invoke("largeMetadata",image_args)
     assert rejected.returncode and json.loads(rejected.stderr)["code"] == "upstream_response_too_large"
     invalid = json.loads(invoke("generateImage",{"body":{**image_args["body"],"prompt":"错误编码"}}).stdout)
     assert invalid["assetErrors"] == ["asset_encoding_invalid"] and "assets" not in invalid
@@ -788,11 +812,28 @@ def embedded_image_probe(cli, admin, port):
     assert limited["assetErrors"] == ["asset_too_large"] and "assets" not in limited
     blocked = json.loads(invoke("generateLink",{"body":{"response_format":"url"}}).stdout)
     assert blocked["assetErrors"] == ["asset_link_forbidden"] and "fixture-private" not in json.dumps(blocked)
-    large = json.loads(invoke("generateImage",{"body":{**image_args["body"],"prompt":"大图"}}).stdout)["assets"][0]
-    assert large["bytes"] == len(large_image_fixture) and large["bytes"] > 16 * 1024 * 1024
-    with Path(large["file"]).open("rb") as stream:
-        assert hashlib.file_digest(stream,"sha256").hexdigest() == hashlib.sha256(large_image_fixture).hexdigest()
-    assert len(image_requests) == 6
+    large_args = {"body":{**image_args["body"],"prompt":"大图"}}
+    legacy = invoke("generateLegacy",large_args)
+    assert legacy.returncode == 0 and len(legacy.stdout) < 4096, legacy.stderr
+    legacy_reply = json.loads(legacy.stdout)
+    assert legacy_reply["data"]["data"][0]["b64_json"] is None
+    large = legacy_reply["assets"][0]
+    assert large["bytes"] == len(large_image_fixture) and large["bytes"] > 10 * 1024 * 1024
+    large_mcp = {**request,"params":{**request["params"],"arguments":{
+        **args,"input":large_args,"requestID":str(uuid4())}}}
+    mcp_reply = run([cli,"mcp"],input=json.dumps(large_mcp)+"\n")
+    assert len(mcp_reply) < 4096
+    from_mcp = json.loads(mcp_reply)["result"]["structuredContent"]["assets"][0]
+    for saved in (large,from_mcp):
+        with Path(saved["file"]).open("rb") as stream:
+            assert hashlib.file_digest(stream,"sha256").hexdigest() == hashlib.sha256(large_image_fixture).hexdigest()
+    render = run(["sips","-g","pixelWidth","-g","pixelHeight","-g","hasAlpha",large["file"]])
+    assert "pixelWidth: 4096" in render and "pixelHeight: 4096" in render and "hasAlpha: yes" in render
+    jpeg = invoke("generateImage",{"body":{**image_args["body"],"output_format":"jpeg"}})
+    assert jpeg.returncode == 0, jpeg.stderr
+    saved_jpeg = json.loads(jpeg.stdout)["assets"][0]
+    assert saved_jpeg["mediaType"] == "image/jpeg" and Path(saved_jpeg["file"]).read_bytes() == jpeg_image_fixture
+    assert len(image_requests) == 7
     run(["launchctl","kickstart","-k",domain + "/" + label])
     assert json.loads(run([cli,"describe",resource]))["access"] == "localAgents"
     assert json.loads(run([cli,"call-status",reply["receiptID"]]))["assets"][0]["sha256"] == asset["sha256"]
