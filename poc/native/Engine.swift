@@ -158,8 +158,10 @@ final class Engine {
             }
             return value
         }
-        if let name = try db.get("presentation",uri)?["displayName"] { d["displayName"] = name }
+        let presentation = try db.get("presentation",uri)
+        d["displayName"] = presentation?["displayName"]
         if includeConfiguration {
+            d["resourceIcon"] = presentation?["resourceIcon"]
             d["endpointConfiguration"] = credentialScope(r)
             d["hasCredential"] = uri != demoURI && r["credentialRef"] is String
             d["credentialRequired"] = requiresStoredCredential(r) && r["credentialRef"] == nil
@@ -506,8 +508,13 @@ final class Engine {
         return name
     }
     private func writeDisplayName(_ name: String, _ uri: String) throws {
-        if name.isEmpty { try db.remove("presentation",uri) }
-        else { try db.put("presentation",uri,["displayName":name]) }
+        try writePresentation(name.isEmpty ? nil : name,field:"displayName",uri:uri)
+    }
+    private func writePresentation(_ value: String?,field: String,uri: String) throws {
+        var presentation = try db.get("presentation",uri) ?? [:]
+        presentation[field] = value
+        if presentation.isEmpty { try db.remove("presentation",uri) }
+        else { try db.put("presentation",uri,presentation) }
     }
     func normalizedSecret(_ input: Object, resource: Object) throws -> String {
         var secret = try field(input,"secret")
@@ -1103,6 +1110,15 @@ final class Engine {
             try require(uri != demoURI,"演示资源固定")
             try writeDisplayName(validatedDisplayName(m),uri)
             return try info(r)
+        case "setResourceIcon":
+            _ = try resource(uri)
+            try require(uri != demoURI,"演示资源固定")
+            let id = m["resourceIcon"] as? String
+            guard let id, id.isEmpty || ResourceIconChoice.choice(id) != nil else {
+                throw Failure("请选择列表中的资源图标",code:"invalid_resource_icon")
+            }
+            try writePresentation(id.isEmpty ? nil : id,field:"resourceIcon",uri:uri)
+            return ["uri":uri,"resourceIcon":id]
         case "overview":
             let grants = try db.all("grant").map { grant -> Object in
                 var display = grant

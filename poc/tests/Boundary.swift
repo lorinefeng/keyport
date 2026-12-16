@@ -664,6 +664,19 @@ func denied(_ body: () throws -> Void) throws {
         _ = try engine.handle(["action":"add","provider":modelProvider,"slug":"editor-model",
                                "origin":"https://example.com/v1","secret":oldToken,"localAccess":true],admin:true)
         let prior = try engine.resource(uri)
+        let icons = ResourceIconChoice.brands + ResourceIconChoice.symbols
+        try require(ResourceIconChoice.brands.count == 12 && ResourceIconChoice.symbols.count == 8 &&
+                    Set(icons.map(\.id)).count == icons.count,"资源图标候选缺失或重复")
+        let chooseIcon = ["action":"setResourceIcon","uri":uri,"resourceIcon":"image"]
+        try denied { _ = try engine.handle(chooseIcon,admin:false) }
+        try denied { _ = try engine.handle(["action":"setResourceIcon","uri":uri,"resourceIcon":"unknown"],admin:true) }
+        _ = try engine.handle(chooseIcon,admin:true)
+        func icon() throws -> String? {
+            try engine.info(engine.resource(uri),includeConfiguration:true)["resourceIcon"] as? String
+        }
+        try require(try icon() == "image" && bytes(engine.resource(uri)) == bytes(prior) &&
+                    engine.info(engine.resource(uri))["resourceIcon"] == nil && requests.isEmpty,
+                    "更换图标应只写桌面展示配置")
         let test: Object = ["action":"testConnection","uri":uri]
         try denied { _ = try engine.handle(test,admin:false) }
         let discovered = try engine.handle(test,admin:true)
@@ -676,6 +689,12 @@ func denied(_ body: () throws -> Void) throws {
         try require(renamed["displayName"] as? String == "编辑后的模型" &&
                     renamed["access"] as? String == "localAgents" &&
                     bytes(engine.resource(uri)) == bytes(prior),"仅改显示名时修改了连接或授权")
+        try require(try icon() == "image","编辑资源名称清除了自定义图标")
+        let presentation = try Store(root,readOnly:true).get("presentation",uri)
+        try require(presentation?["resourceIcon"] as? String == "image","重新读取时丢失自定义图标")
+        _ = try engine.handle(["action":"setResourceIcon","uri":uri,"resourceIcon":""],admin:true)
+        try require(try icon() == nil && engine.info(engine.resource(uri))["displayName"] as? String == "编辑后的模型",
+                    "恢复自动图标改变了显示名称")
         var draft = test
         draft["origin"] = "https://example.net/v1"
         try denied { _ = try engine.handle(draft,admin:true) }

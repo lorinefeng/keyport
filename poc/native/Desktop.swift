@@ -1013,7 +1013,7 @@ private struct ResourceInspector: View {
     @State private var described: Object?
     @State private var readingStructure = false
     @State private var testing = false
-    @State private var saving = false
+    @Binding private var saving: Bool
     @State private var problem = ""
     @State private var connectionEpoch = 0
     @State private var probeID = UUID()
@@ -1026,12 +1026,13 @@ private struct ResourceInspector: View {
     @FocusState private var credentialFocused: Bool
     @ReducedMotion private var reduceMotion
 
-    init(model: Model,uri: String,resource: Object,accent: Color,
+    init(model: Model,uri: String,resource: Object,accent: Color,saving: Binding<Bool>,
          close: @escaping (Bool) -> Void,share: @escaping () -> Void,export: @escaping () -> Void) {
         self.model = model
         self.uri = uri
         self.resource = resource
         self.accent = accent
+        _saving = saving
         self.close = close
         self.share = share
         self.export = export
@@ -1453,6 +1454,7 @@ private struct ResourceImportPreview: Identifiable {
     @State private var openedInitialGenerationChannel = false
     @State private var projectGallery: ProjectGallerySource?
     @State private var resourceEditorVisible = false
+    @State private var resourceEditorSaving = false
     @State private var undoRemoval: (uri:String, since:Date, until:Date)?
     @State private var scrollToResource = ""
     @State private var resourceAccess = "全部"
@@ -1460,6 +1462,9 @@ private struct ResourceImportPreview: Identifiable {
     @State private var retiringURI = ""
     @State private var retireVisible = false
     @State private var resourceEditor: CatalogEntry?
+    @State private var iconPickerURI: String?
+    @State private var savingIconURI: String?
+    @State private var iconPickerProblem = ""
     @State private var actionMenuURI = ""
     @State private var usageURI = ""
     @State private var limitedApproval: CatalogEntry?
@@ -1528,7 +1533,7 @@ private struct ResourceImportPreview: Identifiable {
             }
             .disabled(panelOpen)
             .overlay {
-                // 编辑栏和新建面板打开时压暗内容区，说明此刻列表不可操作。
+                // 面板绘制在遮罩之上。
                 Color(nsColor:.keyportScrim)
                     .opacity(panelOpen ? 1 : 0)
                     .allowsHitTesting(false)
@@ -1539,8 +1544,17 @@ private struct ResourceImportPreview: Identifiable {
                 GeometryReader { geometry in
                     let editorWidth = min(geometry.size.width,500)
                     let createWidth = min(geometry.size.width,560)
+                    if resourceEditorVisible && geometry.size.width > editorWidth {
+                        Button { setResourceEditor(nil) } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width:geometry.size.width - editorWidth,height:geometry.size.height)
+                        .disabled(resourceEditorSaving)
+                        .accessibilityLabel(L("点击阴影关闭编辑栏"))
+                    }
                     if let item = resourceEditor {
-                        ResourceInspector(model:model,uri:item.uri,resource:item.value,accent:accent) { saved in
+                        ResourceInspector(model:model,uri:item.uri,resource:item.value,accent:accent,saving:$resourceEditorSaving) { saved in
                             setResourceEditor(nil)
                             // 保存后连同面板一起收起，下次打开读取保存后的资源。
                             if saved { withKeyPortAnimation(KeyPortMotion.panel,reduced:reduceMotion) { resourceEditor = nil } }
@@ -1554,6 +1568,7 @@ private struct ResourceImportPreview: Identifiable {
                         .frame(width:editorWidth)
                         .frame(maxHeight:.infinity)
                         .keyportRaised(radius:0)
+                        .contentShape(Rectangle())
                         .frame(maxWidth:.infinity,alignment:.trailing)
                         // 面板本身不淡化，像开门一样从右侧滑入。减少动态效果时改为淡入。
                         .offset(x:resourceEditorVisible || reduceMotion ? 0 : editorWidth + 40)
@@ -1671,7 +1686,7 @@ private struct ResourceImportPreview: Identifiable {
             let scope = (settings?["operations"] as? [String] ?? []).joined(separator:",") +
                 ";\(settings?["expiresAt"] as? Int ?? 0);\(settings?["dailyLimit"] as? Int ?? 0);\(settings?["tokenLimit"] as? Int ?? 0)"
             signature[uri] = [item["configurationRevision"] as? String ?? "",item["access"] as? String ?? "",
-                              item["displayName"] as? String ?? "",scope].joined(separator:"|")
+                              item["displayName"] as? String ?? "",item["resourceIcon"] as? String ?? "",scope].joined(separator:"|")
         }
         return signature
     }
@@ -2263,6 +2278,83 @@ private struct ResourceImportPreview: Identifiable {
          .accessibilityHidden(true)
     }
 
+    private func resourceIconButton(_ uri: String,name: String,resource: Object) -> some View {
+        let provider = resource["provider"] as? String ?? ""
+        let brand = resource["icon"] as? String ?? ProviderCatalog.provider(provider)?.icon
+        let fallback = provider == modelProvider ? "bubble.left" : provider == "vidu" ? "video" : "link"
+        let current = ResourceIconChoice.choice(resource["resourceIcon"] as? String)
+        let label = L("更换 %@ 的图标",name)
+        let automatic = ResourceIconChoice(id:"",name:L("自动图标"),icon:brand,symbol:fallback)
+        return Button {
+            iconPickerProblem = ""
+            iconPickerURI = uri
+        } label: {
+            providerIcon((current ?? automatic).icon,fallback:(current ?? automatic).symbol)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(L("更换资源图标"))
+        .accessibilityLabel(label)
+        .accessibilityValue(current.map { L($0.name) } ?? automatic.name)
+        .popover(isPresented:Binding(get:{ iconPickerURI == uri },set:{ if !$0 && iconPickerURI == uri { iconPickerURI = nil } }),
+                 arrowEdge:.trailing) {
+            VStack(alignment:.leading,spacing:12) {
+                Text(L("更换资源图标")).font(.headline)
+                iconChoiceButton(automatic,selected:current == nil,uri:uri)
+                iconChoices(ResourceIconChoice.brands,title:L("品牌"),selected:current?.id,uri:uri)
+                iconChoices(ResourceIconChoice.symbols,title:L("通用图标"),selected:current?.id,uri:uri)
+                if !iconPickerProblem.isEmpty { KeyPortStatusLine(L(iconPickerProblem),tone:.failure) }
+            }
+            .padding(14)
+            .frame(width:366)
+            .disabled(savingIconURI == uri)
+        }
+    }
+
+    private func iconChoices(_ choices: [ResourceIconChoice],title: String,selected: String?,uri: String) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(title).font(.caption).foregroundStyle(.inkSoft)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:6),spacing:4) {
+                ForEach(choices) { choice in
+                    iconChoiceButton(choice,selected:choice.id == selected,uri:uri)
+                }
+            }
+        }
+    }
+
+    private func iconChoiceButton(_ choice: ResourceIconChoice,selected: Bool,uri: String) -> some View {
+        let title = choice.id.isEmpty ? choice.name : L(choice.name)
+        return Button {
+            guard savingIconURI == nil else { return }
+            iconPickerProblem = ""
+            savingIconURI = uri
+            model.request(["action":"setResourceIcon","uri":uri,"resourceIcon":choice.id]) { result in
+                savingIconURI = nil
+                switch result {
+                case .success:
+                    if let index = model.catalog.firstIndex(where:{ $0["uri"] as? String == uri }) {
+                        model.catalog[index]["resourceIcon"] = choice.id.isEmpty ? nil : choice.id
+                    }
+                    if iconPickerURI == uri { iconPickerURI = nil }
+                    model.refresh()
+                case .failure(let error):
+                    let message = failure(error)["error"] as? String ?? "操作失败"
+                    if iconPickerURI == uri { iconPickerProblem = message }
+                    else { model.note = message }
+                }
+            }
+        } label: {
+            HStack(spacing:6) {
+                providerIcon(choice.icon,fallback:choice.symbol)
+                if choice.id.isEmpty { Text(title).font(.caption) }
+            }
+        }
+        .buttonStyle(KeyPortButtonStyle(kind:.quiet,selected:selected,compact:true))
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     struct CatalogEntry: Identifiable {
         let uri: String
         let value: Object
@@ -2277,7 +2369,6 @@ private struct ResourceImportPreview: Identifiable {
     }
 
     func resourceRow(_ uri: String, _ resource: Object,space: String) -> some View {
-        let provider = resource["provider"] as? String ?? ""
         let access = resource["access"] as? String == "localAgents"
         let needsRecovery = resource["accessNeedsRecovery"] as? Bool == true
         let unavailable = resource["access"] as? String == "unavailable"
@@ -2286,8 +2377,8 @@ private struct ResourceImportPreview: Identifiable {
         let selected = selectedResource == uri
         let copied = copiedURI == uri
         return HStack(alignment:.center,spacing:12) {
-            providerIcon((resource["icon"] as? String) ?? ProviderCatalog.provider(provider)?.icon,
-                         fallback:provider == modelProvider ? "bubble.left" : (provider == "vidu" ? "video" : "link"))
+            if uri == demoURI { providerIcon(nil,fallback:"link") }
+            else { resourceIconButton(uri,name:name,resource:resource) }
             VStack(alignment:.leading,spacing:4) {
                 Text(name).font(.keyportHeadline).foregroundStyle(.ink).lineLimit(1)
                 // 当前所在的资源，引用被门缝光照亮。
@@ -2377,6 +2468,7 @@ private struct ResourceImportPreview: Identifiable {
     }
 
     func setResourceEditor(_ item: CatalogEntry?) {
+        guard !resourceEditorSaving else { return }
         withKeyPortAnimation(KeyPortMotion.panel,reduced:reduceMotion) {
             if let item {
                 selectedResource = item.uri

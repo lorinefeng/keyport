@@ -44,6 +44,35 @@ struct ProviderPreset: Decodable, Identifiable {
     }
 }
 
+struct ResourceIconChoice: Identifiable {
+    let id: String
+    let name: String
+    var icon: String? = nil
+    var symbol = "link"
+
+    static var brands: [Self] {
+        (ProviderCatalog.bundled?.providers ?? []).compactMap { provider in
+            guard let icon = provider.icon else { return nil }
+            return Self(id:"brand." + provider.id,name:provider.name,icon:icon)
+        }
+    }
+
+    static let symbols: [Self] = [
+        .init(id:"text",name:"文本",symbol:"bubble.left"),
+        .init(id:"image",name:"图像",symbol:"photo"),
+        .init(id:"video",name:"视频",symbol:"video"),
+        .init(id:"speech",name:"语音",symbol:"waveform"),
+        .init(id:"music",name:"音乐",symbol:"music.note"),
+        .init(id:"three-d",name:"3D",symbol:"cube"),
+        .init(id:"search",name:"搜索",symbol:"magnifyingglass"),
+        .init(id:"terminal",name:"命令行",symbol:"terminal"),
+    ]
+
+    static func choice(_ id: String?) -> Self? {
+        symbols.first { $0.id == id } ?? brands.first { $0.id == id }
+    }
+}
+
 struct PresetEndpoint: Decodable, Identifiable {
     struct Source: Decodable {
         let entry: String
