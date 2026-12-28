@@ -26,6 +26,7 @@ codesign -f -s - -i org.keyport.test.other "$out/other-identity"
 "$out/boundary" --resource-archive
 "$out/boundary" --generation-properties
 "$out/boundary" --multipart
+"$out/boundary" --tailscale-egress
 python3 ../tests/media_transfer.py "$out/boundary"
 python3 ../tests/private_api.py
 python3 ../tests/provisioning.py

@@ -34,6 +34,13 @@ int kp_private_ipv4(unsigned int a) {
     return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 ||
            (a >> 16) == 0xc0a8 || ((a >> 22) == 0x191 && a != 0x64646464);
 }
+int kp_tailscale_ipv4(unsigned int a) {
+    return a >= 0x64400000 && a <= 0x647fffff;
+}
+int kp_tailscale_ipv6(const unsigned char *a) {
+    static const unsigned char prefix[6] = {0xfd,0x7a,0x11,0x5c,0xa1,0xe0};
+    return a && !memcmp(a,prefix,sizeof(prefix));
+}
 struct endpoint_target { struct in_addr v4; struct in6_addr v6; unsigned short port; int family; };
 static curl_socket_t dial(void *target, curlsocktype kind, struct curl_sockaddr *addr) {
     (void)kind;
@@ -46,13 +53,15 @@ static curl_socket_t dial(void *target, curlsocktype kind, struct curl_sockaddr 
         const struct sockaddr_in *peer = (const struct sockaddr_in *)&addr->addr;
         if (ntohs(peer->sin_port) != port) return CURL_SOCKET_BAD;
         if (literal ? peer->sin_addr.s_addr != bound->v4.s_addr :
-            !kp_public_ipv4(ntohl(peer->sin_addr.s_addr))) return CURL_SOCKET_BAD;
+            !(kp_public_ipv4(ntohl(peer->sin_addr.s_addr)) ||
+              kp_tailscale_ipv4(ntohl(peer->sin_addr.s_addr)))) return CURL_SOCKET_BAD;
     } else if (addr->family == AF_INET6) {
         if (addr->addrlen < sizeof(struct sockaddr_in6)) return CURL_SOCKET_BAD;
         const struct sockaddr_in6 *peer = (const struct sockaddr_in6 *)&addr->addr;
         if (ntohs(peer->sin6_port) != port) return CURL_SOCKET_BAD;
         if (literal ? memcmp(&peer->sin6_addr, &bound->v6, sizeof(bound->v6)) :
-            !kp_public_ipv6(peer->sin6_addr.s6_addr)) return CURL_SOCKET_BAD;
+            !(kp_public_ipv6(peer->sin6_addr.s6_addr) ||
+              kp_tailscale_ipv6(peer->sin6_addr.s6_addr))) return CURL_SOCKET_BAD;
     } else return CURL_SOCKET_BAD;
     return socket(addr->family, addr->socktype, addr->protocol);
 }

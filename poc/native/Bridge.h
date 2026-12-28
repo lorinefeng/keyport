@@ -37,6 +37,8 @@ int kp_public_ipv4(unsigned int host_order);
 int kp_private_ipv4(unsigned int host_order);
 int kp_public_ipv6(const unsigned char *network_order);
 int kp_private_ipv6(const unsigned char *network_order);
+int kp_tailscale_ipv4(unsigned int host_order);
+int kp_tailscale_ipv6(const unsigned char *network_order);
 char *kp_format_header(const char *name, const char *value);
 char *kp_append_auth_query(const char *url, const char *name, const char *value);
 int kp_target_query_allowed(const char *url);

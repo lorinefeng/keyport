@@ -84,6 +84,16 @@ func denied(_ body: () throws -> Void) throws {
             try multipartContract()
             return
         }
+        if args.dropFirst() == ["--tailscale-egress"] {
+            try require(kp_tailscale_ipv4(0x6466d401) == 1 && kp_tailscale_ipv4(0x0a000001) == 0,
+                        "Tailscale IPv4 网段判定错误")
+            let tailscale = [UInt8](arrayLiteral:0xfd,0x7a,0x11,0x5c,0xa1,0xe0,0,0,0,0,0,0,0,0,0,1)
+            let lan = [UInt8](arrayLiteral:0xfd,0x00,0,0,0,0,0,0,0,0,0,0,0,0,0,1)
+            try tailscale.withUnsafeBufferPointer { try require(kp_tailscale_ipv6($0.baseAddress) == 1,"Tailscale IPv6 前缀未放行") }
+            try lan.withUnsafeBufferPointer { try require(kp_tailscale_ipv6($0.baseAddress) == 0,"其他 ULA 被错误放行") }
+            print("PASS Tailscale CGNAT 与专用 ULA 出站策略")
+            return
+        }
         if args.count == 3 && args[1] == "--provisioning" {
             try provisioningContract(args[2])
             return
