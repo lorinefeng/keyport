@@ -1,6 +1,42 @@
 import Foundation
 
 extension Boundary {
+    static func multipartContract() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let front = folder.appendingPathComponent("front.png")
+        let back = folder.appendingPathComponent("back.png")
+        try Data(repeating:7,count:128).write(to:front)
+        try Data(repeating:9,count:256).write(to:back)
+        let schema: Object = ["type":"object","required":["body"],"additionalProperties":false,
+            "properties":["body":["type":"object","required":["front","back","reference_mode"],
+                "additionalProperties":false,"properties":[
+                    "front":["type":"string","format":"binary"],
+                    "back":["type":"string","format":"binary"],
+                    "reference_mode":["type":"string","enum":["front_back"]]]]]]
+        let raw: Object = ["name":"submitJob","method":"POST","path":"/v1/jobs",
+            "requestEncoding":"multipart","responseFormat":"json",
+            "idempotencyHeader":"Idempotency-Key","inputSchema":schema]
+        let operation = try ManifestOperation(raw,"/operations/0",credentialName:nil)
+        let input: Object = ["body":["front":["file":front.path],"back":["file":back.path],
+                              "reference_mode":"front_back"]]
+        let endpoint = try CustomEndpoint("https://zara.example")
+        let request = try operation.request(input,endpoint:endpoint)
+        try require(request.url == "https://zara.example/v1/jobs" && request.contentType?.hasPrefix("multipart/form-data; boundary=") == true,
+                    "multipart 地址或 Content-Type 错误")
+        let payload = request.body.map { String(decoding:$0,as:UTF8.self) } ?? ""
+        try require(payload.contains("name=\"reference_mode\"") && payload.contains("front.png") &&
+                    payload.contains("back.png") && payload.contains("front_back"),"multipart 文本字段或文件名缺失")
+        let zip: Object = ["name":"downloadArtifact","method":"GET","path":"/v1/artifacts/{name}",
+            "requestEncoding":"none","responseFormat":"file","inputSchema":["type":"object","required":["path"],
+                "additionalProperties":false,"properties":["path":["type":"object","required":["name"],
+                    "additionalProperties":false,"properties":["name":["type":"string"]]]]]]
+        let zipOperation = try ManifestOperation(zip,"/operations/1",credentialName:nil)
+        try require(zipOperation.mediaType == "application/octet-stream","未声明 mediaType 时没有使用通用文件类型")
+        print("PASS multipart 文件字段、文本字段、幂等头声明与通用二进制响应")
+    }
+
     static func mediaTransferContract(_ origin: String) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

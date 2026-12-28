@@ -1,5 +1,10 @@
 # 变更记录
 
+## 0.6.7 开发预览
+
+- Resource Manifest 新增 multipart/form-data 上传。Agent 只需传本机文件路径，KeyPort 负责组装二进制字段、文本字段和幂等请求头。单文件最多 50 MiB，单请求最多 90 MiB。
+- 文件响应支持 application/octet-stream、model/gltf-binary 和 application/zip。省略 mediaType 时按通用二进制文件保存，适合 GLB、Blend、ZIP 和 JSON 工件。
+
 ## 0.6.6 开发预览
 
 - 标准 `/images/generations` 接口请求 Base64 图片时自动解码落盘，旧资源也可通过 CLI 和 MCP 取得大图的本机路径。按请求的 PNG、JPEG 或 WebP 格式校验文件，继续遵守资源自行配置的文件上限。

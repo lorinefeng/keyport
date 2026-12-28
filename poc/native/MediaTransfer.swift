@@ -70,6 +70,9 @@ final class MediaWriter {
         case "audio/mpeg":
             return ascii.hasPrefix("ID3") || (prefix.count > 1 && prefix[0] == 0xff && prefix[1] & 0xe0 == 0xe0)
         case "audio/wav": return ascii.hasPrefix("RIFF") && prefix.dropFirst(8).starts(with:Data("WAVE".utf8))
+        case "model/gltf-binary": return prefix.starts(with:Data("glTF".utf8))
+        case "application/zip": return prefix.starts(with:[0x50,0x4b,0x03,0x04])
+        case "application/octet-stream": return !prefix.isEmpty
         default: return false
         }
     }

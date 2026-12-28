@@ -67,7 +67,8 @@ static int json_type(const char *type, size_t length) {
 
 static const char *known_media_type(const char *type, size_t length) {
     const char *types[] = {"audio/mpeg","audio/wav","audio/mp4","video/mp4","video/quicktime",
-                           "image/png","image/jpeg","image/webp","image/gif","application/octet-stream"};
+                           "image/png","image/jpeg","image/webp","image/gif","model/gltf-binary",
+                           "application/zip","application/octet-stream"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
         if (same_type(type,length,types[i])) return types[i];
     }
@@ -180,7 +181,9 @@ static size_t append(void *src, size_t size, size_t count, void *ctx) {
         const char *known = known_media_type(type,length);
         int acceptable = !b->media_type ? same_type(type,length,"text/event-stream") :
                          !strcmp(b->media_type,"application/json") ? json_type(type,length) :
-                         known && (!strcmp(known,b->media_type) || !strcmp(known,"application/octet-stream"));
+                         !strcmp(b->media_type,"application/octet-stream") ? type && length > 0 :
+                         known && (!strcmp(b->media_type,"application/octet-stream") ||
+                                   !strcmp(known,b->media_type) || !strcmp(known,"application/octet-stream"));
         if (!acceptable) {
             if (b->metadata) b->metadata->media_mismatch = 1;
             return 0;

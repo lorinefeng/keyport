@@ -3,12 +3,13 @@ import CoreFoundation
 
 let manifestProvider = "manifest"
 let manifestMethods = ["GET","HEAD","POST","PUT","PATCH","DELETE"]
-let manifestEncodings = ["none","json","form"]
+let manifestEncodings = ["none","json","form","multipart"]
 let manifestResponses = ["json","text","empty","file"]
 let manifestMediaTypes = ["image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif",
-                          "video/mp4":"mp4","video/quicktime":"mov","audio/mpeg":"mp3","audio/mp4":"m4a","audio/wav":"wav"]
+                          "video/mp4":"mp4","video/quicktime":"mov","audio/mpeg":"mp3","audio/mp4":"m4a","audio/wav":"wav",
+                          "model/gltf-binary":"glb","application/zip":"zip","application/octet-stream":"bin"]
 private let schemaTypes = ["object","array","string","integer","number","boolean","null"]
-private let schemaKeywords = ["type","properties","required","additionalProperties","items","enum","minLength","maxLength","minItems","maxItems","minimum","maximum"]
+private let schemaKeywords = ["type","format","properties","required","additionalProperties","items","enum","minLength","maxLength","minItems","maxItems","minimum","maximum"]
 private let builtinOperations = ["createVideo","getVideo","renderQR","models","chat","chatStream","inspect"]
 private let slotPattern = #"\{[A-Za-z][A-Za-z0-9_-]{0,63}\}"#
 private let manifestStringLimit = 512 * 1024
@@ -90,7 +91,10 @@ private func validateSchema(_ value: Object,_ pointer: String,depth: Int = 0, cr
     case "integer","number": constraints = ["minimum","maximum"]
     default: constraints = []
     }
-    try noExtra(value,["type","enum"] + constraints,pointer)
+    try noExtra(value,["type","format","enum"] + constraints,pointer)
+    if let format = value["format"] as? String {
+        try accepts(type == "string" && format == "binary",at(pointer,"format"),"当前仅支持 string/binary 文件字段",code:"unsupported_capability")
+    }
     if let choices = value["enum"] {
         guard !["object","array"].contains(type), let values = choices as? [Any], (1...64).contains(values.count),
               values.allSatisfy({ jsonType($0,type) && (!($0 is String) || safeLabel($0,max:256) != nil) }) else {
@@ -140,6 +144,15 @@ private func checkInput(_ value: Any,_ schema: Object,_ path: String) throws {
     let type = schema["type"] as? String ?? ""
     func check(_ ok: Bool,_ reason: String,_ pointer: String? = nil) throws {
         try accepts(ok,pointer ?? path,reason,code:"invalid_input")
+    }
+    if schema["format"] as? String == "binary" {
+        guard let file = value as? Object, let path = file["file"] as? String,
+              file.keys.allSatisfy({ ["file","contentType"].contains($0) }),
+              !path.isEmpty else {
+            throw ManifestIssue(path,"文件字段须为 {file: /absolute/path}",code:"invalid_input")
+        }
+        try check(path.hasPrefix("/"),"文件路径必须是绝对路径")
+        return
     }
     try check(jsonType(value,type),"值应为 " + type)
     if let choices = schema["enum"] as? [Any] {
@@ -213,7 +226,8 @@ struct ManifestOperation {
         encoding = try supported(value["requestEncoding"] as? String,manifestEncodings,at(pointer,"requestEncoding"))
         response = try supported(value["responseFormat"] as? String,manifestResponses,at(pointer,"responseFormat"))
         if response == "file" {
-            mediaType = try supported(value["mediaType"] as? String,manifestMediaTypes.keys.sorted(),at(pointer,"mediaType"))
+            mediaType = try supported((value["mediaType"] as? String) ?? "application/octet-stream",
+                                      manifestMediaTypes.keys.sorted(),at(pointer,"mediaType"))
         } else {
             try accepts(value["mediaType"] == nil,at(pointer,"mediaType"),"仅文件响应可声明媒体类型")
             mediaType = nil
@@ -252,7 +266,7 @@ struct ManifestOperation {
         guard let input = value["inputSchema"] as? Object, input["type"] as? String == "object",
               let parts = input["properties"] as? [String:Object] else { throw ManifestIssue(inputLocation,"输入须为对象 Schema") }
         try validateSchema(input,inputLocation,credentialName:credentialName,
-                           stringLimit:encoding == "json" ? manifestStringLimit : defaultStringLimit)
+                           stringLimit:encoding == "json" || encoding == "multipart" ? manifestStringLimit : defaultStringLimit)
         try accepts(Set(parts.keys).isSubset(of:["path","query","body"]),inputLocation,"输入只允许 path、query 和 body")
         let topRequired = input["required"] as? [String] ?? []
         if let pathSchema = parts["path"] {
@@ -263,10 +277,12 @@ struct ManifestOperation {
                         at(inputLocation,"path"),"路径占位符须全部声明为必填字符串或整数")
         } else { try accepts(slots.isEmpty,at(inputLocation,"path"),"缺少路径参数定义") }
         for part in ["query","body"] {
-            guard let definition = parts[part], part == "query" || encoding == "form" else { continue }
+            guard let definition = parts[part], part == "query" || encoding == "form" || encoding == "multipart" else { continue }
             let fields = definition["properties"] as? [String:Object]
-            try accepts(definition["type"] as? String == "object" && fields?.values.allSatisfy(Self.wireScalar) == true,
-                        at(inputLocation,part),"查询和表单只支持标量或同类型标量数组")
+            let valid = encoding == "multipart" && part == "body"
+                ? definition["type"] as? String == "object" && fields?.values.allSatisfy(Self.multipartField) == true
+                : definition["type"] as? String == "object" && fields?.values.allSatisfy(Self.wireScalar) == true
+            try accepts(valid,at(inputLocation,part),encoding == "multipart" ? "multipart 字段须为文本或 string/binary 文件字段" : "查询和表单只支持标量或同类型标量数组")
         }
         try accepts(encoding == "none" ? parts["body"] == nil : parts["body"] != nil && !["GET","HEAD"].contains(method),
                     at(inputLocation,"body"),"请求体必须匹配编码，GET 和 HEAD 不接受请求体")
@@ -280,6 +296,11 @@ struct ManifestOperation {
         let scalar = ["string","integer","number","boolean"]
         if schema["type"] as? String == "array", let item = schema["items"] as? Object { return scalar.contains(item["type"] as? String ?? "") }
         return scalar.contains(schema["type"] as? String ?? "")
+    }
+
+    private static func multipartField(_ schema: Object) -> Bool {
+        if schema["format"] as? String == "binary" { return schema["type"] as? String == "string" }
+        return wireScalar(schema)
     }
 
     func validate(_ input: Object) throws {
@@ -329,7 +350,59 @@ struct ManifestOperation {
         try require(url.utf8.count <= 8192,"请求地址超出 8 KiB")
         guard let body = input["body"] else { return (url,nil,nil) }
         if encoding == "json" { return (url,try bytes(body,fragments:true),"application/json") }
+        if encoding == "multipart" {
+            let multipart = try Self.multipart(body as? Object ?? [:])
+            return (url,multipart.body,multipart.contentType)
+        }
         return (url,Data(Self.pairs(body as? Object ?? [:],form:true).utf8),"application/x-www-form-urlencoded")
+    }
+
+    private static func multipart(_ body: Object) throws -> (body: Data,contentType: String) {
+        let boundary = "KeyPort-" + UUID().uuidString
+        var data = Data()
+        func append(_ string: String) { data.append(contentsOf:string.utf8) }
+        for key in body.keys.sorted() {
+            let raw = body[key]!
+            let values = raw as? [Any] ?? [raw]
+            for value in values {
+                append("--\(boundary)\r\n")
+                if let file = value as? Object, let path = file["file"] as? String {
+                    let url = URL(fileURLWithPath:path).standardizedFileURL
+                    let values = try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink != true,
+                          let size = values.fileSize, size <= 50 * 1024 * 1024 else {
+                        throw Failure("上传文件不存在，或超过 50 MiB 单文件上限",code:"invalid_input")
+                    }
+                    let name = url.lastPathComponent.replacingOccurrences(of:"\"",with:"")
+                    let type = (file["contentType"] as? String) ?? mimeType(for:url.pathExtension)
+                    append("Content-Disposition: form-data; name=\"\(key)\"; filename=\"\(name)\"\r\n")
+                    append("Content-Type: \(type)\r\n\r\n")
+                    data.append(try Data(contentsOf:url,options:.mappedIfSafe))
+                    append("\r\n")
+                } else {
+                    append("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n")
+                    append(scalar(value))
+                    append("\r\n")
+                }
+            }
+        }
+        append("--\(boundary)--\r\n")
+        guard data.count <= 90 * 1024 * 1024 else {
+            throw Failure("multipart 请求超过 90 MiB 总大小上限",code:"request_too_large")
+        }
+        return (data,"multipart/form-data; boundary=\(boundary)")
+    }
+
+    private static func mimeType(for suffix: String) -> String {
+        switch suffix.lowercased() {
+        case "png": return "image/png"
+        case "jpg","jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "glb": return "model/gltf-binary"
+        case "zip": return "application/zip"
+        case "blend": return "application/octet-stream"
+        default: return "application/octet-stream"
+        }
     }
 }
 
@@ -576,7 +649,7 @@ struct ResourceManifest {
         ["manifestVersions":[1],"schemaDialect":"https://json-schema.org/draft/2020-12/schema",
          "schemaTypes":schemaTypes,"schemaKeywords":schemaKeywords,"maximumManifestBytes":maximumBytes,
          "maximumOperations":12,"authentication":["none","bearer","apiKeyHeader"],
-         "methods":manifestMethods,"requestEncodings":manifestEncodings,"responseFormats":manifestResponses,
+                         "methods":manifestMethods,"requestEncodings":manifestEncodings,"responseFormats":manifestResponses,
          "inputLocations":["path","query","body"],"approvalTimeoutSeconds":900,
          "revision":true,"maximumInvokeMessageBytes":invokeMessageLimit,
          "maximumJSONBodyStringLength":manifestStringLimit,"defaultStringLength":defaultStringLimit,
